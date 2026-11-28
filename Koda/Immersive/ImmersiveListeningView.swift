@@ -3,7 +3,6 @@ import SwiftUI
 import UIKit
 
 struct ImmersiveListeningView: View {
-    let automaticallyOpened: Bool
     let close: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
@@ -14,7 +13,6 @@ struct ImmersiveListeningView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var screen = ImmersiveScreenController()
     @State private var window: UIWindow?
-    @State private var rotationOwner = UUID()
     @State private var lock = ImmersiveInteractionLock()
     @State private var overlayTask: Task<Void, Never>?
     @State private var controlsVisible = true
@@ -23,8 +21,10 @@ struct ImmersiveListeningView: View {
     @State private var pressure = false
     @State private var constrained = false
     @State private var visuals = ImmersiveVisualFrame()
-    @State private var landscape = false
-    @State private var hasLaidOutInLandscape = false
+    @State private var diagnostics = ImmersiveVisualDiagnostics()
+    @State private var thermal = ProcessInfo.ThermalState.nominal
+    @State private var lowPower = false
+    @State private var memoryConstrained = false
     @State private var appeared = false
     @State private var scrubbing = false
     @State private var visualListener = UUID()
@@ -42,7 +42,31 @@ struct ImmersiveListeningView: View {
             && player.current != nil && !pressure
     }
     private var constrainedGraphics: Bool { constrained || preferences.performance == .efficient }
-    private var fps: Int { constrainedGraphics ? 30 : profile.fps }
+    private var maximumFPS: Int { window?.windowScene?.screen.maximumFramesPerSecond ?? 60 }
+    private var fps: Int {
+        AudioVisualizationAnalysis.frameRate(preference: profile.fps, displayMaximum: maximumFPS,
+            automatic: preferences.performance == .detailed ? 120 : 60, constrained: constrainedGraphics || reduceMotion)
+    }
+    private var analysisFPS: Int { constrainedGraphics ? 16 : preferences.performance == .detailed ? 40 : 28 }
+    private var bandLimit: Int { constrainedGraphics ? 32 : preferences.performance == .detailed ? 128 : 64 }
+    private var thermalLabel: String {
+        switch thermal {
+        case .nominal: String(localized: "Nominal")
+        case .fair: String(localized: "Fair")
+        case .serious: String(localized: "Serious")
+        case .critical: String(localized: "Critical")
+        @unknown default: String(localized: "Unknown")
+        }
+    }
+    private var resourceLabel: String {
+        if memoryConstrained { return String(localized: "Memory Pressure") }
+        if pressure || thermal == .fair { return String(localized: "Thermal Protection") }
+        if lowPower { return String(localized: "Low Power Mode") }
+        if reduceMotion { return String(localized: "Reduce Motion") }
+        if preferences.performance == .efficient { return String(localized: "Power Saving") }
+        if profile.fps > maximumFPS { return String(localized: "Screen Refresh Limit") }
+        return String(localized: "None")
+    }
 
     private struct Work: Equatable {
         var active: Bool
@@ -50,7 +74,6 @@ struct ImmersiveListeningView: View {
         var seek: UInt64
         var route: AudioOutputRoute
         var fps: Int
-        var smoothing: Double
     }
 
     var body: some View {
@@ -58,27 +81,15 @@ struct ImmersiveListeningView: View {
             let wide = geometry.size.width > geometry.size.height
             ZStack {
                 background
-                presentation(wide: wide, size: geometry.size)
-                    .overlay(alignment: .bottom) {
-                        if !controlsVisible || lock.isLocked { ImmersivePassiveProgress() }
-                    }
-                    .simultaneousGesture(TapGesture().onEnded { showControlsIfHidden() })
-                    .padding(.horizontal, wide ? 25 : 14)
-                    .padding(.vertical, wide ? 9 : 14)
-                    .accessibilityHidden(lock.isLocked)
-                    .allowsHitTesting(!lock.isLocked)
-                if lock.isLocked {
-                    lockOverlay
+                if showSettings {
+                    settingsStage(size: geometry.size, wide: wide)
                 } else {
-                    if controlsVisible || showSettings { controls(wide: wide) }
-                    if showSettings { settingsOverlay(wide: wide) }
+                    playerStage(wide: wide)
+                    if lock.isLocked { lockOverlay }
                 }
             }
-            .onChange(of: wide, initial: true) { _, value in
-                landscape = value
-                if value { hasLaidOutInLandscape = true }
+            .onChange(of: wide, initial: true) { _, _ in
                 if controlsVisible { scheduleHide() }
-                exitIfPortrait()
             }
         }
         .foregroundStyle(.white)
@@ -93,7 +104,7 @@ struct ImmersiveListeningView: View {
             }
         }
         .interactiveDismissDisabled()
-        .persistentSystemOverlays(controlsVisible && !lock.isLocked ? .visible : .hidden)
+        .persistentSystemOverlays(controlsVisible && !lock.isLocked && !showSettings ? .visible : .hidden)
         .onAppear {
             appeared = true
             updateSystemLimits()
@@ -108,7 +119,6 @@ struct ImmersiveListeningView: View {
             overlayTask?.cancel()
             lock = .init()
             player.setAudioVisualization(false, listener: visualListener)
-            if let window { Orientation.setMusicRotation(false, owner: rotationOwner, in: window) }
             updateScreen()
         }
         .onChange(of: profile.translation) { _, value in app.settings.immersiveTranslationsVisible = value }
@@ -130,41 +140,64 @@ struct ImmersiveListeningView: View {
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in updateSystemLimits() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in updateSystemLimits() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            pressure = true
+            memoryConstrained = true
+            updateSystemLimits()
             visuals.frame = nil
         }
-        .onChange(of: player.current?.id) { _, _ in updateSystemLimits() }
+        .onChange(of: player.current?.id) { _, _ in
+            memoryConstrained = false
+            updateSystemLimits()
+        }
+        .onChange(of: fps, initial: true) { _, _ in updateDiagnostics() }
+        .onChange(of: resourceLabel) { _, _ in updateDiagnostics() }
+        .onChange(of: profile.fps) { _, _ in updateDiagnostics() }
+        .onChange(of: profile.bands) { _, _ in updateDiagnostics() }
+        .onChange(of: profile.spectrumEnabled) { _, _ in updateDiagnostics() }
+        .onChange(of: maximumFPS) { _, _ in updateDiagnostics() }
+        .task(id: showSettings && awake) {
+            guard showSettings && awake else { return }
+            while !Task.isCancelled {
+                diagnostics.publish(at: ProcessInfo.processInfo.systemUptime)
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+        }
         .task(id: Work(active: drawing, track: player.current?.id, seek: player.audioVisualizationSeek,
-                       route: player.audioOutputRoute, fps: fps, smoothing: profile.smoothness)) {
+                       route: player.audioOutputRoute, fps: analysisFPS)) {
             let current = player.current?.id
             let seek = player.audioVisualizationSeek
             let route = player.audioOutputRoute
             visuals.frame = nil
+            visuals.unavailable = false
+            diagnostics.reset()
             player.setAudioVisualization(drawing, listener: visualListener)
             guard drawing else { return }
             let sampler = ImmersiveAudioSampler()
-            let interval = Duration.microseconds(1_000_000 / fps)
-            let smoothing = profile.smoothness
-            let listener = visualListener
-            var lastUsable = ContinuousClock.now
+            let interval = Duration.microseconds(1_000_000 / analysisFPS)
+            var next = ContinuousClock.now
+            var lastUsable = next
             while !Task.isCancelled {
-                let result: AudioVisualizationFrame?
+                let result: ImmersiveAudioReading?
                 if let input = player.audioVisualizationInput {
-                    result = await sampler.read(input, near: player.position(), smooth: smoothing)
+                    result = await sampler.read(input, near: player.position())
                 } else { result = nil }
                 guard !Task.isCancelled, player.current?.id == current, player.audioVisualizationSeek == seek,
                       player.audioOutputRoute == route, drawing else { return }
-                if result != nil {
+                if let result {
                     lastUsable = .now
                     visuals.frame = result
-                } else {
-                    if visuals.frame != nil { visuals.frame = nil }
+                    visuals.unavailable = false
+                    diagnostics.recordAnalysis(result)
+                } else if lastUsable.duration(to: .now) > .milliseconds(350) {
+                    visuals.frame = nil
+                    visuals.unavailable = true
                     if lastUsable.duration(to: .now) > .seconds(4) {
-                        player.setAudioVisualization(false, listener: listener)
+                        player.setAudioVisualization(false, listener: visualListener)
                         return
                     }
                 }
-                do { try await Task.sleep(for: result == nil ? .milliseconds(100) : interval) } catch { return }
+                next += interval
+                if next < .now { next = .now + interval }
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             }
         }
         .sheet(item: $tool, onDismiss: scheduleHide) { tool in
@@ -186,8 +219,17 @@ struct ImmersiveListeningView: View {
 
     private func updateSystemLimits() {
         let system = ProcessInfo.processInfo
-        constrained = system.isLowPowerModeEnabled || system.thermalState != .nominal
-        pressure = system.thermalState == .serious || system.thermalState == .critical
+        lowPower = system.isLowPowerModeEnabled
+        thermal = system.thermalState
+        constrained = lowPower || thermal != .nominal
+        pressure = memoryConstrained || thermal == .serious || thermal == .critical
+        updateDiagnostics()
+    }
+
+    private func updateDiagnostics() {
+        diagnostics.update(request: profile.fps, maximum: maximumFPS, effective: fps,
+            active: profile.spectrumEnabled, bands: min(profile.bands, bandLimit),
+            savedPower: lowPower, thermal: thermalLabel, throttle: resourceLabel)
     }
 
     private func updateScreen() {
@@ -196,9 +238,7 @@ struct ImmersiveListeningView: View {
     }
 
     private func updateWindow(_ host: UIWindow?) {
-        if let old = window, old !== host { Orientation.setMusicRotation(false, owner: rotationOwner, in: old) }
         window = host
-        if let host { Orientation.setMusicRotation(appeared, owner: rotationOwner, in: host) }
         updateScreen()
     }
 
@@ -206,11 +246,6 @@ struct ImmersiveListeningView: View {
         guard !lock.isLocked, !controlsVisible else { return }
         transition { controlsVisible = true }
         scheduleHide()
-    }
-
-    private func exitIfPortrait() {
-        if automaticallyOpened, hasLaidOutInLandscape, !landscape,
-           !lock.isLocked, !showSettings, tool == nil { close() }
     }
 
     private func scheduleHide() {
@@ -233,7 +268,7 @@ struct ImmersiveListeningView: View {
     }
 
     private var lockOverlay: some View {
-        ZStack(alignment: .trailing) {
+        ZStack(alignment: .topTrailing) {
             Color.clear
                 .contentShape(Rectangle())
                 .ignoresSafeArea()
@@ -249,16 +284,16 @@ struct ImmersiveListeningView: View {
                     if lock.unlock(at: .now) {
                         controlsVisible = true
                         scheduleHide()
-                        exitIfPortrait()
                     } else { revealLock() }
                 } label: {
                     Image(systemName: "lock.fill").font(.body.weight(.semibold))
                         .foregroundStyle(.black)
-                        .frame(width: 48, height: 48)
+                        .frame(width: 44, height: 44)
                         .background(.white, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 12)
+                .padding(.top, 4)
                 .accessibilityLabel("Unlock Touch Controls")
                 .accessibilityIdentifier("immersive.lock.unlock")
                 .transition(.opacity)
@@ -304,86 +339,137 @@ struct ImmersiveListeningView: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder private func presentation(wide: Bool, size: CGSize) -> some View {
-        let widthLimit = max(100, size.width - (wide ? 50 : 28))
-        let coverLimit = CGFloat(max(64, min(profile.artworkSize, wide ? size.height * 0.59 : size.width * 0.58)))
-        let lyric = ImmersiveLyricDisplay(profile: profile, wide: wide)
-        let art = cover(size: coverLimit)
-        VStack(spacing: 8) {
-            if profile.showsSong, preferences.last != .album {
-                songDescription.accessibilityIdentifier(wide ? "immersive.song.landscape" : "immersive.song.portrait")
+    private func playerStage(wide: Bool) -> some View {
+        let active = controlsVisible && !lock.isLocked
+        return VStack(spacing: 4) {
+            header(wide: wide, interactive: active)
+                .frame(height: 44)
+            if profile.controlsOnTop { dock(visible: active) }
+            GeometryReader { geometry in
+                content(size: geometry.size, wide: wide)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
             }
-            switch preferences.last {
-            case .theater:
-                if profile.artwork {
-                    let layout = wide ? AnyLayout(HStackLayout(spacing: 24)) : AnyLayout(VStackLayout(spacing: 4))
-                    layout {
-                        if profile.artworkBeforeLyrics { art }
-                        lyric.frame(width: wide ? widthLimit * profile.lyricsFraction : nil)
-                        if !profile.artworkBeforeLyrics { art }
-                    }
-                } else { lyric }
-            case .album:
-                let layout = wide ? AnyLayout(HStackLayout(spacing: 24)) : AnyLayout(VStackLayout(spacing: 10))
-                layout {
-                    if profile.artworkBeforeLyrics { album(art) }
-                    lyric.frame(width: wide && profile.artwork ? widthLimit * profile.lyricsFraction : nil)
-                    if !profile.artworkBeforeLyrics { album(art) }
+            if !profile.controlsOnTop { dock(visible: active) }
+        }
+        .padding(.horizontal, wide ? 12 : 10)
+        .padding(.vertical, 4)
+        .simultaneousGesture(TapGesture().onEnded { showControlsIfHidden() })
+        .accessibilityHidden(lock.isLocked)
+        .allowsHitTesting(!lock.isLocked)
+    }
+
+    private func settingsStage(size: CGSize, wide: Bool) -> some View {
+        HStack(spacing: 14) {
+            if wide && size.width > 590 {
+                GeometryReader { geometry in
+                    content(size: geometry.size, wide: geometry.size.width > geometry.size.height)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
                 }
-            case .spectrum, .minimal:
-                if profile.artwork { art.frame(maxHeight: wide ? 120 : 145) }
-                if preferences.last == .spectrum && profile.spectrumEnabled && profile.spectrumPlacement != .aroundCover {
-                    if profile.spectrumPlacement == .background {
-                        lyric.background { spectrum.opacity(0.54) }
-                    } else {
-                        let beside = wide && [.left, .right].contains(profile.spectrumPlacement)
-                        let layout = beside ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 8))
-                        layout {
-                            let lyricsFirst = [.bottom, .right].contains(profile.spectrumPlacement)
-                            if lyricsFirst { lyric }
-                            spectrum.frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .layoutPriority(2)
-                            if !lyricsFirst { lyric }
-                        }
-                    }
-                } else { lyric }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            ImmersiveSettingsView(maximumFrameRate: maximumFPS, diagnostics: diagnostics, close: dismissSettings)
+                .frame(width: wide && size.width > 590 ? min(380, size.width * 0.53) : nil)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(reduceTransparency ? AnyShapeStyle(Color.black) : AnyShapeStyle(.regularMaterial),
+                            in: RoundedRectangle(cornerRadius: 20))
+        }
+        .padding(6)
+    }
+
+    private func content(size: CGSize, wide: Bool) -> some View {
+        let inBackground = profile.spectrumEnabled && profile.spectrumPlacement == .background
+        let aroundArtwork = profile.spectrumEnabled && profile.spectrum == .ring
+            && profile.spectrumPlacement == .aroundCover && profile.artwork
+        let separateSpectrum = profile.spectrumEnabled && !inBackground && !aroundArtwork
+        let horizontalSpectrum = wide && [.left, .right].contains(profile.spectrumPlacement)
+        let spectrumFirst = [.top, .left].contains(profile.spectrumPlacement)
+        let mainStyle = preferences.last == .spectrum
+        let hasLyrics = app.lyricsTranslation.versions.current?.songID == player.current?.id && player.current != nil
+
+        return Group {
+            if separateSpectrum && (hasLyrics || !mainStyle || profile.artwork) {
+                let layout = horizontalSpectrum ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
+                let spectrumWidth = horizontalSpectrum ? max(0, size.width * (mainStyle ? 0.64 : 0.21) - 4) : size.width
+                let spectrumHeight = horizontalSpectrum ? size.height : max(0, size.height * (mainStyle ? 0.64 : 0.23) - 2)
+                let innerSize = CGSize(width: max(0, size.width - (horizontalSpectrum ? spectrumWidth + 8 : 0)),
+                                       height: max(0, size.height - (horizontalSpectrum ? 0 : spectrumHeight + 4)))
+                layout {
+                    if spectrumFirst { spectrumRegion(width: spectrumWidth, height: spectrumHeight) }
+                    mainContent(size: innerSize, wide: wide)
+                    if !spectrumFirst { spectrumRegion(width: spectrumWidth, height: spectrumHeight) }
+                }
+            } else if separateSpectrum && mainStyle {
+                spectrumRegion(width: size.width, height: size.height)
+            } else {
+                mainContent(size: size, wide: wide)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .safeAreaPadding(.vertical, wide ? 36 : 58)
         .background {
-            if profile.spectrumEnabled, profile.spectrumPlacement == .background, preferences.last != .spectrum {
-                spectrum.opacity(0.52)
-            }
-        }
-        .overlay(alignment: edgeAlignment) {
-            if profile.spectrumEnabled, preferences.last != .spectrum,
-               profile.spectrumPlacement != .aroundCover, profile.spectrumPlacement != .background {
-                spectrum.frame(width: [.left, .right].contains(profile.spectrumPlacement) ? 80 : nil,
-                               height: [.top, .bottom].contains(profile.spectrumPlacement) ? 44 : nil)
+            if inBackground {
+                spectrum.opacity(0.36).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
 
-    private var edgeAlignment: Alignment {
-        switch profile.spectrumPlacement {
-        case .top: .top
-        case .left: .leading
-        case .right: .trailing
-        default: .bottom
+    private func spectrumRegion(width: CGFloat, height: CGFloat) -> some View {
+        spectrum.frame(width: width, height: height)
+            .clipped()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("immersive.region.spectrum")
+    }
+
+    @ViewBuilder private func mainContent(size: CGSize, wide: Bool) -> some View {
+        let side = profile.artwork && wide && (preferences.last == .album || preferences.last == .theater)
+        let gap: CGFloat = side ? 14 : 5
+        let artworkFraction = preferences.last == .album ? 0.48 : 0.28
+        let lyricFraction = preferences.last == .minimal || preferences.last == .spectrum
+            ? 0.74 : min(0.82, max(0.43, profile.lyricsFraction))
+        let artWidth = side ? max(0, (size.width - gap) * min(0.57, max(0.18, 1 - lyricFraction))) : size.width
+        let artHeight = side ? size.height : max(0, (size.height - gap) * artworkFraction)
+        if profile.artwork {
+            let layout = side ? AnyLayout(HStackLayout(spacing: gap)) : AnyLayout(VStackLayout(spacing: gap))
+            layout {
+                if profile.artworkBeforeLyrics { artworkRegion(width: artWidth, height: artHeight, showInfo: preferences.last == .album) }
+                lyricsRegion(width: side ? max(0, size.width - artWidth - gap) : size.width,
+                             height: side ? size.height : max(0, size.height - artHeight - gap), wide: wide)
+                if !profile.artworkBeforeLyrics { artworkRegion(width: artWidth, height: artHeight, showInfo: preferences.last == .album) }
+            }
+        } else {
+            lyricsRegion(width: size.width, height: size.height, wide: wide)
         }
+    }
+
+    private func artworkRegion(width: CGFloat, height: CGFloat, showInfo: Bool) -> some View {
+        VStack(spacing: 3) {
+            GeometryReader { geometry in
+                let dimension = max(0, min(profile.artworkSize, geometry.size.width - 8, geometry.size.height - 4))
+                if dimension >= 20 {
+                    cover(size: dimension)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+            }
+            if showInfo && profile.showsSong && height >= 74 { songDescription }
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("immersive.region.artwork")
+    }
+
+    private func lyricsRegion(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
+        ImmersiveLyricDisplay(profile: profile, wide: wide)
+            .frame(width: width, height: height)
+            .clipped()
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("immersive.region.lyrics")
     }
 
     private var spectrum: some View {
-        ImmersiveVizLayer(model: visuals, profile: profile, limit: constrainedGraphics ? 32 : preferences.performance == .detailed ? 128 : 64,
-                         active: drawing, albumColor: app.nowPlayingPalette.palette.accent)
-    }
-
-    private func album<Content: View>(_ art: Content) -> some View {
-        VStack(spacing: 8) {
-            if profile.artwork { art }
-            if profile.showsSong { songDescription }
-        }
+        ImmersiveVizLayer(model: visuals, profile: profile, limit: bandLimit, active: drawing, mayRender: awake && !pressure, fps: fps,
+                          albumColor: app.nowPlayingPalette.palette.accent, diagnostics: diagnostics)
     }
 
     private func cover(size: CGFloat) -> some View {
@@ -427,30 +513,33 @@ struct ImmersiveListeningView: View {
         .multilineTextAlignment(.center)
     }
 
-    private func settingsOverlay(wide: Bool) -> some View {
-        ZStack(alignment: .trailing) {
-            Color.clear.contentShape(Rectangle()).onTapGesture { dismissSettings() }
-            ImmersiveSettingsView(close: dismissSettings)
-                .frame(maxWidth: wide ? 340 : 360)
-                .frame(maxHeight: .infinity)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-                .padding(10)
-        }
-        .transition(.opacity)
-    }
-
     private func dismissSettings() {
-        transition { showSettings = false }
+        transition {
+            showSettings = false
+            controlsVisible = true
+        }
         scheduleHide()
-        exitIfPortrait()
     }
 
-    private func controls(wide: Bool) -> some View {
-        VStack(spacing: 2) {
-            HStack {
-                icon("Close", "xmark") { close() }
-                    .accessibilityIdentifier("immersive.close")
-                Spacer()
+    private func header(wide: Bool, interactive: Bool) -> some View {
+        HStack(spacing: 4) {
+            icon("Close", "xmark") { close() }
+                .glassEffect(in: .circle)
+                .accessibilityIdentifier("immersive.close")
+                .opacity(interactive ? 1 : 0)
+                .allowsHitTesting(interactive)
+                .accessibilityHidden(!interactive)
+            Group {
+                if profile.showsSong && (preferences.last != .album || !profile.artwork) {
+                    songDescription
+                } else if let song = player.current {
+                    Color.clear
+                        .accessibilityLabel(Text(song.title))
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityIdentifier(wide ? "immersive.song.landscape" : "immersive.song.portrait")
+            HStack(spacing: 4) {
                 Menu {
                     Picker("Immersive Style", selection: Binding(get: { preferences.last }, set: { app.settings.immersive.last = $0; scheduleHide() })) {
                         ForEach(ImmersiveLayout.allCases) { Text($0.title).tag($0) }
@@ -459,42 +548,53 @@ struct ImmersiveListeningView: View {
                         transition { showSettings = true }
                         overlayTask?.cancel()
                     }
+                    .accessibilityIdentifier("immersive.settings.open")
                     Button("Lyrics Sources", systemImage: "square.stack") { tool = .sources }
                     Button("Exit Immersive Listening", systemImage: "xmark") { close() }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.plain)
+                .glassEffect(in: .circle)
                 .accessibilityLabel("Immersive Settings")
                 .accessibilityIdentifier("immersive.settings")
-            }
-            if !profile.controlsOnTop { Spacer(minLength: 0) }
-            VStack(spacing: 0) {
-                Scrubber(compact: true, onScrubbing: { active in
-                    scrubbing = active
+
+                icon("Lock Touch Controls", "lock.open") {
+                    guard tool == nil, !showSettings, !scrubbing else { return }
+                    lock.lock(at: .now)
+                    controlsVisible = false
                     scheduleHide()
-                })
-                ViewThatFits(in: .horizontal) {
-                    transportButtons
-                    ScrollView(.horizontal) { transportButtons }.scrollIndicators(.hidden)
                 }
-                if profile.volume { VolumeSlider().frame(height: 34) }
+                .glassEffect(in: .circle)
+                .accessibilityIdentifier("immersive.lock.lock")
             }
-            .padding(.horizontal, wide ? 56 : 8)
-            if profile.controlsOnTop { Spacer(minLength: 0) }
+            .opacity(interactive ? 1 : 0)
+            .allowsHitTesting(interactive)
+            .accessibilityHidden(!interactive)
         }
-        .padding(.horizontal, 9)
-        .overlay(alignment: .trailing) {
-            icon("Lock Touch Controls", "lock.open") {
-                guard tool == nil, !showSettings, !scrubbing else { return }
-                lock.lock(at: .now)
-                controlsVisible = false
+    }
+
+    private func dock(visible: Bool) -> some View {
+        VStack(spacing: 0) {
+            Scrubber(compact: true, onScrubbing: { active in
+                scrubbing = active
                 scheduleHide()
+            })
+            ViewThatFits(in: .horizontal) {
+                transportButtons
+                ScrollView(.horizontal) { transportButtons }.scrollIndicators(.hidden)
             }
-            .buttonStyle(.glass)
-            .accessibilityIdentifier("immersive.lock.lock")
+            if profile.volume { VolumeSlider().frame(height: 34) }
         }
-        .transition(.opacity)
+        .padding(.horizontal, 6)
+        .opacity(visible ? 1 : 0)
+        .accessibilityHidden(!visible)
+        .allowsHitTesting(visible)
+        .overlay(alignment: .bottom) {
+            if !visible { ImmersivePassiveProgress() }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("immersive.region.transport")
     }
 
     private var transportButtons: some View {
@@ -531,7 +631,8 @@ struct ImmersiveListeningView: View {
 }
 
 @MainActor @Observable private final class ImmersiveVisualFrame {
-    var frame: AudioVisualizationFrame?
+    var frame: ImmersiveAudioReading?
+    var unavailable = false
 }
 
 private struct ImmersiveVizLayer: View {
@@ -539,10 +640,14 @@ private struct ImmersiveVizLayer: View {
     let profile: ImmersiveProfile
     let limit: Int
     let active: Bool
+    let mayRender: Bool
+    let fps: Int
     let albumColor: Color
+    let diagnostics: ImmersiveVisualDiagnostics
 
     var body: some View {
-        ImmersiveSpectrumView(frame: model.frame, profile: profile, bandLimit: limit, active: active, albumColor: albumColor)
+        ImmersiveSpectrumView(frame: model.frame, profile: profile, bandLimit: limit, active: active,
+                              waiting: model.unavailable, mayRender: mayRender, fps: fps, albumColor: albumColor, diagnostics: diagnostics)
     }
 }
 

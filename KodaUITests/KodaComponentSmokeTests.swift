@@ -837,7 +837,6 @@ final class KodaComponentSmokeTests: XCTestCase {
         let entry = app.buttons["Immersive Listening"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
-        XCUIDevice.shared.orientation = .landscapeLeft
         let landscapeSong = app.staticTexts.matching(identifier: "immersive.song.landscape").firstMatch
         XCTAssertTrue(landscapeSong.waitForExistence(timeout: 10), "The player must actually use its landscape layout")
         let lock = app.buttons["immersive.lock.lock"]
@@ -849,6 +848,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertEqual(transport.label, "Pause")
         lock.tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+        capture(app, "immersive-touch-locked")
         XCTAssertFalse(transport.exists)
         XCTAssertFalse(app.buttons["immersive.settings"].exists)
         XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
@@ -860,6 +860,58 @@ final class KodaComponentSmokeTests: XCTestCase {
         unlock.tap()
         XCTAssertTrue(transport.waitForExistence(timeout: 4))
         XCTAssertEqual(transport.label, "Pause")
+        capture(app, "immersive-touch-unlocked")
+        app.buttons["immersive.close"].tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testImmersiveRegionsAndSettingsInLandscape() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        let settings = app.buttons["immersive.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
+
+        for layout in ["theater", "album", "spectrum", "minimal"] {
+            settings.tap()
+            let open = app.buttons["immersive.settings.open"]
+            XCTAssertTrue(open.waitForExistence(timeout: 4))
+            open.tap()
+            let done = app.buttons["immersive.settings.done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+            XCTAssertFalse(settings.exists, "The preview must not expose the original player menu")
+            XCTAssertFalse(app.buttons["immersive.transport"].exists, "The preview cannot control playback")
+            XCTAssertFalse(app.buttons["immersive.lock.lock"].exists, "The preview cannot lock the settings page")
+            let card = app.buttons["immersive.style.\(layout)"]
+            reveal(card, in: app)
+            card.tap()
+            capture(app, "immersive-settings-\(layout)")
+            XCTAssertTrue(done.isHittable)
+            done.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+
+            let names = ["lyrics", "artwork", "spectrum", "transport"]
+            let elements = names.map { app.descendants(matching: .any)["immersive.region.\($0)"].firstMatch }
+            for (index, element) in elements.enumerated() {
+                XCTAssertTrue(element.exists, "Missing \(layout) \(names[index]) region")
+                XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1).contains(element.frame))
+                for other in elements.prefix(index) {
+                    let overlap = element.frame.intersection(other.frame)
+                    XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 4, "Regions overlap in \(layout)")
+                }
+            }
+            XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")
+            capture(app, "immersive-landscape-\(layout)-controls")
+        }
         app.buttons["immersive.close"].tap()
         XCTAssertTrue(more.waitForExistence(timeout: 5))
     }

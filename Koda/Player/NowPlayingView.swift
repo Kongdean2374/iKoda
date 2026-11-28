@@ -27,6 +27,12 @@ struct NowPlayingView: View {
     @State private var rotationWindow: UIWindow?
     @State private var rotationOwner = UUID()
     @State private var attached = false
+    @State private var enteringImmersive: UUID?
+    @State private var rotationTask: Task<Void, Never>?
+    @State private var rotationFailed = false
+    @State private var allowAutoEntry = true
+    @State private var dismissingImmersive = false
+    @Environment(\.scenePhase) private var scenePhase
 
     private enum ImmersiveEntry: String, Identifiable {
         case manual, landscape
@@ -38,18 +44,95 @@ struct NowPlayingView: View {
         #if targetEnvironment(macCatalyst)
         return false
         #else
-        return attached && (immersive != nil
-            || (app.settings.immersive.automaticLandscape && player.current != nil && player.wantsToPlay
+        return immersive != nil || dismissingImmersive || enteringImmersive != nil || (attached
+            && (app.settings.immersive.automaticLandscape && player.current != nil && player.wantsToPlay
                 && utility == nil && app.playlistTarget == nil && !app.isProfilePresented))
         #endif
     }
 
+    private var requiresLandscape: Bool {
+        #if targetEnvironment(macCatalyst)
+        false
+        #else
+        UIDevice.current.userInterfaceIdiom == .phone
+        #endif
+    }
+
     private func updateRotationWindow(_ window: UIWindow?) {
+        // The presenting view's probe may detach behind a full-screen cover.
+        if window == nil, immersive != nil || dismissingImmersive { return }
         if let old = rotationWindow, old !== window {
             Orientation.setMusicRotation(false, owner: rotationOwner, in: old)
         }
         rotationWindow = window
-        if let window { Orientation.setMusicRotation(canRotateForImmersive, owner: rotationOwner, in: window) }
+        updateRotationPolicy()
+    }
+
+    private func updateRotationPolicy() {
+        guard let window = rotationWindow else { return }
+        Orientation.setMusicRotation(canRotateForImmersive, owner: rotationOwner, in: window,
+                                     landscapeOnly: immersive != nil || dismissingImmersive || enteringImmersive != nil)
+    }
+
+    private func openImmersive(_ entry: ImmersiveEntry) {
+        guard immersive == nil, enteringImmersive == nil, scenePhase == .active else { return }
+        guard requiresLandscape else { immersive = entry; return }
+        guard let scene = rotationWindow?.windowScene else {
+            rotationFailed = entry == .manual
+            return
+        }
+        let request = UUID()
+        enteringImmersive = request
+        updateRotationPolicy()
+        if !scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in
+                Task { @MainActor in
+                    guard enteringImmersive == request else { return }
+                    cancelImmersiveEntry(showError: entry == .manual)
+                }
+            }
+        }
+        rotationTask = Task { @MainActor in
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !Task.isCancelled, enteringImmersive == request, scenePhase == .active {
+                if scene.effectiveGeometry.interfaceOrientation.isLandscape, landscape,
+                   let window = rotationWindow, window.windowScene === scene,
+                   window.bounds.width > window.bounds.height {
+                    immersive = entry
+                    enteringImmersive = nil
+                    rotationTask = nil
+                    updateRotationPolicy()
+                    return
+                }
+                guard ContinuousClock.now < deadline else { break }
+                do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
+            }
+            if enteringImmersive == request { cancelImmersiveEntry(showError: entry == .manual && scenePhase == .active) }
+        }
+    }
+
+    private func cancelImmersiveEntry(showError: Bool = false) {
+        rotationTask?.cancel()
+        rotationTask = nil
+        enteringImmersive = nil
+        updateRotationPolicy()
+        rotationFailed = showError
+        if showError, let scene = rotationWindow?.windowScene, scene.effectiveGeometry.interfaceOrientation.isLandscape {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+        }
+    }
+
+    private func closeImmersive() {
+        allowAutoEntry = false
+        dismissingImmersive = true
+        immersive = nil
+    }
+
+    private func restorePlayerOrientation() {
+        dismissingImmersive = false
+        updateRotationPolicy()
+        guard requiresLandscape, let scene = rotationWindow?.windowScene else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
     }
 
     private var usesBilingualLayout: Bool {
@@ -109,27 +192,38 @@ struct NowPlayingView: View {
         }
         .background { ImmersiveWindowProbe(onChange: updateRotationWindow).accessibilityHidden(true) }
         .onAppear {
+            if requiresLandscape { UIDevice.current.beginGeneratingDeviceOrientationNotifications() }
             attached = true
             updateRotationWindow(rotationWindow)
         }
         .onDisappear {
+            if requiresLandscape { UIDevice.current.endGeneratingDeviceOrientationNotifications() }
             attached = false
-            if let rotationWindow { Orientation.setMusicRotation(false, owner: rotationOwner, in: rotationWindow) }
+            if immersive == nil { cancelImmersiveEntry() }
         }
-        .onChange(of: canRotateForImmersive) { _, _ in updateRotationWindow(rotationWindow) }
+        .onChange(of: canRotateForImmersive) { _, _ in updateRotationPolicy() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, enteringImmersive != nil { cancelImmersiveEntry() }
+        }
         .onGeometryChange(for: Bool.self) { $0.size.width >= 900 && $0.size.height >= 560 } action: { isWide = $0 }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .onChange(of: landscape) { _, wide in
             #if !targetEnvironment(macCatalyst)
-            guard wide,
+            guard wide, allowAutoEntry,
                   UIDevice.current.userInterfaceIdiom == .phone,
                   app.settings.immersive.automaticLandscape, player.current != nil, player.wantsToPlay,
                   immersive == nil, utility == nil, app.playlistTarget == nil, !app.isProfilePresented else { return }
-            immersive = .landscape
+            openImmersive(.landscape)
             #endif
         }
-        .fullScreenCover(item: $immersive) { entry in
-            ImmersiveListeningView(automaticallyOpened: entry == .landscape) { immersive = nil }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            if requiresLandscape, immersive == nil, !dismissingImmersive,
+               UIDevice.current.orientation == .portrait {
+                allowAutoEntry = true
+            }
+        }
+        .fullScreenCover(item: $immersive, onDismiss: restorePlayerOrientation) { _ in
+            ImmersiveListeningView(close: closeImmersive)
                 .appEnvironment(app)
         }
         .foregroundStyle(.white)
@@ -164,6 +258,11 @@ struct NowPlayingView: View {
                 }
             }
             .appEnvironment(app)
+        }
+        .alert("Landscape Isn’t Available", isPresented: $rotationFailed) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text("Rotate your iPhone or turn off Portrait Orientation Lock, then try again.")
         }
         .alert("Couldn't Set Sleep Timer", isPresented: Binding(
             get: { utility == nil && app.sleepTimer.errorMessage != nil },
@@ -303,7 +402,7 @@ struct NowPlayingView: View {
             Spacer()
             if let song = player.current {
                 Menu {
-                    Button("Immersive Listening", systemImage: "rectangle.inset.filled") { immersive = .manual }
+                    Button("Immersive Listening", systemImage: "rectangle.inset.filled") { openImmersive(.manual) }
                     Menu("Playback Options", systemImage: "play.circle") {
                         SongMenuItems(song: song, scope: .playback)
                     }

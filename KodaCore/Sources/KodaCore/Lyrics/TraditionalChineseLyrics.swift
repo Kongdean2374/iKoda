@@ -13,6 +13,31 @@ public enum TraditionalChineseLyrics {
 
     /// Foundation's on-device ICU transform changes the script, while retaining
     /// punctuation, line breaks and spacing. It does not rewrite regional wording.
+    /// Presentation-only conversion. A converted lead line is line-timed
+    /// when its existing tokens cannot be mapped to the converted text.
+    public static func displayLine(_ source: LyricLine) -> LyricLine {
+        var line = source
+        line.text = convert(source.text)
+        guard line.text != source.text else { return line }
+        func converted(_ words: [LyricWord]) -> [LyricWord] {
+            let whole = words.map { $0.text + ($0.spaceAfter ? " " : "") }.joined()
+            let result = words.map { word in
+                var token = word
+                token.text = convert(word.text)
+                return token
+            }
+            let joined = result.map { $0.text + ($0.spaceAfter ? " " : "") }.joined()
+            return joined == convert(whole) && zip(words, result).allSatisfy { $0.0.text.count == $0.1.text.count }
+                ? result : []
+        }
+        let timed = converted(source.words)
+        let timedText = timed.map { $0.text + ($0.spaceAfter ? " " : "") }.joined()
+        line.words = timedText.filter { !$0.isWhitespace } == line.text.filter { !$0.isWhitespace } ? timed : []
+        let backing = converted(source.background)
+        if !backing.isEmpty { line.background = backing }
+        return line
+    }
+
     public static func convert(_ text: String) -> String {
         text.applyingTransform(StringTransform(rawValue: "Hans-Hant"), reverse: false) ?? text
     }

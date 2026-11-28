@@ -37,7 +37,7 @@ struct LibrarySearchResults: View {
                 Section(String(localized: "Playlists")) {
                     ForEach(found.playlists) { playlist in
                         NavigationLink(value: Route.playlist(playlist)) {
-                            row(title: playlist.title, subtitle: playlist.subtitle) {
+                            row(title: playlist.title, subtitle: playlist.localizedSubtitle) {
                                 ArtworkView(artwork: playlist.artwork, size: 52, cornerRadius: 8)
                             }
                         }

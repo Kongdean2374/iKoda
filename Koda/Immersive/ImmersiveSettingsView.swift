@@ -1,9 +1,40 @@
 import SwiftUI
+import UIKit
 
 struct ImmersiveSettingsView: View {
+    var maximumFrameRate = 60
+    var diagnostics: ImmersiveVisualDiagnostics? = nil
     let close: () -> Void
     @Environment(AppModel.self) private var app
     @State private var resetAll = false
+    @State private var page: Page?
+
+    private enum Page: String, Identifiable, CaseIterable {
+        case layout, lyrics, spectrum, appearance, playback, performance, diagnostics
+        var id: Self { self }
+        var title: LocalizedStringKey {
+            switch self {
+            case .layout: "Layout and Placement"
+            case .lyrics: "Lyrics Display"
+            case .spectrum: "Audio Visualization"
+            case .appearance: "Background and Appearance"
+            case .playback: "Playback Controls"
+            case .performance: "Display and Performance"
+            case .diagnostics: "Visualization Diagnostics"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .layout: "rectangle.split.2x1"
+            case .lyrics: "quote.bubble"
+            case .spectrum: "waveform"
+            case .appearance: "paintpalette"
+            case .playback: "play.circle"
+            case .performance: "display"
+            case .diagnostics: "gauge"
+            }
+        }
+    }
 
     private var profile: ImmersiveProfile {
         let prefs = app.settings.immersive
@@ -40,19 +71,128 @@ struct ImmersiveSettingsView: View {
     }
 
     var body: some View {
-        @Bindable var settings = app.settings
         VStack(spacing: 0) {
-            HStack {
-                Text("Immersive Settings").font(.headline)
-                Spacer()
-                Button("Done", action: close).frame(minHeight: 44)
+            HStack(spacing: 6) {
+                if page != nil {
+                    Button("Back", systemImage: "chevron.left") { page = nil }
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("immersive.settings.back")
+                }
+                Text(page?.title ?? "Immersive Settings")
+                    .font(.headline)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 6)
+                Button("Done", action: close)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("immersive.settings.done")
             }
-            .padding(.horizontal, 18)
-            Form {
-                Section("Layout and Placement") {
-                    Picker("Immersive Style", selection: $settings.immersive.last) {
-                        ForEach(ImmersiveLayout.allCases) { Text($0.title).tag($0) }
+            .padding(.horizontal, 14)
+            Divider()
+            if let page {
+                Form { pageContents(page) }
+                    .scrollContentBackground(.hidden)
+                    .id(page)
+            } else {
+                settingsHome
+            }
+        }
+        .confirmationDialog("Reset All Immersive Settings", isPresented: $resetAll, titleVisibility: .visible) {
+            Button("Reset All Immersive Settings", role: .destructive) { app.settings.immersive = .init() }
+        }
+    }
+
+    private var settingsHome: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Immersive Style").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 123), spacing: 8)], spacing: 8) {
+                    ForEach(ImmersiveLayout.allCases) { layout in
+                        let selected = app.settings.immersive.last == layout
+                        Button {
+                            app.settings.immersive.last = layout
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                layoutThumbnail(layout)
+                                HStack {
+                                    Text(layout.title).font(.caption.weight(.semibold))
+                                    if selected { Image(systemName: "checkmark.circle.fill").font(.caption) }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8)
+                            .background(.white.opacity(selected ? 0.16 : 0.06), in: .rect(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("immersive.style.\(layout.rawValue)")
                     }
+                }
+                VStack(spacing: 2) {
+                    ForEach(pages) { item in
+                        Button {
+                            page = item
+                        } label: {
+                            HStack(spacing: 10) {
+                                Label(item.title, systemImage: item.icon)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("immersive.settings.\(item.rawValue)")
+                    }
+                }
+                Button("Reset Current Style", role: .destructive) { app.settings.immersive.resetCurrent() }
+                    .frame(minHeight: 44)
+                Button("Reset All Immersive Settings", role: .destructive) { resetAll = true }
+                    .frame(minHeight: 44)
+            }
+            .padding(12)
+        }
+    }
+
+    private var pages: [Page] {
+        let featured: [Page] = switch app.settings.immersive.last {
+        case .theater, .minimal: [.lyrics, .layout, .spectrum]
+        case .album: [.layout, .lyrics, .spectrum]
+        case .spectrum: [.spectrum, .layout, .lyrics]
+        }
+        return featured + [.appearance, .playback, .performance] + (diagnostics == nil ? [] : [.diagnostics])
+    }
+
+    private func layoutThumbnail(_ layout: ImmersiveLayout) -> some View {
+        let art = RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.32))
+        let lines = VStack(alignment: .leading, spacing: 3) {
+            Capsule().fill(.white.opacity(0.34)).frame(width: 18, height: 2)
+            Capsule().fill(.white.opacity(0.82)).frame(width: 36, height: 3)
+            Capsule().fill(.white.opacity(0.34)).frame(width: 24, height: 2)
+        }
+        return Group {
+            switch layout {
+            case .theater: HStack(spacing: 9) { lines; art.frame(width: 17, height: 17) }
+            case .album: HStack(spacing: 7) { art.frame(width: 25, height: 25); lines }
+            case .spectrum:
+                VStack(spacing: 4) {
+                    Image(systemName: "waveform").font(.title3)
+                    Capsule().fill(.white.opacity(0.68)).frame(width: 30, height: 2)
+                }
+            case .minimal: lines
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 30)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func pageContents(_ page: Page) -> some View {
+        @Bindable var settings = app.settings
+        switch page {
+        case .layout:
+                Section("Layout and Placement") {
                     #if !targetEnvironment(macCatalyst)
                     Toggle("Enter Automatically in Landscape", isOn: $settings.immersive.automaticLandscape)
                     #endif
@@ -74,8 +214,13 @@ struct ImmersiveSettingsView: View {
                         }
                     }
                 }
+        case .lyrics:
                 Section("Lyrics Display") {
                     slider("Lyrics Text Size", \.originalSize, 20...80, step: 1)
+                    Toggle("Fit Lyrics to Available Space", isOn: setting(\.fitsLyrics))
+                    Picker("Chinese Lyrics", selection: setting(\.chineseDisplay)) {
+                        ForEach(ImmersiveChineseDisplay.allCases) { Text($0.title).tag($0) }
+                    }
                     slider("Lyrics Line Spacing", \.lineSpacing, 0...32, step: 1)
                     Picker("Lyrics Alignment", selection: setting(\.alignment)) {
                         ForEach(ImmersiveAlignment.allCases) { Text($0.title).tag($0) }
@@ -98,6 +243,7 @@ struct ImmersiveSettingsView: View {
                     Toggle("Tap Lyrics to Seek", isOn: setting(\.seekFromLyrics))
                     ColorPicker("Lyrics Color", selection: setting(\.lyricColor.bindingColor), supportsOpacity: false)
                 }
+        case .spectrum:
                 Section("Audio Visualization") {
                     Toggle("Show Audio Visualization", isOn: setting(\.spectrumEnabled))
                     if profile.spectrumEnabled {
@@ -119,25 +265,46 @@ struct ImmersiveSettingsView: View {
                         slider("Visualization Opacity", \.spectrumOpacity, 0.1...1)
                         if profile.spectrum == .ring { slider("Ring Radius", \.ringRadius, 0.25...0.8) }
                         slider("Smoothing", \.smoothness, 0...0.9)
-                        if profile.spectrum != .waveform {
+                        if profile.spectrum != .waveform && !(profile.spectrum == .mirrored && profile.usesEnvelope) {
                             Picker("Frequency Bands", selection: setting(\.bands)) {
                                 ForEach([32, 64, 128], id: \.self) { Text($0.formatted()).tag($0) }
                             }
                             Toggle("Reverse Frequency Order", isOn: setting(\.reverseBands))
                         }
-                        if profile.spectrum == .bars || profile.spectrum == .mirrored { slider("Bar Spacing", \.gap, 0...10, step: 1) }
-                        if profile.spectrum == .bars { Toggle("Mirror Bars Left and Right", isOn: setting(\.bilateralBands)) }
+                        if profile.spectrum == .bars || profile.spectrum == .mirrored {
+                            slider("Bar Spacing", \.gap, 0...10, step: 1)
+                            slider("Bar Width", \.columnsWeight, 0.2...1)
+                        }
+                        if profile.spectrum == .bars {
+                            Toggle("Mirror Bars Left and Right", isOn: setting(\.bilateralBands))
+                            Toggle("Hold Peaks", isOn: setting(\.showsPeaks))
+                        }
+                        if profile.spectrum == .mirrored {
+                            Toggle("Use PCM Amplitude Envelope", isOn: setting(\.usesEnvelope))
+                        }
+                        if profile.spectrum == .waveform || profile.spectrum == .ring {
+                            slider("Line Thickness", \.lineWeight, 1...5)
+                        }
+                        if profile.spectrum == .waveform {
+                            Stepper("Waveform History: \(profile.waveformHistory)", value: setting(\.waveformHistory), in: 1...4)
+                        } else {
+                            slider("Attack Time", \.attack, 0.015...0.15, step: 0.005)
+                            slider("Release Time", \.release, 0.05...0.45, step: 0.01)
+                        }
+                        if profile.spectrum == .ring {
+                            slider("Rotation", \.ringAngle, 0...360, step: 1)
+                            Toggle("Extend Inward", isOn: setting(\.ringInward))
+                        }
                         Picker("Visualization Color Style", selection: setting(\.spectrumTint)) {
                             ForEach(ImmersiveSpectrumTint.allCases) { Text($0.title).tag($0) }
                         }
                         if profile.spectrumTint != .album {
                             ColorPicker("Visualization Color", selection: setting(\.spectrumColor.bindingColor), supportsOpacity: false)
                         }
-                        Picker("Frame Rate Limit", selection: setting(\.fps)) {
-                            ForEach([30, 60], id: \.self) { fps in Text("\(fps) FPS").tag(fps) }
-                        }
+
                     }
                 }
+        case .appearance:
                 Section("Background and Appearance") {
                     Picker("Background", selection: setting(\.background)) {
                         ForEach(ImmersiveBackground.allCases) { Text($0.title).tag($0) }
@@ -148,6 +315,7 @@ struct ImmersiveSettingsView: View {
                     if profile.background != .black { slider("Background Brightness", \.backgroundBrightness, 0.1...1) }
                     if profile.background == .artwork { slider("Background Blur", \.backgroundBlur, 4...65, step: 1) }
                 }
+        case .playback:
                 Section("Playback Controls") {
                     Picker("Hide Playback Controls", selection: setting(\.autoHide)) {
                         Text("Always Show").tag(0)
@@ -161,6 +329,7 @@ struct ImmersiveSettingsView: View {
                     Toggle("Show Skip Controls", isOn: setting(\.skips))
                     Toggle("Show Sleep Timer", isOn: setting(\.sleep))
                 }
+        case .performance:
                 Section("Display and Performance") {
                     Toggle("Keep Screen Awake", isOn: $settings.immersive.keepScreenAwake)
                     #if !targetEnvironment(macCatalyst)
@@ -169,21 +338,22 @@ struct ImmersiveSettingsView: View {
                         Slider(value: $settings.immersive.brightness, in: 0.1...1, step: 0.05) { Text("Screen Brightness") }
                     }
                     #endif
+                    if profile.spectrumEnabled {
+                        Picker("Frame Rate Limit", selection: setting(\.fps)) {
+                            Text("Automatic").tag(0)
+                            ForEach([30, 60, 80, 120].filter { $0 <= maximumFrameRate || $0 == profile.fps }, id: \.self) { fps in
+                                Text("\(fps) FPS").tag(fps)
+                                    .disabled(fps > maximumFrameRate)
+                            }
+                        }
+                    }
                     Picker("Performance", selection: $settings.immersive.performance) {
                         ForEach(ImmersivePerformance.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                Section {
-                    Button("Reset Current Style", role: .destructive) { app.settings.immersive.resetCurrent() }
-                    Button("Reset All Immersive Settings", role: .destructive) { resetAll = true }
-                }
-            }
-            .scrollContentBackground(.hidden)
+        case .diagnostics:
+            if let diagnostics { ImmersiveVisualizationDiagnosticsSection(model: diagnostics) }
         }
-        .confirmationDialog("Reset All Immersive Settings", isPresented: $resetAll, titleVisibility: .visible) {
-            Button("Reset All Immersive Settings", role: .destructive) { app.settings.immersive = .init() }
-        }
-        .accessibilityIdentifier("immersive.settings.panel")
     }
 
     private func slider(_ title: LocalizedStringKey, _ path: WritableKeyPath<ImmersiveProfile, Double>,

@@ -55,7 +55,7 @@ struct PlaylistView: View {
             MacCollectionHeader(
                 kind: String(localized: "Playlist"),
                 title: title,
-                byline: state.value?.author ?? summary.subtitle,
+                byline: state.value?.author ?? summary.localizedSubtitle,
                 detail: state.value?.detailLine,
                 description: state.value?.description,
                 accent: palette.palette.accent,
@@ -116,7 +116,7 @@ struct PlaylistView: View {
                 CollectionHeader(
                     artwork: state.value?.playlist.artwork ?? summary.artwork,
                     title: state.value?.playlist.title ?? summary.title,
-                    byline: state.value?.author ?? summary.subtitle,
+                    byline: state.value?.author ?? summary.localizedSubtitle,
                     detail: state.value?.detailLine,
                     description: state.value?.description,
                     accent: palette.palette.accent,

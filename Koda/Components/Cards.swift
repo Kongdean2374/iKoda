@@ -92,7 +92,7 @@ struct ItemCard: View {
             .contextMenu { PinMenuItem(pin: .album(album)) }
         case .playlist(let playlist):
             NavigationLink(value: Route.playlist(playlist)) {
-                CoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.subtitle, width: width)
+                CoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.localizedSubtitle, width: width)
             }
             .buttonStyle(.plain)
             .contextMenu { PinMenuItem(pin: .playlist(playlist)) }

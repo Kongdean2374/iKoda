@@ -111,6 +111,59 @@ struct ImmersiveListeningTests {
         #expect(quiet.peak == 0 && quiet.rms == 0)
     }
 
+    @Test func reusableFFTSeparatesTwoTonesAndClearsScratchForSilence() throws {
+        let analyzer = AudioVisualizationAnalyzer()
+        let count = 2048
+        for rate in [48_000.0, 44_100.0] {
+            let input = (0..<count).map { index -> Float in
+                let phase = 2 * Double.pi * Double(index) / Double(count)
+                return Float(0.3 * sin(20 * phase) + 0.4 * sin(320 * phase))
+            }
+            let result = try #require(analyzer.analyze(input, sampleRate: rate))
+            func band(_ bin: Double) -> Int {
+                Int(log(bin * rate / Double(count) / 20) / log(min(20_000, rate / 2) / 20) * 128)
+            }
+            #expect(result.spectrum[band(20)] > 0.25)
+            #expect(result.spectrum[band(320)] > 0.35)
+            let silence = try #require(analyzer.analyze(Array(repeating: 0, count: count), sampleRate: rate))
+            #expect(silence.peak == 0 && silence.rms == 0)
+            #expect(silence.spectrum.allSatisfy { $0 == 0 })
+        }
+        #expect(analyzer.setupCount == 1)
+        _ = analyzer.analyze(Array(repeating: 0, count: 1024), sampleRate: 48_000)
+        #expect(analyzer.setupCount == 2)
+    }
+
+    @Test func frameRateCapsAndElapsedTimeSmoothing() {
+        for fps in [30, 60, 80, 120] {
+            let factor = AudioVisualizationAnalysis.smoothingFactor(interval: 1 / Double(fps), timeConstant: 0.16)
+            var output: Float = 0
+            for _ in 0..<fps { output += (1 - output) * factor }
+            #expect(abs(Double(output) - (1 - exp(-1 / 0.16))) < 0.00001)
+            #expect(AudioVisualizationAnalysis.frameRate(preference: fps, displayMaximum: 120,
+                                                         automatic: 60, constrained: false) == fps)
+        }
+        #expect(AudioVisualizationAnalysis.frameRate(preference: 120, displayMaximum: 60, automatic: 120, constrained: false) == 60)
+        #expect(AudioVisualizationAnalysis.frameRate(preference: 0, displayMaximum: 120, automatic: 120, constrained: true) == 30)
+        #expect(AudioVisualizationAnalysis.frameRate(preference: 0, displayMaximum: 120, automatic: 120, constrained: false) == 120)
+    }
+
+    @Test func chineseConversionKeepsExistingTimeOrFallsBackToLineTiming() {
+        let original = LyricLine(id: 7, time: 2, text: "我们", words: [
+            .init(text: "我", start: 2, end: 2.5, spaceAfter: false),
+            .init(text: "们", start: 2.5, end: 3, spaceAfter: false)
+        ], end: 4, voice: .duet)
+        let display = TraditionalChineseLyrics.displayLine(original)
+        #expect(display.text == "我們")
+        #expect(display.id == original.id && display.time == original.time && display.end == original.end && display.voice == .duet)
+        #expect(display.words.map(\.text) == ["我", "們"])
+        #expect(display.words.map(\.start) == original.words.map(\.start))
+        var mismatch = original
+        mismatch.words = [original.words[1]]
+        #expect(TraditionalChineseLyrics.displayLine(mismatch).words.isEmpty)
+        #expect(original.text == "我们")
+    }
+
     @Test func pcmReadsDecodedStereoWithoutTouchingTheOtherChannel() throws {
         let input = AudioVisualizationInput()
         let now = 21.0

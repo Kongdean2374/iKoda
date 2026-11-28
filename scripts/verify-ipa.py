@@ -111,6 +111,13 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
     require(widget.get("CFBundleIdentifier") == "ivors.Koda.Widgets", "Widget bundle identifier changed")
     if immersive_release:
         verify_immersive_release(app, main, widget)
+        if tuple(map(int, version.split("."))) >= (0, 8, 1):
+            require(main.get("CADisableMinimumFrameDurationOnPhone") is True,
+                    "Missing ProMotion frame-duration setting")
+            with localized_file(app, "Localizable.strings").open("rb") as file:
+                strings = plistlib.load(file)
+            require("Visualization Diagnostics" in strings and "Fit Lyrics to Available Space" in strings,
+                    "Missing Immersive Refinement localization resources")
     localized_file(app, "InfoPlist.strings")
     core = list(app.rglob("KodaCore_KodaCore.bundle"))
     require(len(core) == 1, "Expected one packaged KodaCore resource bundle")
