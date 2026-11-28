@@ -45,6 +45,6 @@ Koda 專用 CarPlay Scene、Widget、Live Activity、Intents 和簽署資源已�
 
 ## 驗證
 
-以 GitHub Actions 的 Xcode 27 工作流程驗證 Core、iOS Release、Mac Catalyst、大小尺寸 UI、橫向鎖定回歸、版本及打包。發行結果以最終 GitHub Actions 與推薦 IPA 的 SHA-256 為準。
+以 GitHub Actions 的 Xcode 27 工作流程驗證 Core、iOS Release、Mac Catalyst、大小尺寸 UI、橫向鎖定回歸、版本及打包。發行結果與推薦 IPA 的 SHA-256 記錄在 [0.8.0 PR 驗證報告](https://github.com/Kongdean2374/iKoda/pull/16)。
 
 實機驗收重點包括 YouTube Music PCM、下載、AirPlay 與藍牙、AutoMix／交叉淡化、播放中旋轉、觸控鎖定及 VoiceOver、控制中心手動亮度、Apple 語言包與長時間耗電。

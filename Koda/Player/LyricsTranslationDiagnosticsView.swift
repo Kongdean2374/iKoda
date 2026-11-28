@@ -52,6 +52,8 @@ struct LyricsTranslationDiagnosticsView: View {
         let origins = Dictionary(grouping: result.origins.values, by: \.label)
             .map { "\($0.key) (\($0.value.count))" }.sorted().joined(separator: ", ")
         let fields: [(String, String)] = [
+            (String(localized: "Displayed Translation Sources"), origins.isEmpty ? unavailable : origins),
+            (String(localized: "Base Translation Status"), status(result)),
             (String(localized: "Primary Lyric Language"), result.languageProfile?.primary?.language ?? unavailable),
             (String(localized: "Apple Translation Language Pairs"), routes.isEmpty ? unavailable : routes.joined(separator: "\n")),
             (String(localized: "Base Lines Completed"), "\(snapshot.completedRows) / \(snapshot.sourceRows)"),
@@ -59,9 +61,7 @@ struct LyricsTranslationDiagnosticsView: View {
                 $0.formatted(.number.precision(.fractionLength(0...3))) + " s"
             } ?? unavailable),
             (String(localized: "Base Translation Cache"), snapshot.cacheUse.label),
-            (String(localized: "Most Recent Error Type"), snapshot.apple.lastError?.label ?? String(localized: "None")),
-            (String(localized: "Base Translation Status"), status(result)),
-            (String(localized: "Displayed Translation Sources"), origins)
+            (String(localized: "Most Recent Error Type"), snapshot.apple.lastError?.label ?? String(localized: "None"))
         ]
         List {
             ForEach(fields.indices, id: \.self) { i in LabeledContent(fields[i].0, value: fields[i].1) }

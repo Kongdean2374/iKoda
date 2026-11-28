@@ -801,6 +801,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         link.tap()
         let origin = app.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", "Lyrics Provider Translation (1)", "Lyrics Provider Translation (1)")).firstMatch
+        reveal(origin, in: app, towardTop: true)
         XCTAssertTrue(origin.waitForExistence(timeout: 10))
         let appleLanguagePairs = app.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@", "Apple Translation Language Pairs")).firstMatch
@@ -883,7 +884,10 @@ final class KodaComponentSmokeTests: XCTestCase {
                                       towardTop: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let element = app.staticTexts["fixture.account.\(field)"]
         reveal(element, in: app, towardTop: towardTop)
-        expectState(element, matching: NSPredicate(format: "label == %@", value), file: file, line: line)
+        // Profile switches rebuild several observed objects while the exact
+        // fixture state remains held. Compact runner AX snapshots took over 8 s.
+        expectState(element, matching: NSPredicate(format: "label == %@", value),
+                    timeout: field == "profileCycle" ? 30 : 8, file: file, line: line)
     }
 
     @MainActor
@@ -923,11 +927,11 @@ final class KodaComponentSmokeTests: XCTestCase {
 
     @MainActor
     private func expectState(_ element: XCUIElement, matching predicate: NSPredicate, because reason: String = "",
-                             file: StaticString = #filePath, line: UInt = #line) {
+                             timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) {
         // Event delivery, SwiftUI rendering and accessibility snapshots complete at
         // different times. Observe the requested state, without retrying the gesture.
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        let result = XCTWaiter.wait(for: [expectation], timeout: 8)
+        let result = XCTWaiter.wait(for: [expectation], timeout: timeout)
         if result != .completed {
             let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             screenshot.name = "state-expectation-timeout"
@@ -1013,8 +1017,18 @@ final class KodaComponentSmokeTests: XCTestCase {
             throw XCTSkip("This Simulator does not expose the \(title) system switch; system preference interaction was not validated.")
         }
         let original = toggle.value as? String == "1"
-        if original != enabled { tapSwitchThumb(toggle) }
-        expectValue(enabled ? "1" : "0", from: toggle)
+        let expected = enabled ? "1" : "0"
+        if original != enabled {
+            tapSwitchThumb(toggle)
+            let acknowledged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+            // Settings may expose either the full row or the switch itself.
+            // Try the native hittable center only if the trailing tap had no effect.
+            if XCTWaiter.wait(for: [acknowledged], timeout: 4) != .completed,
+               toggle.value as? String != expected {
+                toggle.tap()
+            }
+        }
+        expectValue(expected, from: toggle)
         return original
     }
 }
