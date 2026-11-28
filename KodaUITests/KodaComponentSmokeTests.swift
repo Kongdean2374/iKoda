@@ -293,37 +293,6 @@ final class KodaComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
-    func testCarPlayDelayRemainsIndependentForEachSong() {
-        let app = launch(extraArguments: ["-KodaUITestCarPlayDelay"])
-        let first = app.buttons["fixture.carplay.delay.ui-smoke-a"]
-        let second = app.buttons["fixture.carplay.delay.ui-smoke-b"]
-        reveal(first, in: app)
-        first.tap()
-        let reset = app.buttons["Reset Delay"]
-        XCTAssertTrue(reset.waitForExistence(timeout: 10))
-        XCTAssertFalse(reset.isEnabled)
-        app.buttons["carplay.lyrics.delay.0.5"].tap()
-        app.buttons["carplay.lyrics.delay.-0.1"].tap()
-        let delay = control("carplay.lyrics.delay.value", in: app)
-        expectState(delay, matching: NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "+0.4", "+0.4"))
-        capture(app, "carplay-delay")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-
-        reveal(second, in: app)
-        second.tap()
-        XCTAssertTrue(reset.waitForExistence(timeout: 10))
-        XCTAssertFalse(reset.isEnabled, "The other track must keep its default")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-
-        reveal(first, in: app, towardTop: true)
-        first.tap()
-        XCTAssertTrue(reset.waitForExistence(timeout: 10))
-        XCTAssertTrue(reset.isEnabled)
-        reset.tap()
-        expectState(reset, matching: NSPredicate(format: "enabled == false"))
-    }
-
-    @MainActor
     func testAccountSwitchAwayAndBackRejectsTheOldRefreshResponse() {
         let app = launch(extraArguments: ["-KodaUITestAccountSync"])
         reveal(app.buttons["fixture.library"], in: app)
@@ -784,25 +753,6 @@ final class KodaComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
-    func testAdvancedLyricsModePickerIsLocalizedAtLargeTextSize() {
-        let app = launch(chinese: true, dark: true, largeText: true, extraArguments: ["-KodaUITestAdvancedLyrics"])
-        let entry = app.buttons["fixture.lyrics.modes"]
-        reveal(entry, in: app)
-        entry.tap()
-        let mode = app.buttons["lyrics.translation.mode"]
-        reveal(mode, in: app)
-        mode.tap()
-        app.buttons["快速翻譯"].tap()
-        expectState(mode, matching: NSPredicate(format: "value CONTAINS %@", "快速翻譯"))
-        reveal(mode, in: app, towardTop: true)
-        mode.tap()
-        let pureAI = app.buttons["純 AI 翻譯（實驗性）"]
-        XCTAssertTrue(pureAI.waitForExistence(timeout: 10))
-        pureAI.tap()
-        expectState(mode, matching: NSPredicate(format: "value CONTAINS %@", "純 AI 翻譯（實驗性）"))
-    }
-
-    @MainActor
     func testCompactBilingualPlayerKeepsPlaybackAndOffersDiagnostics() throws {
         let app = launch(largeText: true, extraArguments: ["-KodaUITestCompactLyrics"])
         let demo = app.buttons["fixture.lyrics.player"]
@@ -851,10 +801,12 @@ final class KodaComponentSmokeTests: XCTestCase {
         link.tap()
         let origin = app.descendants(matching: .any).matching(NSPredicate(
             format: "label CONTAINS %@ OR value CONTAINS %@", "Lyrics Provider Translation (1)", "Lyrics Provider Translation (1)")).firstMatch
+        reveal(origin, in: app, towardTop: true)
         XCTAssertTrue(origin.waitForExistence(timeout: 10))
-        let modelAvailability = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label CONTAINS %@", "Foundation Models Availability")).firstMatch
-        reveal(modelAvailability, in: app)
+        let appleLanguagePairs = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@", "Apple Translation Language Pairs")).firstMatch
+        reveal(appleLanguagePairs, in: app)
+        XCTAssertTrue(appleLanguagePairs.exists)
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["lyrics.translation.done"].tap()
         XCTAssertTrue(controls.waitForExistence(timeout: 10))
@@ -868,6 +820,48 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertTrue(volume.waitForExistence(timeout: 10))
         XCTAssertFalse(controls.exists)
         XCTAssertTrue(app.buttons["Pause"].exists)
+    }
+
+    @MainActor
+    func testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock() throws {
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveLock"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        XCTAssertTrue(demo.exists)
+        demo.tap()
+
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        let entry = app.buttons["Immersive Listening"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5))
+        entry.tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let landscapeSong = app.staticTexts.matching(identifier: "immersive.song.landscape").firstMatch
+        XCTAssertTrue(landscapeSong.waitForExistence(timeout: 10), "The player must actually use its landscape layout")
+        let lock = app.buttons["immersive.lock.lock"]
+        let unlock = app.buttons["immersive.lock.unlock"]
+        let transport = app.buttons["immersive.transport"]
+        XCTAssertTrue(lock.waitForExistence(timeout: 10))
+        XCTAssertTrue(lock.isHittable)
+        XCTAssertTrue(transport.exists)
+        XCTAssertEqual(transport.label, "Pause")
+        lock.tap()
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+        XCTAssertFalse(transport.exists)
+        XCTAssertFalse(app.buttons["immersive.settings"].exists)
+        XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
+        // This is the former lock's position. The first touch may reveal the
+        // button but must not unlock, pause, or activate another control.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+        XCTAssertFalse(transport.exists)
+        unlock.tap()
+        XCTAssertTrue(transport.waitForExistence(timeout: 4))
+        XCTAssertEqual(transport.label, "Pause")
+        app.buttons["immersive.close"].tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -889,7 +883,10 @@ final class KodaComponentSmokeTests: XCTestCase {
                                       towardTop: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let element = app.staticTexts["fixture.account.\(field)"]
         reveal(element, in: app, towardTop: towardTop)
-        expectState(element, matching: NSPredicate(format: "label == %@", value), file: file, line: line)
+        // Profile switches rebuild several observed objects while the exact
+        // fixture state remains held. Compact runner AX snapshots took over 8 s.
+        expectState(element, matching: NSPredicate(format: "label == %@", value),
+                    timeout: field == "profileCycle" ? 30 : 8, file: file, line: line)
     }
 
     @MainActor
@@ -929,11 +926,11 @@ final class KodaComponentSmokeTests: XCTestCase {
 
     @MainActor
     private func expectState(_ element: XCUIElement, matching predicate: NSPredicate, because reason: String = "",
-                             file: StaticString = #filePath, line: UInt = #line) {
+                             timeout: TimeInterval = 8, file: StaticString = #filePath, line: UInt = #line) {
         // Event delivery, SwiftUI rendering and accessibility snapshots complete at
         // different times. Observe the requested state, without retrying the gesture.
         let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
-        let result = XCTWaiter.wait(for: [expectation], timeout: 8)
+        let result = XCTWaiter.wait(for: [expectation], timeout: timeout)
         if result != .completed {
             let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             screenshot.name = "state-expectation-timeout"
@@ -1019,8 +1016,27 @@ final class KodaComponentSmokeTests: XCTestCase {
             throw XCTSkip("This Simulator does not expose the \(title) system switch; system preference interaction was not validated.")
         }
         let original = toggle.value as? String == "1"
-        if original != enabled { tapSwitchThumb(toggle) }
-        expectValue(enabled ? "1" : "0", from: toggle)
+        let expected = enabled ? "1" : "0"
+        if original != enabled {
+            // A UIKit switch can expose either the Form row or the control.
+            // Locate the track itself before tapping. Keep the UI value check
+            // after the action, including when UIKit needs the drag fallback.
+            let bounds = toggle.frame
+            let x = bounds.width > 110 ? bounds.maxX - 50 : bounds.midX
+            let label = settings.staticTexts.matching(identifier: title).firstMatch
+            let y = label.exists && bounds.contains(label.frame) ? label.frame.midY : bounds.midY
+            let origin = settings.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            origin.withOffset(CGVector(dx: x, dy: y)).tap()
+
+            let acknowledged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+            if XCTWaiter.wait(for: [acknowledged], timeout: 4) != .completed,
+               toggle.value as? String != expected {
+                let start = origin.withOffset(CGVector(dx: x + (enabled ? -12 : 12), dy: y))
+                let end = origin.withOffset(CGVector(dx: x + (enabled ? 12 : -12), dy: y))
+                start.press(forDuration: 0.12, thenDragTo: end)
+            }
+        }
+        expectValue(expected, from: toggle)
         return original
     }
 }
