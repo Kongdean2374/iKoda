@@ -25,3 +25,11 @@ Music track counts, podcast episode counts, and automatic playlist labels are lo
 ## Verification
 
 The stacked pull request targets the 0.8.0 branch. The Build workflow runs Core, both iPhone simulator sizes, iOS arm64, universal Mac Catalyst, and unsigned IPA validation. The simulator results include landscape region geometry, translation and lock regression cases, and on-screen attachments. Actual results and the final artifact must be taken from the completed workflow for the selected commit.
+
+
+### Checks and device limits
+
+- Core coverage includes 907 declared tests, with 889 passing and 18 existing opt-in network or real-song tests skipped. It covers two-tone FFT configuration reuse, silence, refresh-rate policies, time-based smoothing, timing-safe Chinese glyph conversion, and safe cloud catalog parsing.
+- The Build workflow checks iOS arm64 and both arm64 and x86_64 Mac Catalyst, and validates the App, Widget, locale resources, ProMotion declaration, and unsigned archive. The pull request records the selected build, SHA-256, and simulator results.
+- Landscape screenshot attachments cover the settings and playback viewport from the real simulator. A real WAV with three controlled frequencies drives the fixture's audio processing tap when available.
+- Device acceptance still includes landscape under system orientation lock, rotation during external routing or sleep, actual ProMotion panel behavior, power and thermal impact, and signed-in cloud playlists. The simulator does not measure those device behaviors.

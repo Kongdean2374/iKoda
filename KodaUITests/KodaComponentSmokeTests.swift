@@ -933,9 +933,10 @@ final class KodaComponentSmokeTests: XCTestCase {
             XCTAssertTrue(unlock.waitForExistence(timeout: 4))
             XCTAssertFalse(app.buttons["immersive.transport"].exists)
             captureLandscape("immersive-landscape-\(layout)-hidden")
-            if !unlock.exists {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            }
+            // Capturing the frame may straddle the real five-second lock
+            // deadline. Expire it first, then use a fresh reveal and tap.
+            XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(unlock.waitForExistence(timeout: 4))
             unlock.tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 4))
@@ -1121,11 +1122,17 @@ final class KodaComponentSmokeTests: XCTestCase {
         let original = toggle.value as? String == "1"
         let expected = enabled ? "1" : "0"
         if original != enabled {
+            toggle.tap()
+            let native = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+            if XCTWaiter.wait(for: [native], timeout: 4) == .completed {
+                expectValue(expected, from: toggle)
+                return original
+            }
             // A UIKit switch can expose either the Form row or the control.
             // Locate the track itself before tapping. Keep the UI value check
             // after the action, including when UIKit needs the drag fallback.
             let bounds = toggle.frame
-            let x = bounds.width > 110 ? bounds.maxX - 50 : bounds.midX
+            let x = bounds.width > 110 ? bounds.maxX - 34 : bounds.midX
             let label = settings.staticTexts.matching(identifier: title).firstMatch
             let y = label.exists && bounds.contains(label.frame) ? label.frame.midY : bounds.midY
             let origin = settings.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))

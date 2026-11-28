@@ -46,6 +46,9 @@ struct KodaUITestFixture: View {
                         app.player.useUITestAudio(at: demoAudio, duration: 180)
                         app.player.autoplay = false
                         app.player.play([song])
+                        if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveMatrix") {
+                            app.player.setRepeat(.one)
+                        }
                         showsPlayer = true
                     } label: {
                         Text(verbatim: "Play bilingual lyric fixture")

@@ -167,6 +167,7 @@ struct ImmersiveListeningView: View {
             let current = player.current?.id
             let seek = player.audioVisualizationSeek
             let route = player.audioOutputRoute
+            if drawing { visuals.source = UUID() }
             visuals.frame = nil
             visuals.unavailable = false
             diagnostics.reset()
@@ -670,6 +671,7 @@ struct ImmersiveListeningView: View {
 
 @MainActor @Observable private final class ImmersiveVisualFrame {
     var frame: ImmersiveAudioReading?
+    var source = UUID()
     var unavailable = false
 }
 
@@ -684,7 +686,7 @@ private struct ImmersiveVizLayer: View {
     let diagnostics: ImmersiveVisualDiagnostics
 
     var body: some View {
-        ImmersiveSpectrumView(frame: model.frame, profile: profile, bandLimit: limit, active: active,
+        ImmersiveSpectrumView(frame: model.frame, source: model.source, profile: profile, bandLimit: limit, active: active,
                               waiting: model.unavailable, mayRender: mayRender, fps: fps, albumColor: albumColor, diagnostics: diagnostics)
     }
 }

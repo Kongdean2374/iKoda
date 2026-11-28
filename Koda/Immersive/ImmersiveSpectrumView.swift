@@ -5,6 +5,7 @@ import UIKit
 
 struct ImmersiveSpectrumView: View {
     let frame: ImmersiveAudioReading?
+    let source: UUID
     let profile: ImmersiveProfile
     let bandLimit: Int
     let active: Bool
@@ -15,7 +16,7 @@ struct ImmersiveSpectrumView: View {
     let diagnostics: ImmersiveVisualDiagnostics
 
     var body: some View {
-        ImmersiveSpectrumSurface(frame: frame, profile: profile, bandLimit: bandLimit,
+        ImmersiveSpectrumSurface(frame: frame, source: source, profile: profile, bandLimit: bandLimit,
             active: active, mayRender: mayRender, fps: fps, albumColor: UIColor(albumColor), diagnostics: diagnostics)
             .overlay {
                 if active && waiting {
@@ -61,6 +62,7 @@ actor ImmersiveAudioSampler {
 
 private struct ImmersiveSpectrumSurface: UIViewRepresentable {
     let frame: ImmersiveAudioReading?
+    let source: UUID
     let profile: ImmersiveProfile
     let bandLimit: Int
     let active: Bool
@@ -72,7 +74,7 @@ private struct ImmersiveSpectrumSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> SpectrumRenderer { SpectrumRenderer() }
 
     func updateUIView(_ view: SpectrumRenderer, context: Context) {
-        view.update(frame: frame, profile: profile, bands: bandLimit, active: active, mayRender: mayRender, fps: fps,
+        view.update(frame: frame, source: source, profile: profile, bands: bandLimit, active: active, mayRender: mayRender, fps: fps,
                     albumColor: albumColor, diagnostics: diagnostics)
     }
 
@@ -85,6 +87,7 @@ private final class SpectrumRenderer: UIView {
     private var profile = ImmersiveProfile()
     private var bandLimit = 64
     private var reading: ImmersiveAudioReading?
+    private var source: UUID?
     private var albumColor = UIColor.white
     private weak var diagnostics: ImmersiveVisualDiagnostics?
     private var lastTick = 0.0
@@ -102,13 +105,16 @@ private final class SpectrumRenderer: UIView {
 
     required init?(coder: NSCoder) { nil }
 
-    func update(frame: ImmersiveAudioReading?, profile: ImmersiveProfile, bands: Int, active: Bool,
+    func update(frame: ImmersiveAudioReading?, source: UUID, profile: ImmersiveProfile, bands: Int, active: Bool,
                 mayRender: Bool, fps: Int, albumColor: UIColor, diagnostics: ImmersiveVisualDiagnostics) {
         let appearanceChanged = self.profile != profile || bands != bandLimit || self.albumColor != albumColor
             || self.mayRender != mayRender || (reading != nil) != (frame != nil)
-        if self.profile.spectrum != profile.spectrum || self.profile.usesEnvelope != profile.usesEnvelope {
+        if self.source != source || self.profile.spectrum != profile.spectrum
+            || self.profile.usesEnvelope != profile.usesEnvelope {
             painter.reset()
+            if self.source != source { reading = nil }
         }
+        self.source = source
         if let frame, frame.sampledAt != reading?.sampledAt {
             painter.insert(frame, historySize: profile.waveformHistory)
         } else if frame == nil && active && reading != nil {
