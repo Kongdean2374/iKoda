@@ -344,6 +344,7 @@ struct ImmersiveListeningView: View {
         return VStack(spacing: 4) {
             header(wide: wide, interactive: active)
                 .frame(height: 44)
+                .clipped()
             if profile.controlsOnTop { dock(visible: active) }
             GeometryReader { geometry in
                 content(size: geometry.size, wide: wide)
@@ -362,17 +363,28 @@ struct ImmersiveListeningView: View {
     private func settingsStage(size: CGSize, wide: Bool) -> some View {
         HStack(spacing: 14) {
             if wide && size.width > 590 {
-                GeometryReader { geometry in
-                    content(size: geometry.size, wide: geometry.size.width > geometry.size.height)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
-                        .clipped()
+                VStack(spacing: 4) {
+                    if profile.showsSong && (preferences.last != .album || !profile.artwork) {
+                        songDescription(compact: true)
+                            .frame(height: 38)
+                            .clipped()
+                    }
+                    if profile.controlsOnTop { ImmersivePassiveProgress() }
+                    GeometryReader { geometry in
+                        content(size: geometry.size, wide: geometry.size.width > geometry.size.height)
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .clipped()
+                    }
+                    if !profile.controlsOnTop { ImmersivePassiveProgress() }
                 }
+                .padding(8)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
             ImmersiveSettingsView(maximumFrameRate: maximumFPS, diagnostics: diagnostics, close: dismissSettings)
-                .frame(width: wide && size.width > 590 ? min(380, size.width * 0.53) : nil)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: wide && size.width > 590 ? min(380, size.width * 0.53) : nil)
+                .clipped()
                 .background(reduceTransparency ? AnyShapeStyle(Color.black) : AnyShapeStyle(.regularMaterial),
                             in: RoundedRectangle(cornerRadius: 20))
         }
@@ -419,6 +431,7 @@ struct ImmersiveListeningView: View {
             .clipped()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("immersive.region.spectrum")
+            .accessibilityLabel("Audio Visualization")
     }
 
     @ViewBuilder private func mainContent(size: CGSize, wide: Bool) -> some View {
@@ -451,12 +464,13 @@ struct ImmersiveListeningView: View {
                         .frame(width: geometry.size.width, height: geometry.size.height)
                 }
             }
-            if showInfo && profile.showsSong && height >= 74 { songDescription }
+            if showInfo && profile.showsSong && height >= 74 { songDescription() }
         }
         .frame(width: width, height: height)
         .clipped()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("immersive.region.artwork")
+        .accessibilityLabel("Cover")
     }
 
     private func lyricsRegion(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
@@ -465,6 +479,7 @@ struct ImmersiveListeningView: View {
             .clipped()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("immersive.region.lyrics")
+            .accessibilityLabel("Lyrics")
     }
 
     private var spectrum: some View {
@@ -480,7 +495,10 @@ struct ImmersiveListeningView: View {
             let coverSize = profile.spectrumEnabled && profile.spectrum == .ring && profile.spectrumPlacement == .aroundCover
                 ? size * profile.ringRadius * 0.86 : size
             switch profile.coverStyle {
-            case .square: ArtworkView(artwork: player.current?.artwork, size: coverSize, cornerRadius: 13)
+            case .square:
+                ArtworkView(artwork: player.current?.artwork, size: coverSize, cornerRadius: 12)
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(0.12)) }
+                    .shadow(color: .black.opacity(0.36), radius: 7, y: 4)
             case .glass:
                 ArtworkView(artwork: player.current?.artwork, size: coverSize * 0.86, cornerRadius: 15)
                     .padding(7).glassEffect(in: .rect(cornerRadius: 18))
@@ -490,8 +508,12 @@ struct ImmersiveListeningView: View {
                     ZStack {
                         Circle().fill(.black.opacity(0.84))
                         ForEach(1..<6) { index in
-                            Circle().strokeBorder(.white.opacity(0.13), lineWidth: 1).padding(Double(index) * coverSize / 16)
+                            Circle().strokeBorder(.white.opacity(index.isMultiple(of: 2) ? 0.14 : 0.07), lineWidth: 1)
+                                .padding(Double(index) * coverSize / 16)
                         }
+                        AngularGradient(colors: [.clear, .white.opacity(0.12), .clear, .white.opacity(0.08), .clear],
+                                        center: .center)
+                            .clipShape(.circle)
                         ArtworkView(artwork: player.current?.artwork, size: coverSize * 0.57, circle: true)
                             .rotationEffect(.degrees(reduceMotion || constrainedGraphics ? 0 : player.position() * 24))
                         Circle().fill(.black).frame(width: 6, height: 6)
@@ -503,11 +525,13 @@ struct ImmersiveListeningView: View {
         .accessibilityHidden(true)
     }
 
-    private var songDescription: some View {
-        VStack(spacing: 2) {
+    private func songDescription(compact: Bool = false) -> some View {
+        VStack(spacing: compact ? 0 : 3) {
             if let song = player.current {
-                Text(song.title).font(.headline.weight(.semibold)).lineLimit(2)
-                Text(song.artistLine).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text(song.title).font(.headline.weight(.semibold)).lineLimit(compact ? 1 : 2)
+                    .minimumScaleFactor(0.75)
+                Text(song.artistLine).font(.subheadline).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.75)
             }
         }
         .multilineTextAlignment(.center)
@@ -531,7 +555,7 @@ struct ImmersiveListeningView: View {
                 .accessibilityHidden(!interactive)
             Group {
                 if profile.showsSong && (preferences.last != .album || !profile.artwork) {
-                    songDescription
+                    songDescription(compact: true)
                 } else if let song = player.current {
                     Color.clear
                         .accessibilityLabel(Text(song.title))
@@ -576,7 +600,7 @@ struct ImmersiveListeningView: View {
 
     private func dock(visible: Bool) -> some View {
         VStack(spacing: 0) {
-            Scrubber(compact: true, onScrubbing: { active in
+            Scrubber(compact: true, height: 44, onScrubbing: { active in
                 scrubbing = active
                 scheduleHide()
             })
@@ -595,6 +619,7 @@ struct ImmersiveListeningView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("immersive.region.transport")
+        .accessibilityLabel("Playback Controls")
     }
 
     private var transportButtons: some View {

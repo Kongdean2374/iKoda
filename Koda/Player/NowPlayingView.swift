@@ -25,12 +25,12 @@ struct NowPlayingView: View {
     @State private var lyricControlsExpanded = false
     @State private var immersive: ImmersiveEntry?
     @State private var rotationWindow: UIWindow?
-    @State private var rotationOwner = UUID()
+    @State private var rotationLease = MusicWindowRotation()
     @State private var attached = false
     @State private var enteringImmersive: UUID?
     @State private var rotationTask: Task<Void, Never>?
     @State private var rotationFailed = false
-    @State private var allowAutoEntry = true
+    @State private var blockedAutoDirection: UIDeviceOrientation?
     @State private var dismissingImmersive = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -61,17 +61,13 @@ struct NowPlayingView: View {
     private func updateRotationWindow(_ window: UIWindow?) {
         // The presenting view's probe may detach behind a full-screen cover.
         if window == nil, immersive != nil || dismissingImmersive { return }
-        if let old = rotationWindow, old !== window {
-            Orientation.setMusicRotation(false, owner: rotationOwner, in: old)
-        }
         rotationWindow = window
         updateRotationPolicy()
     }
 
     private func updateRotationPolicy() {
-        guard let window = rotationWindow else { return }
-        Orientation.setMusicRotation(canRotateForImmersive, owner: rotationOwner, in: window,
-                                     landscapeOnly: immersive != nil || dismissingImmersive || enteringImmersive != nil)
+        rotationLease.update(window: rotationWindow, enabled: canRotateForImmersive,
+                             landscapeOnly: immersive != nil || dismissingImmersive || enteringImmersive != nil)
     }
 
     private func openImmersive(_ entry: ImmersiveEntry) {
@@ -111,6 +107,13 @@ struct NowPlayingView: View {
         }
     }
 
+    private func autoEnterIfAppropriate() {
+        guard requiresLandscape, attached, blockedAutoDirection == nil, !dismissingImmersive,
+              app.settings.immersive.automaticLandscape, player.current != nil, player.wantsToPlay,
+              utility == nil, app.playlistTarget == nil, !app.isProfilePresented else { return }
+        openImmersive(.landscape)
+    }
+
     private func cancelImmersiveEntry(showError: Bool = false) {
         rotationTask?.cancel()
         rotationTask = nil
@@ -123,7 +126,7 @@ struct NowPlayingView: View {
     }
 
     private func closeImmersive() {
-        allowAutoEntry = false
+        if requiresLandscape { blockedAutoDirection = UIDevice.current.orientation }
         dismissingImmersive = true
         immersive = nil
     }
@@ -208,18 +211,15 @@ struct NowPlayingView: View {
         .onGeometryChange(for: Bool.self) { $0.size.width >= 900 && $0.size.height >= 560 } action: { isWide = $0 }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
         .onChange(of: landscape) { _, wide in
-            #if !targetEnvironment(macCatalyst)
-            guard wide, allowAutoEntry,
-                  UIDevice.current.userInterfaceIdiom == .phone,
-                  app.settings.immersive.automaticLandscape, player.current != nil, player.wantsToPlay,
-                  immersive == nil, utility == nil, app.playlistTarget == nil, !app.isProfilePresented else { return }
-            openImmersive(.landscape)
-            #endif
+            if wide { autoEnterIfAppropriate() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
-            if requiresLandscape, immersive == nil, !dismissingImmersive,
-               UIDevice.current.orientation == .portrait {
-                allowAutoEntry = true
+            guard requiresLandscape, immersive == nil, !dismissingImmersive,
+                  let blockedAutoDirection else { return }
+            let direction = UIDevice.current.orientation
+            if (direction == .portrait || direction.isLandscape) && direction != blockedAutoDirection {
+                self.blockedAutoDirection = nil
+                if direction.isLandscape && landscape { autoEnterIfAppropriate() }
             }
         }
         .fullScreenCover(item: $immersive, onDismiss: restorePlayerOrientation) { _ in
@@ -244,7 +244,8 @@ struct NowPlayingView: View {
                     case .audio: AudioInformationView()
                     case .airPlayLyrics: AirPlayLyricsDelayView()
                     case .lyricsSources: LyricsVersionsView()
-                    case .immersiveSettings: ImmersiveSettingsView { utility = nil }
+                    case .immersiveSettings:
+                        ImmersiveSettingsView(maximumFrameRate: rotationWindow?.windowScene?.screen.maximumFramesPerSecond ?? 60) { utility = nil }
                     case .sleep(let custom): SleepTimerSettingsView(startsWithCustomDuration: custom)
                     }
                 }

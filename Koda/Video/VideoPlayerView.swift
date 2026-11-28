@@ -949,6 +949,28 @@ enum Orientation {
     }
 }
 
+/// Owns the window allowance even when Now Playing is removed while its cover
+/// is still dismissing. UIKit mutations are isolated to the main actor.
+@MainActor
+final class MusicWindowRotation {
+    private weak var window: UIWindow?
+    private let owner = UUID()
+
+    func update(window: UIWindow?, enabled: Bool, landscapeOnly: Bool) {
+        if let previous = self.window, previous !== window {
+            Orientation.setMusicRotation(false, owner: owner, in: previous)
+        }
+        self.window = window
+        if let window {
+            Orientation.setMusicRotation(enabled, owner: owner, in: window, landscapeOnly: landscapeOnly)
+        }
+    }
+
+    isolated deinit {
+        if let window { Orientation.setMusicRotation(false, owner: owner, in: window) }
+    }
+}
+
 final class KodaAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         Orientation.supported(in: window)

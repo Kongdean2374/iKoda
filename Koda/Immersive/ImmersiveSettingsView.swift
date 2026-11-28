@@ -154,6 +154,7 @@ struct ImmersiveSettingsView: View {
             }
             .padding(12)
         }
+        .accessibilityIdentifier("immersive.settings.home")
     }
 
     private var pages: [Page] {
@@ -203,12 +204,12 @@ struct ImmersiveSettingsView: View {
                             ForEach(ImmersiveCover.allCases) { Text($0.title).tag($0) }
                         }
                         slider("Cover Size", \.artworkSize, 64...360, step: 1)
+                        Toggle("Place Cover Before Lyrics", isOn: setting(\.artworkBeforeLyrics))
                         if settings.immersive.last == .theater || settings.immersive.last == .album {
-                            Toggle("Place Cover Before Lyrics", isOn: setting(\.artworkBeforeLyrics))
                             slider("Lyrics Area", \.lyricsFraction, 0.35...0.8)
                         }
                     }
-                    if settings.immersive.last == .spectrum {
+                    if profile.spectrumEnabled && settings.immersive.last == .spectrum {
                         Picker("Lyrics Position", selection: lyricsPosition) {
                             ForEach([ImmersivePlacement.top, .bottom, .left, .right]) { Text($0.title).tag($0) }
                         }

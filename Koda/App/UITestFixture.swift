@@ -235,8 +235,10 @@ struct KodaUITestFixture: View {
         }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveMatrix") {
             app.settings.immersive = .init()
-            for layout in ImmersiveLayout.allCases {
+            demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true) }.value
+            for (index, layout) in ImmersiveLayout.allCases.enumerated() {
                 app.settings.immersive[layout].autoHide = 0
+                app.settings.immersive[layout].spectrum = ImmersiveSpectrum.allCases[index]
                 app.settings.immersive[layout].spectrumEnabled = true
                 app.settings.immersive[layout].artwork = true
                 app.settings.immersive[layout].artworkSize = 360
@@ -316,7 +318,7 @@ struct KodaUITestFixture: View {
         prepared = true
     }
 
-    private nonisolated static func makeUITestWave() throws -> URL {
+    private nonisolated static func makeUITestWave(tone: Bool = false) throws -> URL {
         let sampleRate = 8_000
         let bytes = 180 * sampleRate * 2
         var data = Data()
@@ -336,8 +338,21 @@ struct KodaUITestFixture: View {
         append(UInt16(16))
         data.append(contentsOf: "data".utf8)
         append(UInt32(bytes))
-        data.append(Data(count: bytes))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("koda-ui-lyric-silence.wav")
+        if tone {
+            let pattern = (0..<sampleRate).map { index -> Int16 in
+                let t = Double(index) / Double(sampleRate)
+                let envelope = 0.52 + cos(2 * .pi * 3 * t) * 0.37
+                let sample = sin(2 * .pi * 93 * t) * 0.32 + sin(2 * .pi * 740 * t) * 0.22
+                    + sin(2 * .pi * 2840 * t) * 0.14
+                return Int16(32767 * envelope * sample).littleEndian
+            }
+            let chunk = pattern.withUnsafeBytes { Data($0) }
+            for _ in 0..<180 { data.append(chunk) }
+        } else {
+            data.append(Data(count: bytes))
+        }
+        let file = tone ? "koda-ui-immersive-tone.wav" : "koda-ui-lyric-silence.wav"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
         try data.write(to: url, options: .atomic)
         return url
     }

@@ -5,7 +5,11 @@ extension PlaylistSummary {
     /// Localize server-generated count and type segments at presentation. Preserve
     /// the title, owner text, and saved server metadata.
     var localizedSubtitle: String? {
-        subtitle.map { text in
+        Self.localizedMetadata(subtitle)
+    }
+
+    static func localizedMetadata(_ metadata: String?) -> String? {
+        metadata.map { text in
             text.components(separatedBy: " • ").map { part in
                 let trimmed = part.trimmingCharacters(in: .whitespaces)
                 if trimmed.caseInsensitiveCompare("Auto playlist") == .orderedSame {

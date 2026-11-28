@@ -42,16 +42,17 @@ actor ImmersiveAudioSampler {
     private var previousInput: AudioVisualizationInput?
     private var lastSerial: UInt64?
     private let analyzer = AudioVisualizationAnalyzer()
+    private var samples: [Float] = []
 
     func read(_ input: AudioVisualizationInput, near time: TimeInterval) -> ImmersiveAudioReading? {
         if previousInput !== input {
             previousInput = input
             lastSerial = nil
         }
-        guard let pcm = input.samples(after: lastSerial, near: time) else { return nil }
+        guard let pcm = input.copySamples(into: &samples, after: lastSerial, near: time) else { return nil }
         lastSerial = pcm.serial
         let start = ProcessInfo.processInfo.systemUptime
-        guard let analysis = analyzer.analyze(pcm.values, sampleRate: pcm.sampleRate) else { return nil }
+        guard let analysis = analyzer.analyze(samples, sampleRate: pcm.sampleRate) else { return nil }
         let end = ProcessInfo.processInfo.systemUptime
         return .init(frame: analysis, sampledAt: end, sampleRate: pcm.sampleRate,
                      analysisTime: end - start, setups: analyzer.setupCount)
@@ -103,6 +104,8 @@ private final class SpectrumRenderer: UIView {
 
     func update(frame: ImmersiveAudioReading?, profile: ImmersiveProfile, bands: Int, active: Bool,
                 mayRender: Bool, fps: Int, albumColor: UIColor, diagnostics: ImmersiveVisualDiagnostics) {
+        let appearanceChanged = self.profile != profile || bands != bandLimit || self.albumColor != albumColor
+            || self.mayRender != mayRender || (reading != nil) != (frame != nil)
         if self.profile.spectrum != profile.spectrum || self.profile.usesEnvelope != profile.usesEnvelope {
             painter.reset()
         }
@@ -121,7 +124,7 @@ private final class SpectrumRenderer: UIView {
         if !mayRender { painter.reset() }
         self.fps = fps
         updateLink()
-        if displayLink == nil { setNeedsDisplay() }
+        if displayLink == nil && appearanceChanged { setNeedsDisplay() }
     }
 
     override func didMoveToWindow() {
@@ -130,7 +133,8 @@ private final class SpectrumRenderer: UIView {
     }
 
     private func updateLink() {
-        guard window != nil, mayRender, (playbackActive ? reading != nil : painter.hasEnergy) else {
+        let inputHasSignal = playbackActive && (reading?.frame.peak ?? 0) > 0.00001
+        guard window != nil, mayRender, inputHasSignal || painter.hasEnergy else {
             stop()
             return
         }
@@ -158,7 +162,7 @@ private final class SpectrumRenderer: UIView {
     fileprivate func tick(_ link: CADisplayLink) {
         let elapsed = lastTick > 0 ? link.timestamp - lastTick : 1 / Double(fps)
         lastTick = link.timestamp
-        diagnostics?.recordDisplay(at: link.timestamp, interval: elapsed)
+        diagnostics?.recordDisplay(interval: elapsed)
         let isFresh = reading.map { ProcessInfo.processInfo.systemUptime - $0.sampledAt < 0.36 } == true
         painter.advance(profile: profile, interval: min(0.10, elapsed), available: playbackActive && isFresh)
         setNeedsDisplay()
@@ -167,7 +171,7 @@ private final class SpectrumRenderer: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        diagnostics?.recordDraw(at: ProcessInfo.processInfo.systemUptime)
+        diagnostics?.recordDraw()
         painter.draw(in: context, bounds: bounds, profile: profile, bandLimit: bandLimit, albumColor: albumColor)
     }
 
@@ -243,6 +247,10 @@ private final class SpectrumPainter {
         context.setLineJoin(.round)
         context.setLineWidth(profile.lineWeight)
         let gain = profile.sensitivity * 3 * profile.amplitude
+        let gradient = profile.spectrumTint == .gradient
+            ? CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                         colors: [primary.cgColor, albumColor.cgColor] as CFArray, locations: [0, 1])
+            : nil
 
         if profile.spectrum == .waveform {
             for (index, samples) in history.enumerated() where !samples.isEmpty && waveOpacity > 0.01 {
@@ -250,7 +258,11 @@ private final class SpectrumPainter {
                 context.setAlpha(profile.spectrumOpacity * CGFloat(waveOpacity) * pow(0.48, Double(age)))
                 context.setStrokeColor((index == history.count - 1 ? color : albumColor).cgColor)
                 context.addPath(waveform(samples, rect: rect, gain: gain, softness: profile.smoothness))
-                context.strokePath()
+                if let gradient {
+                    applyGradient(gradient, in: context, bounds: rect, stroked: true)
+                } else {
+                    context.strokePath()
+                }
             }
             return
         }
@@ -293,14 +305,8 @@ private final class SpectrumPainter {
             }
         }
         context.addPath(path)
-        if profile.spectrumTint == .gradient, let gradient = CGGradient(
-            colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [primary.cgColor, albumColor.cgColor] as CFArray, locations: [0, 1]) {
-            context.saveGState()
-            if profile.spectrum == .ring { context.replacePathWithStrokedPath() }
-            context.clip()
-            context.drawLinearGradient(gradient, start: CGPoint(x: rect.minX, y: rect.maxY),
-                                       end: CGPoint(x: rect.maxX, y: rect.minY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-            context.restoreGState()
+        if let gradient {
+            applyGradient(gradient, in: context, bounds: rect, stroked: profile.spectrum == .ring)
         } else if profile.spectrum == .ring {
             context.strokePath()
         } else {
@@ -308,6 +314,16 @@ private final class SpectrumPainter {
         }
         context.addPath(caps)
         context.fillPath()
+    }
+
+    private func applyGradient(_ gradient: CGGradient, in context: CGContext, bounds: CGRect, stroked: Bool) {
+        context.saveGState()
+        if stroked { context.replacePathWithStrokedPath() }
+        context.clip()
+        context.drawLinearGradient(gradient, start: CGPoint(x: bounds.minX, y: bounds.maxY),
+                                   end: CGPoint(x: bounds.maxX, y: bounds.minY),
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        context.restoreGState()
     }
 
     private func limitFor(_ profile: ImmersiveProfile, bandLimit: Int, envelopeMode: Bool) -> Int {
@@ -379,7 +395,7 @@ private final class SpectrumPainter {
         running.lastPCM = reading.sampledAt
     }
 
-    func recordDisplay(at time: Double, interval: Double) {
+    func recordDisplay(interval: Double) {
         running.callbacks += 1
         if interval > 0, interval < 0.5 {
             running.intervals += 1
@@ -389,7 +405,7 @@ private final class SpectrumPainter {
         }
     }
 
-    func recordDraw(at time: Double) { running.draws += 1 }
+    func recordDraw() { running.draws += 1 }
 
     func publish(at time: Double) {
         if started == 0 { started = time; return }

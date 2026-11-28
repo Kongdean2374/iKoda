@@ -24,6 +24,12 @@ public struct AudioVisualizationSamples: Sendable {
     public let serial: UInt64
 }
 
+public struct AudioVisualizationSamplePosition: Sendable {
+    public let sampleRate: Double
+    public let itemTime: TimeInterval
+    public let serial: UInt64
+}
+
 /// A reader on the analysis executor renews a short lease. The tap never waits
 /// for the reader and stops copying as soon as that lease expires.
 public final class AudioVisualizationInput: @unchecked Sendable {
@@ -49,17 +55,39 @@ public final class AudioVisualizationInput: @unchecked Sendable {
     }
 
     public func samples(after serial: UInt64? = nil, near itemTime: TimeInterval) -> AudioVisualizationSamples? {
+        var values: [Float] = []
+        guard let sample = copySamples(into: &values, after: serial, near: itemTime) else { return nil }
+        return AudioVisualizationSamples(values: values, sampleRate: sample.sampleRate,
+                                         itemTime: sample.itemTime, serial: sample.serial)
+    }
+
+    // As with RenderBuffer, this pointer is borrowed synchronously and never
+    // retained in the mailbox. The reader owns its scratch array.
+    private struct ReadBuffer: @unchecked Sendable {
+        let samples: UnsafeMutablePointer<Float>
+    }
+
+    public func copySamples(into values: inout [Float], after serial: UInt64?, near itemTime: TimeInterval)
+        -> AudioVisualizationSamplePosition? {
+        if values.count != Self.capacity { values = .init(repeating: 0, count: Self.capacity) }
         let now = ProcessInfo.processInfo.systemUptime
-        return mailbox.withLock { state in
-            state.lease = now + 0.4
-            guard state.count == Self.capacity, state.serial != serial,
-                  now - state.updated < 0.4, abs(state.itemTime - itemTime) < 0.6 else { return nil }
-            var values = [Float]()
-            values.reserveCapacity(Self.capacity)
-            values.append(contentsOf: state.values[state.cursor...])
-            values.append(contentsOf: state.values[..<state.cursor])
-            return AudioVisualizationSamples(values: values, sampleRate: state.sampleRate,
-                                             itemTime: state.itemTime, serial: state.serial)
+        return values.withUnsafeMutableBufferPointer { buffer in
+            guard let address = buffer.baseAddress else { return nil }
+            let destination = ReadBuffer(samples: address)
+            return mailbox.withLock { state in
+                state.lease = now + 0.4
+                guard state.count == Self.capacity, state.serial != serial,
+                      now - state.updated < 0.4, abs(state.itemTime - itemTime) < 0.6 else { return nil }
+                state.values.withUnsafeBufferPointer { source in
+                    guard let samples = source.baseAddress else { return }
+                    let leading = Self.capacity - state.cursor
+                    destination.samples.update(from: samples + state.cursor, count: leading)
+                    if state.cursor > 0 {
+                        destination.samples.advanced(by: leading).update(from: samples, count: state.cursor)
+                    }
+                }
+                return AudioVisualizationSamplePosition(sampleRate: state.sampleRate, itemTime: state.itemTime, serial: state.serial)
+            }
         }
     }
 

@@ -10,6 +10,7 @@ import SwiftUI
 /// only this bar redraws as the song plays, never the screen around it.
 struct Scrubber: View {
     var compact = false
+    var height: CGFloat = 24
     var onScrubbing: ((Bool) -> Void)?
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -65,7 +66,7 @@ struct Scrubber: View {
                                 onScrubbing?(false)
                             })
                 }
-                .frame(height: 24)
+                .frame(height: height)
                 .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.75), value: dragFraction == nil)
 
                 HStack {

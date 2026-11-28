@@ -131,8 +131,8 @@ struct ImmersiveLyricDisplay: View {
         let chinese = candidate?.id == chineseIdentity ? chineseRows[original.id] : nil
         let redundant = chinese.map { extra == $0.text || extra == original.text } ?? false
         let useTraditional = chinese != nil && profile.chineseDisplay == .traditional && (extra == nil || redundant)
-        let row = useTraditional ? chinese ?? original : original
-        let translated = redundant && (useTraditional || extra == original.text) || (chinese != nil && profile.chineseDisplay == .original)
+        var row = useTraditional ? chinese ?? original : original
+        let translated = (redundant && (useTraditional || extra == original.text)) || (chinese != nil && profile.chineseDisplay == .original)
             ? nil : extra
         var rowStyle = style
         rowStyle.immersiveGlow = 0.14
@@ -140,8 +140,8 @@ struct ImmersiveLyricDisplay: View {
             rowStyle.fontSize *= 0.67
             rowStyle.translationFontSize *= 0.80
         }
+        let width = max(1, available.width - (hasDuet && rowStyle.duetSides ? 50 : 12))
         if profile.fitsLyrics {
-            let width = max(1, available.width - (hasDuet ? 26 : 16))
             let target = max(16, height)
             let vocals = row.background.map(\.text).joined()
             let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
@@ -162,6 +162,16 @@ struct ImmersiveLyricDisplay: View {
                 rowStyle.fontSize = max(18, rowStyle.fontSize * ratio)
                 rowStyle.translationFontSize = max(13, rowStyle.translationFontSize * ratio)
             }
+        }
+        let font = UIFont.systemFont(ofSize: rowStyle.fontSize, weight: .bold)
+        if row.words.contains(where: { ($0.text as NSString).size(withAttributes: [.font: font]).width > width })
+            || row.background.contains(where: {
+                ($0.text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: rowStyle.fontSize * 0.7, weight: .semibold)]).width > width
+            }) {
+            // Some providers assign one timing range to an entire phrase. If an
+            // individual token cannot fit, line highlighting preserves all text
+            // and its real cue rather than clipping the token or inventing times.
+            row.words = []
         }
         return LyricRow(line: row, isCurrent: current, distance: distance, hasDuet: hasDuet,
                         offset: offset, style: rowStyle, player: player, extra: translated, isTranslation: true)
@@ -213,12 +223,12 @@ struct ImmersiveLyricDisplay: View {
                     .padding(.vertical, 5)
                 }
                 .defaultScrollAnchor(.center, for: .alignment)
-                .scrollDisabled(!profile.manualScroll && profile.fitsLyrics == false)
+                .scrollDisabled(!profile.manualScroll && profile.visibleLines == 0)
                 .onScrollPhaseChange { _, next in
                     if profile.manualScroll, profile.visibleLines == 0, next == .interacting { follows = false }
                 }
                 .onChange(of: index, initial: true) { _, value in
-                    guard follows, profile.visibleLines == 0, let value else { return }
+                    guard follows, let value else { return }
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { scroll.scrollTo(value, anchor: .center) }
                 }
                 .onChange(of: follows) { _, value in

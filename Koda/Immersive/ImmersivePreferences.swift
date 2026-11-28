@@ -376,9 +376,11 @@ struct ImmersivePreferences: Codable, Equatable {
     var brightness = 0.5
     var performance = ImmersivePerformance.balanced
     private var profiles: [String: ImmersiveProfile] = [:]
+    // Version 1 did not store a schema or per-field defaults.
+    private var schemaVersion = 2
 
     private enum CodingKeys: String, CodingKey {
-        case last, automaticLandscape, keepScreenAwake, customBrightness, brightness, performance, profiles
+        case last, automaticLandscape, keepScreenAwake, customBrightness, brightness, performance, profiles, schemaVersion
     }
 
     private enum ProfileKey: String, CodingKey { case theater, album, spectrum, minimal }

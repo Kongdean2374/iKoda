@@ -824,6 +824,7 @@ final class KodaComponentSmokeTests: XCTestCase {
 
     @MainActor
     func testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock() throws {
+        XCUIDevice.shared.orientation = .portrait
         let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveLock"])
         defer { XCUIDevice.shared.orientation = .portrait }
         let demo = app.buttons["fixture.lyrics.player"]
@@ -849,6 +850,8 @@ final class KodaComponentSmokeTests: XCTestCase {
         lock.tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 4))
         capture(app, "immersive-touch-locked")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
         XCTAssertFalse(transport.exists)
         XCTAssertFalse(app.buttons["immersive.settings"].exists)
         XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
@@ -895,6 +898,15 @@ final class KodaComponentSmokeTests: XCTestCase {
             reveal(card, in: app)
             card.tap()
             capture(app, "immersive-settings-\(layout)")
+            let audio = app.buttons["immersive.settings.spectrum"]
+            let settingsScroll = app.scrollViews["immersive.settings.home"]
+            for _ in 0..<5 where !audio.isHittable { settingsScroll.swipeUp() }
+            XCTAssertTrue(audio.isHittable)
+            audio.tap()
+            let back = app.buttons["immersive.settings.back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 4))
+            capture(app, "immersive-spectrum-settings-\(layout)")
+            back.tap()
             XCTAssertTrue(done.isHittable)
             done.tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -911,9 +923,33 @@ final class KodaComponentSmokeTests: XCTestCase {
             }
             XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")
             capture(app, "immersive-landscape-\(layout)-controls")
+            let lock = app.buttons["immersive.lock.lock"]
+            lock.tap()
+            let unlock = app.buttons["immersive.lock.unlock"]
+            XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+            XCTAssertFalse(app.buttons["immersive.transport"].exists)
+            capture(app, "immersive-landscape-\(layout)-hidden")
+            if !unlock.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+            unlock.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 4))
         }
         app.buttons["immersive.close"].tap()
         XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let lyricsTools = app.buttons["Lyrics Tools"]
+        XCTAssertTrue(lyricsTools.waitForExistence(timeout: 4))
+        lyricsTools.tap()
+        let instrumental = app.buttons["Mark as Instrumental"]
+        XCTAssertTrue(instrumental.waitForExistence(timeout: 4))
+        instrumental.tap()
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        XCTAssertTrue(app.staticTexts["Instrumental"].waitForExistence(timeout: 7))
+        capture(app, "immersive-landscape-instrumental")
+        app.buttons["immersive.close"].tap()
     }
 
     @MainActor
