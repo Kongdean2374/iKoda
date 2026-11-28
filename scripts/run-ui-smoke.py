@@ -16,6 +16,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "ui-smoke-results"
+IMMERSIVE_TESTS = (
+    "testImmersiveRegionsAndSettingsInLandscape",
+    "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
+)
 
 
 def command(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -90,6 +94,9 @@ def main() -> int:
     OUTPUT.mkdir(exist_ok=True)
     inventory = json.loads(command("xcrun", "simctl", "list", "--json").stdout)
     device_group = os.environ.get("KODA_UI_DEVICE", "all")
+    focus = os.environ.get("KODA_UI_FOCUS", "full")
+    if focus not in {"full", "immersive"}:
+        raise ValueError(f"Unknown KODA_UI_FOCUS selection: {focus}")
     devices = select_devices(inventory, device_group)
     if not devices:
         reason = "No available iOS 26+ iPhone Simulator runtime; no UI tests executed."
@@ -98,7 +105,7 @@ def main() -> int:
         print(f"::warning::{reason}")
         record({"status": "skipped", "reason": reason, "device_group": device_group, "devices": []})
         return 0
-    result = {"status": "running", "device_group": device_group, "devices": devices}
+    result = {"status": "running", "device_group": device_group, "focus": focus, "devices": devices}
     record(result)
     for index, device in enumerate(devices, 1):
         uid = device["udid"]
@@ -114,6 +121,8 @@ def main() -> int:
                      "-destination-timeout", "120", "-derivedDataPath", "build-ui-smoke",
                      "-resultBundlePath", str(bundle), "-parallel-testing-enabled", "NO",
                      "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY="]
+        if focus == "immersive":
+            arguments.extend(f"-only-testing:KodaUITests/KodaComponentSmokeTests/{test}" for test in IMMERSIVE_TESTS)
         print(f"Testing on {device['name']} ({device['runtime']})", flush=True)
         with log.open("w") as handle:
             completed = subprocess.run(arguments, cwd=ROOT, text=True, stdout=handle, stderr=subprocess.STDOUT)

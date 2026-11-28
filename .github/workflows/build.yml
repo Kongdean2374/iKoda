@@ -190,3 +190,29 @@ jobs:
           path: ui-smoke-results/
           if-no-files-found: warn
           retention-days: 30
+
+
+  immersive-screenshots:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compute release identity
+        id: version
+        run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Check landscape layout and capture screenshots
+        env:
+          KODA_UI_DEVICE: compact
+          KODA_UI_FOCUS: immersive
+        run: python3 scripts/run-ui-smoke.py
+
+      - name: Upload landscape screenshots and UI results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}-immersive-screenshots
+          path: ui-smoke-results/
+          if-no-files-found: warn
+          retention-days: 30

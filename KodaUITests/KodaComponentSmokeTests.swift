@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// These launch the real controls in a DEBUG-only, offline fixture. They do not claim
 /// end-to-end YouTube playback, translation-model quality, haptics or real audio routing.
@@ -840,6 +841,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         entry.tap()
         let landscapeSong = app.staticTexts.matching(identifier: "immersive.song.landscape").firstMatch
         XCTAssertTrue(landscapeSong.waitForExistence(timeout: 10), "The player must actually use its landscape layout")
+        XCUIDevice.shared.orientation = .landscapeLeft
         let lock = app.buttons["immersive.lock.lock"]
         let unlock = app.buttons["immersive.lock.unlock"]
         let transport = app.buttons["immersive.transport"]
@@ -849,7 +851,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertEqual(transport.label, "Pause")
         lock.tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 4))
-        capture(app, "immersive-touch-locked")
+        captureLandscape("immersive-touch-locked")
         XCUIDevice.shared.orientation = .portrait
         XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
         XCTAssertFalse(transport.exists)
@@ -863,7 +865,8 @@ final class KodaComponentSmokeTests: XCTestCase {
         unlock.tap()
         XCTAssertTrue(transport.waitForExistence(timeout: 4))
         XCTAssertEqual(transport.label, "Pause")
-        capture(app, "immersive-touch-unlocked")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        captureLandscape("immersive-touch-unlocked")
         app.buttons["immersive.close"].tap()
         XCTAssertTrue(more.waitForExistence(timeout: 5))
     }
@@ -883,6 +886,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         let settings = app.buttons["immersive.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
+        XCUIDevice.shared.orientation = .landscapeLeft
 
         for layout in ["theater", "album", "spectrum", "minimal"] {
             settings.tap()
@@ -897,7 +901,7 @@ final class KodaComponentSmokeTests: XCTestCase {
             let card = app.buttons["immersive.style.\(layout)"]
             reveal(card, in: app)
             card.tap()
-            capture(app, "immersive-settings-\(layout)")
+            captureLandscape("immersive-settings-\(layout)")
             let audio = app.buttons["immersive.settings.spectrum"]
             let settingsScroll = app.scrollViews["immersive.settings.home"]
             for _ in 0..<5 where !audio.isHittable { settingsScroll.swipeUp() }
@@ -905,7 +909,7 @@ final class KodaComponentSmokeTests: XCTestCase {
             audio.tap()
             let back = app.buttons["immersive.settings.back"]
             XCTAssertTrue(back.waitForExistence(timeout: 4))
-            capture(app, "immersive-spectrum-settings-\(layout)")
+            captureLandscape("immersive-spectrum-settings-\(layout)")
             back.tap()
             XCTAssertTrue(done.isHittable)
             done.tap()
@@ -922,13 +926,13 @@ final class KodaComponentSmokeTests: XCTestCase {
                 }
             }
             XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")
-            capture(app, "immersive-landscape-\(layout)-controls")
+            captureLandscape("immersive-landscape-\(layout)-controls")
             let lock = app.buttons["immersive.lock.lock"]
             lock.tap()
             let unlock = app.buttons["immersive.lock.unlock"]
             XCTAssertTrue(unlock.waitForExistence(timeout: 4))
             XCTAssertFalse(app.buttons["immersive.transport"].exists)
-            capture(app, "immersive-landscape-\(layout)-hidden")
+            captureLandscape("immersive-landscape-\(layout)-hidden")
             if !unlock.exists {
                 app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             }
@@ -948,8 +952,19 @@ final class KodaComponentSmokeTests: XCTestCase {
         more.tap()
         app.buttons["Immersive Listening"].tap()
         XCTAssertTrue(app.staticTexts["Instrumental"].waitForExistence(timeout: 7))
-        capture(app, "immersive-landscape-instrumental")
+        captureLandscape("immersive-landscape-instrumental")
         app.buttons["immersive.close"].tap()
+    }
+
+    @MainActor
+    private func captureLandscape(_ name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        XCTAssertGreaterThan(screenshot.image.size.width, screenshot.image.size.height,
+                             "The screenshot must show the entire landscape display")
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor

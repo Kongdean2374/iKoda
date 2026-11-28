@@ -16,6 +16,7 @@ struct ImmersiveListeningView: View {
     @State private var lock = ImmersiveInteractionLock()
     @State private var overlayTask: Task<Void, Never>?
     @State private var controlsVisible = true
+    @State private var measuredDockHeight: CGFloat?
     @State private var showSettings = false
     @State private var tool: Tool?
     @State private var pressure = false
@@ -547,12 +548,14 @@ struct ImmersiveListeningView: View {
 
     private func header(wide: Bool, interactive: Bool) -> some View {
         HStack(spacing: 4) {
-            icon("Close", "xmark") { close() }
-                .glassEffect(in: .circle)
-                .accessibilityIdentifier("immersive.close")
-                .opacity(interactive ? 1 : 0)
-                .allowsHitTesting(interactive)
-                .accessibilityHidden(!interactive)
+            if interactive {
+                icon("Close", "xmark") { close() }
+                    .glassEffect(in: .circle)
+                    .accessibilityIdentifier("immersive.close")
+                    .transition(.identity)
+            } else {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            }
             Group {
                 if profile.showsSong && (preferences.last != .album || !profile.artwork) {
                     songDescription(compact: true)
@@ -563,63 +566,73 @@ struct ImmersiveListeningView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier(wide ? "immersive.song.landscape" : "immersive.song.portrait")
-            HStack(spacing: 4) {
-                Menu {
-                    Picker("Immersive Style", selection: Binding(get: { preferences.last }, set: { app.settings.immersive.last = $0; scheduleHide() })) {
-                        ForEach(ImmersiveLayout.allCases) { Text($0.title).tag($0) }
+            if interactive {
+                HStack(spacing: 4) {
+                    Menu {
+                        Picker("Immersive Style", selection: Binding(get: { preferences.last }, set: { app.settings.immersive.last = $0; scheduleHide() })) {
+                            ForEach(ImmersiveLayout.allCases) { Text($0.title).tag($0) }
+                        }
+                        Button("Immersive Settings", systemImage: "slider.horizontal.3") {
+                            transition { showSettings = true }
+                            overlayTask?.cancel()
+                        }
+                        .accessibilityIdentifier("immersive.settings.open")
+                        Button("Lyrics Sources", systemImage: "square.stack") { tool = .sources }
+                        Button("Exit Immersive Listening", systemImage: "xmark") { close() }
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
                     }
-                    Button("Immersive Settings", systemImage: "slider.horizontal.3") {
-                        transition { showSettings = true }
-                        overlayTask?.cancel()
-                    }
-                    .accessibilityIdentifier("immersive.settings.open")
-                    Button("Lyrics Sources", systemImage: "square.stack") { tool = .sources }
-                    Button("Exit Immersive Listening", systemImage: "xmark") { close() }
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(in: .circle)
-                .accessibilityLabel("Immersive Settings")
-                .accessibilityIdentifier("immersive.settings")
+                    .buttonStyle(.plain)
+                    .glassEffect(in: .circle)
+                    .accessibilityLabel("Immersive Settings")
+                    .accessibilityIdentifier("immersive.settings")
 
-                icon("Lock Touch Controls", "lock.open") {
-                    guard tool == nil, !showSettings, !scrubbing else { return }
-                    lock.lock(at: .now)
-                    controlsVisible = false
-                    scheduleHide()
+                    icon("Lock Touch Controls", "lock.open") {
+                        guard tool == nil, !showSettings, !scrubbing else { return }
+                        lock.lock(at: .now)
+                        controlsVisible = false
+                        scheduleHide()
+                    }
+                    .glassEffect(in: .circle)
+                    .accessibilityIdentifier("immersive.lock.lock")
                 }
-                .glassEffect(in: .circle)
-                .accessibilityIdentifier("immersive.lock.lock")
+                .transition(.identity)
+            } else {
+                Color.clear.frame(width: 92, height: 44).accessibilityHidden(true)
             }
-            .opacity(interactive ? 1 : 0)
-            .allowsHitTesting(interactive)
-            .accessibilityHidden(!interactive)
         }
     }
 
     private func dock(visible: Bool) -> some View {
-        VStack(spacing: 0) {
-            Scrubber(compact: true, height: 44, onScrubbing: { active in
-                scrubbing = active
-                scheduleHide()
-            })
-            ViewThatFits(in: .horizontal) {
-                transportButtons
-                ScrollView(.horizontal) { transportButtons }.scrollIndicators(.hidden)
+        Group {
+            if visible {
+                VStack(spacing: 0) {
+                    Scrubber(compact: true, height: 44, onScrubbing: { active in
+                        scrubbing = active
+                        scheduleHide()
+                    })
+                    ViewThatFits(in: .horizontal) {
+                        transportButtons
+                        ScrollView(.horizontal) { transportButtons }.scrollIndicators(.hidden)
+                    }
+                    if profile.volume { VolumeSlider().frame(height: 34) }
+                }
+                .padding(.horizontal, 6)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height > 0 { measuredDockHeight = height }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("immersive.region.transport")
+                .accessibilityLabel("Playback Controls")
+                .transition(.identity)
+            } else {
+                Color.clear
+                    .frame(height: measuredDockHeight ?? (profile.volume ? 138 : 104))
+                    .overlay(alignment: .bottom) { ImmersivePassiveProgress() }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            if profile.volume { VolumeSlider().frame(height: 34) }
         }
-        .padding(.horizontal, 6)
-        .opacity(visible ? 1 : 0)
-        .accessibilityHidden(!visible)
-        .allowsHitTesting(visible)
-        .overlay(alignment: .bottom) {
-            if !visible { ImmersivePassiveProgress() }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("immersive.region.transport")
-        .accessibilityLabel("Playback Controls")
     }
 
     private var transportButtons: some View {

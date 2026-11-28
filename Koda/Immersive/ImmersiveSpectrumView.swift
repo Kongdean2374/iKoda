@@ -304,6 +304,7 @@ private final class SpectrumPainter {
                 }
             }
         }
+        guard !path.isEmpty else { return }
         context.addPath(path)
         if let gradient {
             applyGradient(gradient, in: context, bounds: rect, stroked: profile.spectrum == .ring)

@@ -235,6 +235,10 @@ struct KodaUITestFixture: View {
         }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveMatrix") {
             app.settings.immersive = .init()
+            // Install the same processing tap before opening the test asset. This
+            // avoids making screenshot delivery depend on an AVFoundation output
+            // reconfiguration in the middle of an already-playing item.
+            app.player.setAudioVisualization(true, listener: UUID())
             demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true) }.value
             for (index, layout) in ImmersiveLayout.allCases.enumerated() {
                 app.settings.immersive[layout].autoHide = 0
@@ -319,7 +323,7 @@ struct KodaUITestFixture: View {
     }
 
     private nonisolated static func makeUITestWave(tone: Bool = false) throws -> URL {
-        let sampleRate = 8_000
+        let sampleRate = tone ? 44_100 : 8_000
         let bytes = 180 * sampleRate * 2
         var data = Data()
         func append<T: FixedWidthInteger>(_ value: T) {
