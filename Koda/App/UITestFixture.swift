@@ -233,6 +233,12 @@ struct KodaUITestFixture: View {
             app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true)
             demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave() }.value
         }
+        if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveLock") {
+            // Exercise the lock's five-second timer independently of the
+            // optional timer for hiding unlocked transport controls.
+            let style = app.settings.immersive.last
+            app.settings.immersive[style].autoHide = 0
+        }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestAdvancedLyrics") {
             app.lyricsTranslation.versions.installUITestVersions(for: first)
         }

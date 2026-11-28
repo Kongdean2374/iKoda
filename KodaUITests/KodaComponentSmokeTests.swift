@@ -824,7 +824,7 @@ final class KodaComponentSmokeTests: XCTestCase {
 
     @MainActor
     func testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock() throws {
-        let app = launch(extraArguments: ["-KodaUITestCompactLyrics"])
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveLock"])
         defer { XCUIDevice.shared.orientation = .portrait }
         let demo = app.buttons["fixture.lyrics.player"]
         reveal(demo, in: app)
@@ -843,7 +843,6 @@ final class KodaComponentSmokeTests: XCTestCase {
         let lock = app.buttons["immersive.lock.lock"]
         let unlock = app.buttons["immersive.lock.unlock"]
         let transport = app.buttons["immersive.transport"]
-        if !lock.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.5)).tap() }
         XCTAssertTrue(lock.waitForExistence(timeout: 10))
         XCTAssertTrue(lock.isHittable)
         XCTAssertTrue(transport.exists)
@@ -1019,13 +1018,22 @@ final class KodaComponentSmokeTests: XCTestCase {
         let original = toggle.value as? String == "1"
         let expected = enabled ? "1" : "0"
         if original != enabled {
-            tapSwitchThumb(toggle)
+            // A UIKit switch can expose either the Form row or the control.
+            // Locate the track itself before tapping. Keep the UI value check
+            // after the action, including when UIKit needs the drag fallback.
+            let bounds = toggle.frame
+            let x = bounds.width > 110 ? bounds.maxX - 50 : bounds.midX
+            let label = settings.staticTexts.matching(identifier: title).firstMatch
+            let y = label.exists && bounds.contains(label.frame) ? label.frame.midY : bounds.midY
+            let origin = settings.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            origin.withOffset(CGVector(dx: x, dy: y)).tap()
+
             let acknowledged = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
-            // Settings may expose either the full row or the switch itself.
-            // Try the native hittable center only if the trailing tap had no effect.
             if XCTWaiter.wait(for: [acknowledged], timeout: 4) != .completed,
                toggle.value as? String != expected {
-                toggle.tap()
+                let start = origin.withOffset(CGVector(dx: x + (enabled ? -12 : 12), dy: y))
+                let end = origin.withOffset(CGVector(dx: x + (enabled ? 12 : -12), dy: y))
+                start.press(forDuration: 0.12, thenDragTo: end)
             }
         }
         expectValue(expected, from: toggle)
