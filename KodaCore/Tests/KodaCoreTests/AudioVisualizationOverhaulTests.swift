@@ -60,6 +60,43 @@ import Testing
         #expect(AudioVisualizationDisplay.oscilloscopeY(0.8, gain: 3) < AudioVisualizationDisplay.oscilloscopeY(1, gain: 3))
     }
 
+    @Test func stereoSpectrumMeasuresBothChannelsWithoutPhaseCancellation() throws {
+        let engine = AudioVisualizationAnalyzer()
+        let rate = 48_000.0
+        let bass = tone(60, rate: rate)
+        let treble = tone(5000, rate: rate, amplitude: 0.4)
+        let mono = try #require(engine.spectrum(bass[...], sampleRate: rate, constrained: false, updateBass: true))
+        let inverted = bass.map { -$0 }
+        let opposite = try #require(engine.spectrum(bass[...], rightChannel: inverted[...], sampleRate: rate,
+                                                     constrained: false, updateBass: true))
+        #expect(zip(mono.bands, opposite.bands).allSatisfy { abs($0.0 - $0.1) < 0.000_1 })
+        let stereo = try #require(engine.spectrum(bass[...], rightChannel: treble[...], sampleRate: rate,
+                                                   constrained: false, updateBass: true))
+        func range(_ lower: Double, _ upper: Double) -> Range<Int> {
+            let start = Int(256 * log(lower / 20) / log(stereo.maximumHz / 20))
+            let end = Int(256 * log(upper / 20) / log(stereo.maximumHz / 20)) + 1
+            return start..<end
+        }
+        #expect((stereo.bands[range(45, 75)].max() ?? 0) > 0.29)
+        #expect((stereo.bands[range(4700, 5300)].max() ?? 0) > 0.23)
+        #expect((stereo.bands[range(500, 700)].max() ?? 1) < 0.002)
+        #expect(engine.setupCount == 3)
+    }
+
+    @Test func attackAndReleaseUseElapsedTimeAtAllDisplayRates() {
+        for fps in [30, 60, 80, 120] {
+            let time = 1 / Double(fps)
+            let attack = AudioVisualizationAnalysis.smoothingFactor(interval: time, timeConstant: 0.02)
+            let release = AudioVisualizationAnalysis.smoothingFactor(interval: time, timeConstant: 0.16)
+            var value: Float = 0
+            for _ in 0..<(fps / 10) { value += (1 - value) * attack }
+            #expect(abs(value - Float(1 - exp(-0.1 / 0.02))) < 0.000_01)
+            let peak = value
+            for _ in 0..<(fps / 5) { value -= value * release }
+            #expect(abs(value - peak * Float(exp(-0.2 / 0.16))) < 0.000_01)
+        }
+    }
+
     private func push(_ input: AudioVisualizationInput, left: [Float], right: [Float], end: Double,
                       rate: Double = 48_000) {
         var samples = zip(left, right).flatMap { [$0.0, $0.1] }

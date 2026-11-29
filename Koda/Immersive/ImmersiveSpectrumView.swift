@@ -70,6 +70,7 @@ actor ImmersiveAudioSampler {
         let bass = spectrum && (reset || lastFFTLength == nil || start - lastBass >= (constrained ? 0.047 : 0.030))
         let frequencyStart = ProcessInfo.processInfo.systemUptime
         let bands = spectrum ? analyzer.spectrum(left.suffix(position.availableFrames),
+            rightChannel: position.channels > 1 ? right.suffix(position.availableFrames) : nil,
             sampleRate: position.sampleRate, constrained: constrained, updateBass: bass) : nil
         let actualBass = bands != nil && (bass || lastFFTLength != bands?.lengths.first)
         lastFFTLength = bands?.lengths.first
@@ -221,6 +222,7 @@ struct ImmersiveDrawStats {
     var lowEnergy = 0
     var upper = 0
     var gain = 0.0
+    var scopePoints = 0
 }
 
 private final class SpectrumPainter {
@@ -346,8 +348,11 @@ private final class SpectrumPainter {
         let range = options.rhythm == .highDynamic ? min(90, options.dynamicRange + 10) : options.dynamicRange
         let softness = bandLimit < 96 ? 0 : options.glow
         if profile.spectrum == .waveform {
-            drawScope(in: context, rect: rect, profile: profile, gainDB: gain, colors: colors, glow: softness)
-            return .init(gain: gain)
+            let pixels = rect.width * scale
+            let preferredPoints = options.scopePoints == 0 ? (pixels < 700 ? 512 : pixels < 1400 ? 1024 : 2048) : options.scopePoints
+            let points = drawScope(in: context, rect: rect, points: preferredPoints, profile: profile,
+                                   gainDB: gain, colors: colors, glow: softness)
+            return .init(gain: gain, scopePoints: points)
         }
         let envelope = profile.spectrum == .flow || (profile.spectrum == .mirrored && profile.usesEnvelope)
         var circumference = rect.width
@@ -442,9 +447,9 @@ private final class SpectrumPainter {
         path.addLine(to: CGPoint(x: rect.midX + cosine * end, y: rect.midY + sine * end))
     }
 
-    private func drawScope(in context: CGContext, rect: CGRect, profile: ImmersiveProfile, gainDB: Double,
-                           colors: Palette, glow: Double) {
-        guard let timing = target?.timing, waveOpacity > 0.01 else { return }
+    private func drawScope(in context: CGContext, rect: CGRect, points: Int, profile: ImmersiveProfile, gainDB: Double,
+                           colors: Palette, glow: Double) -> Int {
+        guard let timing = target?.timing, waveOpacity > 0.01 else { return 0 }
         centerLine(in: context, rect: rect, color: colors.color)
         let gain = pow(10, gainDB / 20) * 1.3 * profile.amplitude
         let stereo = !timing.waveformRight.isEmpty
@@ -454,14 +459,18 @@ private final class SpectrumPainter {
         context.setAlpha(profile.spectrumOpacity * Double(waveOpacity))
         for (samples, area) in inputs where samples.count > 1 {
             let path = CGMutablePath()
-            for (index, sample) in samples.enumerated() {
+            let count = min(points, samples.count)
+            for index in 0..<count {
+                let fraction = Double(index) / Double(count - 1)
+                let sample = samples[Int((fraction * Double(samples.count - 1)).rounded())]
                 let y = AudioVisualizationDisplay.oscilloscopeY(sample, gain: gain)
-                let point = CGPoint(x: area.minX + area.width * Double(index) / Double(samples.count - 1),
+                let point = CGPoint(x: area.minX + area.width * fraction,
                                     y: area.midY - area.height * y * 0.48)
                 if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
             }
             paint(path, in: context, rect: area, color: colors.color, gradient: colors.gradient, stroke: true, glow: glow)
         }
+        return min(points, timing.waveform.count)
     }
 
     private func drawHistory(in context: CGContext, rect: CGRect, columns: Int, profile: ImmersiveProfile,
@@ -776,11 +785,13 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
             .init(String(localized: "Interpolated Analysis Bands"), spectrum.map { "\($0.interpolated)" } ?? none),
             .init(String(localized: "Display Columns"), draw.map { "\($0.columns)" } ?? none),
             .init(String(localized: "Low Energy Columns"), draw.map { "\($0.lowEnergy)" } ?? none),
-            .init(String(localized: "Unmapped Bands"), spectrum == nil ? none : "0"),
+            .init(String(localized: "Unmapped Bands"), spectrum.map { result in
+                result.bands.count(where: { !$0.isFinite }).formatted()
+            } ?? none),
             .init(String(localized: "PCM Channels"), position.map { "\($0.channels)" } ?? none),
             .init(String(localized: "PCM Ring Capacity"), "\(AudioVisualizationInput.capacity)"),
             .init(String(localized: "Contiguous PCM Frames"), position.map { "\($0.availableFrames)" } ?? none),
-            .init(String(localized: "Oscilloscope Points"), reading.map { "\($0.timing.waveform.count > 2 ? $0.timing.waveform.count : 0)" } ?? none),
+            .init(String(localized: "Oscilloscope Points"), draw.flatMap { $0.scopePoints > 0 ? $0.scopePoints.formatted() : nil } ?? none),
             .init(String(localized: "Available Envelope History"), reading.map { value in
                 let span = (value.timing.segments.last?.endFrame ?? 0) - (value.timing.segments.first?.endFrame ?? 0)
                 return millisecond(Double(span) / value.position.sampleRate)

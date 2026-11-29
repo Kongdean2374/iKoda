@@ -86,7 +86,7 @@ struct ImmersiveListeningView: View {
         let preference = profile.visualization.scopePoints
         if constrainedGraphics { return 512 }
         if preference > 0 { return preference }
-        return maximumFPS >= 120 ? 1024 : 512
+        return 2048
     }
 
     var body: some View {

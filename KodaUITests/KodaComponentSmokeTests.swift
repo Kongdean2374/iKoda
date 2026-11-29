@@ -997,7 +997,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         for _ in 0..<5 where !lyrics.isHittable { settingsScroll.swipeUp() }
         XCTAssertTrue(lyrics.isHittable)
         lyrics.tap()
-        let modes = app.buttons["immersive.settings.lyricInteraction"]
+        let modes = app.descendants(matching: .any)["immersive.settings.lyricInteraction"].firstMatch
         for _ in 0..<8 where !modes.isHittable {
             app.collectionViews.firstMatch.swipeUp()
         }
@@ -1014,6 +1014,79 @@ final class KodaComponentSmokeTests: XCTestCase {
         guard let count = UInt64(original) else { XCTFail("Missing real Player seek counter"); return }
         expectState(number, matching: NSPredicate(format: "label == %@", String(count + 1)))
         XCTAssertTrue(settings.exists, "An explicit seek must not also toggle controls")
+    }
+
+    @MainActor
+    func testImmersiveVisualizationGalleryUsesThePlaybackTap() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix", "-KodaUITestVisualizationGallery"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        let settings = app.buttons["immersive.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+
+        func openPage(_ name: String) {
+            settings.tap()
+            app.buttons["immersive.settings.open"].tap()
+            let page = app.buttons["immersive.settings.\(name)"]
+            let home = app.scrollViews["immersive.settings.home"]
+            for _ in 0..<6 where !page.isHittable { home.swipeUp() }
+            XCTAssertTrue(page.isHittable)
+            page.tap()
+        }
+
+        func choose(_ identifier: String, _ value: String) {
+            let picker = app.descendants(matching: .any)[identifier].firstMatch
+            let form = app.collectionViews.firstMatch
+            for _ in 0..<4 where !picker.isHittable { form.swipeUp() }
+            XCTAssertTrue(picker.isHittable)
+            picker.tap()
+            let option = app.buttons[value]
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+        }
+
+        let spectrum = app.descendants(matching: .any)["immersive.region.spectrum"].firstMatch
+        let types = ["Vertical Spectrum", "Symmetric Spectrum", "PCM Oscilloscope", "Rolling Amplitude", "Circular Spectrum", "Segmented LED"]
+        for (index, type) in types.enumerated() {
+            openPage("spectrum")
+            choose("immersive.settings.visualizationType", type)
+            if index == 0 { choose("immersive.settings.visualizationDensity", "32") }
+            app.buttons["immersive.settings.done"].tap()
+            XCTAssertTrue(spectrum.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")
+            captureLandscape("audio-visualization-style-\(index + 1)")
+        }
+        for density in ["128", "256"] {
+            openPage("spectrum")
+            choose("immersive.settings.visualizationType", "Vertical Spectrum")
+            choose("immersive.settings.visualizationDensity", density)
+            app.buttons["immersive.settings.done"].tap()
+            XCTAssertTrue(spectrum.waitForExistence(timeout: 5))
+            captureLandscape("audio-visualization-bars-\(density)")
+        }
+
+        openPage("spectrum")
+        let advanced = app.buttons["immersive.settings.spectrumAdvanced"]
+        for _ in 0..<5 where !advanced.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(advanced.isHittable)
+        advanced.tap()
+        captureLandscape("audio-visualization-advanced")
+        app.buttons["immersive.settings.done"].tap()
+        openPage("diagnostics")
+        let pcm = app.staticTexts["Available"]
+        // The offline WAV tone goes through the AVFoundation tap, the same
+        // continuous PCM transport and the same analysis as normal playback.
+        for _ in 0..<6 where !pcm.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        XCTAssertTrue(pcm.isHittable)
+        captureLandscape("audio-visualization-diagnostics")
     }
 
     @MainActor

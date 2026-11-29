@@ -164,16 +164,19 @@ public final class AudioVisualizationInput: @unchecked Sendable {
             channels = buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
         }
         guard available > 0 else { return }
+        let capturedFrames = available
+        let capturedChannels = channels
+        let stereoStride = rightStride
         let source = Source(left: UnsafePointer(data), right: right)
         let start = end - Double(frames) * step
-        let copiedEnd = start + Double(available) * step
+        let copiedEnd = start + Double(capturedFrames) * step
         _ = mailbox.withLockIfAvailable { state in
             guard state.lease > 0, !state.left.isEmpty else { return }
             let now = ProcessInfo.processInfo.systemUptime
             guard state.lease > now else { state.lease = 0; return }
             if state.count > 0 {
                 let gap = start - state.itemTime
-                let formatChanged = state.sampleRate != rate || state.channels != channels
+                let formatChanged = state.sampleRate != rate || state.channels != capturedChannels
                     || abs(state.sampleStep / step - 1) > 0.01
                 if formatChanged || now - state.updated > 0.44 || abs(gap) > max(0.001, 4 * step) {
                     state.discontinuities += 1
@@ -181,18 +184,18 @@ public final class AudioVisualizationInput: @unchecked Sendable {
                     state.beginGeneration()
                 }
             }
-            let discarded = max(0, state.count + available - Self.capacity)
-            for index in max(0, available - Self.capacity)..<available {
+            let discarded = max(0, state.count + capturedFrames - Self.capacity)
+            for index in max(0, capturedFrames - Self.capacity)..<capturedFrames {
                 state.left[state.cursor] = source.left[index * stride]
-                if let right = source.right { state.right[state.cursor] = right[index * rightStride] }
+                if let right = source.right { state.right[state.cursor] = right[index * stereoStride] }
                 state.cursor = (state.cursor + 1) & Self.mask
             }
-            state.count = min(Self.capacity, state.count + available)
-            state.framesWritten += Int64(available)
+            state.count = min(Self.capacity, state.count + capturedFrames)
+            state.framesWritten += Int64(capturedFrames)
             state.overwrittenFrames += Int64(discarded)
             state.sampleRate = rate
             state.sampleStep = step
-            state.channels = channels
+            state.channels = capturedChannels
             state.itemTime = copiedEnd
             state.updated = now
             state.serial &+= 1
@@ -277,8 +280,8 @@ public final class AudioVisualizationAnalyzer {
         return .init(spectrum: bands, waveform: waveform, rms: (squared / Float(count)).squareRoot(), peak: peak)
     }
 
-    public func spectrum(_ values: ArraySlice<Float>, sampleRate: Double, constrained: Bool,
-                         updateBass: Bool) -> Spectrum? {
+    public func spectrum(_ values: ArraySlice<Float>, rightChannel: ArraySlice<Float>? = nil,
+                         sampleRate: Double, constrained: Bool, updateBass: Bool) -> Spectrum? {
         guard sampleRate.isFinite, (8_000...384_000).contains(sampleRate), values.count >= 1024 else { return nil }
         let bassLength = values.count >= 8192 && !constrained ? 8192 : values.count >= 4096 ? 4096 : values.count >= 2048 ? 2048 : 1024
         let midLength = values.count >= 4096 && !constrained ? 4096 : min(bassLength, 2048)
@@ -301,8 +304,10 @@ public final class AudioVisualizationAnalyzer {
                 return BandMap(low: bass, mid: middle, high: treble, firstBlend: b, secondBlend: h, interpolated: virtual)
             }
         }
-        guard (updateBass || changed ? low.run(values, length: bassLength) : true),
-              mid.run(values, length: midLength), high.run(values, length: highLength) else { return nil }
+        let second = rightChannel.flatMap { $0.count == values.count ? $0 : nil }
+        guard (updateBass || changed ? low.run(values, second: second, length: bassLength) : true),
+              mid.run(values, second: second, length: midLength),
+              high.run(values, second: second, length: highLength) else { return nil }
         let bands = mapping.map { band in
             let b = band.firstBlend, h = band.secondBlend
             let lower = b < 1 ? low.magnitude(band.low) * (1 - b) : 0
@@ -342,7 +347,7 @@ public final class AudioVisualizationAnalyzer {
 
         deinit { if let setup { vDSP_destroy_fftsetup(setup) } }
 
-        func run(_ data: ArraySlice<Float>, length: Int) -> Bool {
+        func run(_ data: ArraySlice<Float>, second: ArraySlice<Float>? = nil, length: Int) -> Bool {
             if window.count != length || setup == nil {
                 if let setup { vDSP_destroy_fftsetup(setup) }
                 power = vDSP_Length(length.trailingZeroBitCount)
@@ -357,6 +362,25 @@ public final class AudioVisualizationAnalyzer {
                 magnitudes = .init(repeating: 0, count: length / 2 + 1)
             }
             guard let setup else { return false }
+            transform(data, length: length, setup: setup)
+            for index in 1..<magnitudes.count {
+                magnitudes[index] = hypot(real[index], imaginary[index]) * normalization
+            }
+            if let second {
+                transform(second, length: length, setup: setup)
+                for index in 1..<magnitudes.count {
+                    let right = hypot(real[index], imaginary[index]) * normalization
+                    let left = magnitudes[index]
+                    // Combine channel power after the transforms. Sample-level mixing
+                    // could cancel a frequency with opposite left and right phase.
+                    magnitudes[index] = ((left * left + right * right) * 0.5).squareRoot()
+                }
+            }
+            magnitudes[length / 2] *= 0.5
+            return true
+        }
+
+        private func transform(_ data: ArraySlice<Float>, length: Int, setup: FFTSetup) {
             let start = data.endIndex - length
             // Reject DC leakage before windowing. DC itself is outside the display.
             let sum = data.suffix(length).reduce(Float.zero) { $0 + AudioVisualizationAnalyzer.finite($1) }
@@ -372,11 +396,6 @@ public final class AudioVisualizationAnalyzer {
                     vDSP_fft_zip(setup, &split, 1, power, FFTDirection(FFT_FORWARD))
                 }
             }
-            for index in 1..<magnitudes.count {
-                magnitudes[index] = hypot(real[index], imaginary[index]) * normalization
-            }
-            magnitudes[length / 2] *= 0.5
-            return true
         }
 
         func magnitude(_ span: Span) -> Float {

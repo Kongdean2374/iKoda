@@ -96,6 +96,7 @@ struct ImmersiveSettingsView: View {
             if let page {
                 Form { pageContents(page) }
                     .scrollContentBackground(.hidden)
+                    .accessibilityIdentifier("immersive.settings.detail")
                     .id(page)
             } else {
                 settingsHome

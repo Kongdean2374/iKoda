@@ -253,6 +253,11 @@ struct KodaUITestFixture: View {
             }
             app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, longLine: true)
         }
+        if ProcessInfo.processInfo.arguments.contains("-KodaUITestVisualizationGallery") {
+            app.settings.immersive.last = .spectrum
+            app.settings.immersive.performance = .detailed
+            app.settings.immersive[.spectrum].bands = 0
+        }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveLock") {
             // Exercise the lock's five-second timer independently of the
             // optional timer for hiding unlocked transport controls.
