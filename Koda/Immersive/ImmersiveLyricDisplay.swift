@@ -126,55 +126,82 @@ struct ImmersiveLyricDisplay: View {
         return result
     }
 
-    private func lyricRow(_ original: LyricLine, extra: String?, current: Bool, distance: Int, hasDuet: Bool,
-                          available: CGSize, height: CGFloat) -> some View {
+    private struct PresentedLine {
+        var original: LyricLine
+        var translation: String?
+    }
+
+    private func presentedLine(_ original: LyricLine, extra: String?) -> PresentedLine {
         let chinese = candidate?.id == chineseIdentity ? chineseRows[original.id] : nil
         let redundant = chinese.map { extra == $0.text || extra == original.text } ?? false
         let useTraditional = chinese != nil && profile.chineseDisplay == .traditional && (extra == nil || redundant)
-        var row = useTraditional ? chinese ?? original : original
-        let translated = (redundant && (useTraditional || extra == original.text)) || (chinese != nil && profile.chineseDisplay == .original)
-            ? nil : extra
+        let hidesTranslation = (redundant && (useTraditional || extra == original.text))
+            || (chinese != nil && profile.chineseDisplay == .original)
+        return PresentedLine(original: useTraditional ? chinese ?? original : original,
+                             translation: hidesTranslation ? nil : extra)
+    }
+
+    private func textWidth(_ available: CGSize, hasDuet: Bool) -> CGFloat {
+        max(1, available.width - (hasDuet && app.settings.duetSides ? 50 : 12))
+    }
+
+    private func fittedStyle(for line: PresentedLine, starting base: LyricsStyle, width: CGFloat,
+                             height: CGFloat, minimum: CGFloat) -> LyricsStyle {
+        guard profile.fitsLyrics else { return base }
+        var result = base
+        let target = max(16, height)
+        let vocals = line.original.background.map { $0.text + ($0.spaceAfter ? " " : "") }.joined()
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        func measured(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight) -> CGFloat {
+            (text as NSString).boundingRect(with: .init(width: width, height: .greatestFiniteMagnitude),
+                options: options, attributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)], context: nil).height
+        }
+        for _ in 0..<5 {
+            var required = measured(line.original.text, result.fontSize, .bold)
+            if let translation = line.translation {
+                required += profile.translationSpacing + measured(translation, result.translationFontSize, .semibold)
+            }
+            if !vocals.isEmpty && result.showsBackingVocals {
+                required += measured(vocals, result.fontSize * 0.7, .semibold)
+            }
+            guard required > target, result.fontSize > minimum else { break }
+            let ratio = max(0.72, min(0.94, target / required))
+            result.fontSize = max(minimum, result.fontSize * ratio)
+            result.translationFontSize = max(min(13, base.translationFontSize), result.translationFontSize * ratio)
+        }
+        return result
+    }
+
+    private func lyricRow(_ original: LyricLine, extra: String?, current: Bool, distance: Int, hasDuet: Bool,
+                          available: CGSize, height: CGFloat, focusedStyle: LyricsStyle? = nil,
+                          isFocus: Bool = false) -> some View {
+        let line = presentedLine(original, extra: extra)
+        var row = line.original
         var rowStyle = style
         rowStyle.immersiveGlow = 0.14
         if !current {
-            rowStyle.fontSize *= 0.67
-            rowStyle.translationFontSize *= 0.80
+            rowStyle.fontSize = max(13, min(rowStyle.fontSize * 0.67, (focusedStyle?.fontSize ?? rowStyle.fontSize) * 0.75))
+            rowStyle.translationFontSize = max(10, min(rowStyle.translationFontSize * 0.8,
+                (focusedStyle?.translationFontSize ?? rowStyle.translationFontSize) * 0.85))
         }
-        let width = max(1, available.width - (hasDuet && rowStyle.duetSides ? 50 : 12))
-        if profile.fitsLyrics {
-            let target = max(16, height)
-            let vocals = row.background.map(\.text).joined()
-            let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
-            func measured(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight) -> CGFloat {
-                (text as NSString).boundingRect(with: .init(width: width, height: .greatestFiniteMagnitude),
-                    options: options, attributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)], context: nil).height
-            }
-            for _ in 0..<5 {
-                var required = measured(row.text, rowStyle.fontSize, .bold)
-                if let translated {
-                    required += profile.translationSpacing + measured(translated, rowStyle.translationFontSize, .semibold)
-                }
-                if !vocals.isEmpty && rowStyle.showsBackingVocals {
-                    required += measured(vocals, rowStyle.fontSize * 0.7, .semibold)
-                }
-                guard required > target, rowStyle.fontSize > 18 else { break }
-                let ratio = max(0.72, min(0.94, target / required))
-                rowStyle.fontSize = max(18, rowStyle.fontSize * ratio)
-                rowStyle.translationFontSize = max(13, rowStyle.translationFontSize * ratio)
-            }
+        let width = textWidth(available, hasDuet: hasDuet)
+        if isFocus, let focusedStyle {
+            rowStyle = focusedStyle
+            rowStyle.immersiveGlow = 0.14
+        } else {
+            rowStyle = fittedStyle(for: line, starting: rowStyle, width: width, height: height, minimum: current ? 18 : 13)
         }
         let font = UIFont.systemFont(ofSize: rowStyle.fontSize, weight: .bold)
+        let backingFont = UIFont.systemFont(ofSize: rowStyle.fontSize * 0.7, weight: .semibold)
         if row.words.contains(where: { ($0.text as NSString).size(withAttributes: [.font: font]).width > width })
-            || row.background.contains(where: {
-                ($0.text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: rowStyle.fontSize * 0.7, weight: .semibold)]).width > width
-            }) {
+            || row.background.contains(where: { ($0.text as NSString).size(withAttributes: [.font: backingFont]).width > width }) {
             // Some providers assign one timing range to an entire phrase. If an
             // individual token cannot fit, line highlighting preserves all text
             // and its real cue rather than clipping the token or inventing times.
             row.words = []
         }
         return LyricRow(line: row, isCurrent: current, distance: distance, hasDuet: hasDuet,
-                        offset: offset, style: rowStyle, player: player, extra: translated, isTranslation: true)
+                        offset: offset, style: rowStyle, player: player, extra: line.translation, isTranslation: true)
     }
 
     nonisolated private static func rows(_ lyrics: Lyrics) -> [LyricLine] {
@@ -203,6 +230,11 @@ struct ImmersiveLyricDisplay: View {
             let lineRoom = max(20, size.height - 10 - CGFloat(neighborCount) * spacing)
             let currentRoom = neighborCount == 0 ? lineRoom : lineRoom * 0.60
             let neighborRoom = lineRoom * 0.40 / CGFloat(max(1, neighborCount))
+            let focusedStyle = index.map {
+                let row = lines[$0]
+                return fittedStyle(for: presentedLine(row, extra: extras[row.id]), starting: style,
+                                   width: textWidth(size, hasDuet: hasDuet), height: currentRoom, minimum: 18)
+            }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(spacing: spacing) {
@@ -211,7 +243,8 @@ struct ImmersiveLyricDisplay: View {
                             let active = current == row.time
                             let lyric = lyricRow(row, extra: extras[row.id], current: active,
                                 distance: abs(i - (index ?? 0)), hasDuet: hasDuet,
-                                available: size, height: active ? currentRoom : neighborRoom)
+                                available: size, height: active ? currentRoom : neighborRoom,
+                                focusedStyle: focusedStyle, isFocus: i == index)
                             if profile.seekFromLyrics {
                                 Button {
                                     player.seek(to: row.time + offset)
