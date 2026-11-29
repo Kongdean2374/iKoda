@@ -144,6 +144,7 @@ struct KodaUITestFixture: View {
                 Text(verbatim: reduceTransparency ? "enabled" : "disabled")
                     .accessibilityIdentifier("fixture.accessibility.reduceTransparency")
             }
+            .accessibilityIdentifier("fixture.root")
             .navigationTitle(Text(verbatim: "Koda UI validation"))
             .disabled(!prepared)
         }

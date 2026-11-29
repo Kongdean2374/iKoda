@@ -205,7 +205,7 @@ struct ImmersiveListeningView: View {
                 if let input {
                     foundTap = true
                     let options = profile.visualization
-                    result = await sampler.read(input, near: player.position(), spectrum: analyzesSpectrum,
+                    result = await sampler.read(input, near: player.audioVisualizationPlaybackTime, spectrum: analyzesSpectrum,
                         constrained: constrainedGraphics, window: options.scopeWindow,
                         points: profile.spectrum == .waveform ? waveformPoints : 2,
                         trigger: profile.spectrum == .waveform && options.scopeTrigger,

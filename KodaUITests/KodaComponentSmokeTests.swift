@@ -1128,7 +1128,22 @@ final class KodaComponentSmokeTests: XCTestCase {
     private func expectAccountFixture(_ field: String, _ value: String, in app: XCUIApplication,
                                       towardTop: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
         let element = app.staticTexts["fixture.account.\(field)"]
-        reveal(element, in: app, towardTop: towardTop)
+        if !element.isHittable {
+            let list = control("fixture.root", in: app)
+            XCTAssertTrue(list.waitForExistence(timeout: 8), file: file, line: line)
+            // These read-only probes are closely spaced. A full-window flick can
+            // skip the next row and leave it behind the current viewport.
+            for reverse in [towardTop, !towardTop] {
+                for _ in 0..<12 {
+                    if element.isHittable { break }
+                    let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: reverse ? 0.37 : 0.65))
+                    let end = list.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: reverse ? 0.65 : 0.37))
+                    start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+                }
+                if element.isHittable { break }
+            }
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "Expected a reachable account probe: \(field)", file: file, line: line)
         // Profile switches rebuild several observed objects while the exact
         // fixture state remains held. Compact runner AX snapshots took over 8 s.
         expectState(element, matching: NSPredicate(format: "label == %@", value),

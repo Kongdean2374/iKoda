@@ -663,7 +663,6 @@ private final class SpectrumPainter {
         var seconds = 0.0
         var sampleRate: Double?
         var setups: Int?
-        var lastPCM: Double?
         var bass = 0
         var spectrum = 0
         var scope = 0
@@ -685,6 +684,9 @@ private final class SpectrumPainter {
     @ObservationIgnored private var budget = 60
     @ObservationIgnored private var fftDurations: [Double] = []
     @ObservationIgnored private var envelopeEnd: Int64?
+    // Freshness uses the most recent accepted sample independently of the
+    // one-second rate snapshots. TimelineView reads this only when it refreshes.
+    @ObservationIgnored private(set) var lastPCM: Double? = nil
     private(set) var metrics = Metrics()
     var request = 0
     var maximum = 60
@@ -713,7 +715,7 @@ private final class SpectrumPainter {
         running.analysisTime += reading.analysisTime
         running.sampleRate = reading.position.sampleRate
         running.setups = reading.setups
-        running.lastPCM = reading.position.capturedAt
+        lastPCM = reading.position.capturedAt
         running.lastReading = reading
         running.waitTime += max(0, reading.sampledAt - reading.position.capturedAt - reading.analysisTime)
         if reading.bassUpdated { running.bass += 1 }
@@ -762,7 +764,7 @@ private final class SpectrumPainter {
         }
         fftDurations.removeAll(keepingCapacity: true)
         metrics = running
-        var next = Metrics(sampleRate: running.sampleRate, setups: running.setups, lastPCM: running.lastPCM)
+        var next = Metrics(sampleRate: running.sampleRate, setups: running.setups)
         next.lastReading = running.lastReading
         next.draw = running.draw
         next.range = running.range
@@ -773,6 +775,7 @@ private final class SpectrumPainter {
     func reset() {
         running = .init()
         metrics = .init()
+        lastPCM = nil
         fftDurations.removeAll(keepingCapacity: true)
         envelopeEnd = nil
         started = ProcessInfo.processInfo.systemUptime
@@ -831,10 +834,11 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
         let spectrum = reading?.spectrum
         let draw = metrics.draw
         func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(1))) }
-        let pcm = metrics.lastPCM.map { now - $0 < 0.5 } == true
+        let pcmAge = model.lastPCM.map { max(0, now - $0) }
+        let pcm = pcmAge.map { $0 < 0.35 } == true
         let millisecond: (Double) -> String = { value in String(localized: "\(number(1000 * value)) ms") }
         return [
-            .init(String(localized: "PCM Data"), metrics.lastPCM == nil ? none : pcm ? String(localized: "Available") : String(localized: "Stale"),
+            .init(String(localized: "PCM Data"), pcmAge == nil ? none : pcm ? String(localized: "Available") : String(localized: "Stale"),
                   identifier: "pcm"),
             .init(String(localized: "Requested Frame Rate"), model.request == 0 ? String(localized: "Automatic") : "\(model.request)"),
             .init(String(localized: "Screen Maximum"), "\(model.maximum)"),
@@ -880,7 +884,7 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
             .init(String(localized: "PCM Discontinuities"), position.map { "\($0.discontinuities)" } ?? none),
             .init(String(localized: "Overwritten PCM Frames"), position.map { "\($0.overwrittenFrames)" } ?? none),
             .init(String(localized: "Observed Missing PCM Frames"), reading.map { "\($0.timing.unreadFrames + $0.position.observedGapFrames)" } ?? none),
-            .init(String(localized: "Last PCM Data Age"), metrics.lastPCM.map { millisecond(max(0, now - $0)) } ?? none),
+            .init(String(localized: "Last PCM Data Age"), pcmAge.map(millisecond) ?? none),
             .init(String(localized: "PCM Freshness Limit"), millisecond(0.35)),
             .init(String(localized: "Source RMS"), reading.map { number(Double(AudioVisualizationDisplay.decibels(amplitude: $0.timing.rms))) + " dBFS" } ?? none),
             .init(String(localized: "Source Peak"), reading.map { number(Double(AudioVisualizationDisplay.decibels(amplitude: $0.timing.peak))) + " dBFS" } ?? none),
