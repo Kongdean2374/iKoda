@@ -1081,17 +1081,20 @@ final class KodaComponentSmokeTests: XCTestCase {
         captureLandscape("audio-visualization-advanced")
         app.buttons["immersive.settings.done"].tap()
         openPage("diagnostics")
-        let pcm = app.staticTexts["Available"]
+        let pcm = app.descendants(matching: .any)["immersive.diagnostics.pcm"].firstMatch
         // The offline WAV tone goes through the AVFoundation tap, the same
         // continuous PCM transport and the same analysis as normal playback.
         for _ in 0..<6 where !pcm.isHittable { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(pcm.isHittable)
         captureLandscape("audio-visualization-diagnostics")
-        let labels = app.collectionViews.firstMatch.staticTexts.allElementsBoundByIndex.map(\.label)
+        let diagnosticRows = app.collectionViews.firstMatch.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "immersive.diagnostics."))
+        let labels = diagnosticRows.allElementsBoundByIndex.map { "\($0.label) — \($0.value as? String ?? "")" }
         let report = XCTAttachment(string: labels.joined(separator: "\n"))
         report.name = "audio-visualization-diagnostic-values"
         report.lifetime = .keepAlways
         add(report)
+        expectState(pcm, matching: NSPredicate(format: "value == %@", "Available"))
     }
 
     @MainActor

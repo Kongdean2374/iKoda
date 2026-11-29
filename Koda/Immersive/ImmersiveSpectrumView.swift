@@ -761,9 +761,14 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let snapshot = entries(now: ProcessInfo.processInfo.systemUptime)
             Section {
-                ForEach(snapshot, id: \.label) { row in
+                ForEach(snapshot.indices, id: \.self) { index in
+                    let row = snapshot[index]
                     LabeledContent(row.label, value: row.value)
                         .monospacedDigit()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: row.label))
+                        .accessibilityValue(Text(verbatim: row.value))
+                        .accessibilityIdentifier("immersive.diagnostics.\(row.identifier ?? String(index))")
                 }
                 Button("Copy Diagnostics", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = snapshot.map { "\($0.label) — \($0.value)" }.joined(separator: "\n")
@@ -777,7 +782,13 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
     private struct Row {
         let label: String
         let value: String
-        init(_ label: String, _ value: String) { self.label = label; self.value = value }
+        let identifier: String?
+
+        init(_ label: String, _ value: String, identifier: String? = nil) {
+            self.label = label
+            self.value = value
+            self.identifier = identifier
+        }
     }
 
     private func entries(now: Double) -> [Row] {
@@ -798,6 +809,8 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
         let pcm = metrics.lastPCM.map { now - $0 < 0.5 } == true
         let millisecond: (Double) -> String = { value in String(localized: "\(number(1000 * value)) ms") }
         return [
+            .init(String(localized: "PCM Data"), metrics.lastPCM == nil ? none : pcm ? String(localized: "Available") : String(localized: "Stale"),
+                  identifier: "pcm"),
             .init(String(localized: "Requested Frame Rate"), model.request == 0 ? String(localized: "Automatic") : "\(model.request)"),
             .init(String(localized: "Screen Maximum"), "\(model.maximum)"),
             .init(String(localized: "Effective Frame Rate Preference"), "\(model.effective)"),
@@ -811,7 +824,6 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
             .init(String(localized: "Average Analysis Time"), metrics.analysis == 0 ? none
                 : millisecond(metrics.analysisTime / Double(metrics.analysis))),
             .init(String(localized: "FFT Configurations"), metrics.setups.map { $0.formatted() } ?? none),
-            .init(String(localized: "PCM Data"), metrics.lastPCM == nil ? none : pcm ? String(localized: "Available") : String(localized: "Stale")),
             .init(String(localized: "PCM Format"), metrics.sampleRate.map { String(localized: "32-bit float · \(number($0)) Hz") } ?? none),
             .init(String(localized: "Bass FFT Rate"), frequency(metrics.bass)),
             .init(String(localized: "Mid and High FFT Rate"), frequency(metrics.spectrum)),
