@@ -958,6 +958,65 @@ final class KodaComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testImmersiveLyricTapsDoNotSeekWithoutAnExplicitGesture() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix", "-KodaUITestLyricGestures"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        let settings = app.buttons["immersive.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let number = app.staticTexts["immersive.test.seekCount"]
+        XCTAssertTrue(number.waitForExistence(timeout: 5))
+        let original = number.label
+        let lyricRegion = app.descendants(matching: .any)["immersive.region.lyrics"].firstMatch
+        XCTAssertTrue(lyricRegion.waitForExistence(timeout: 4))
+        let current = app.descendants(matching: .any)["immersive.lyric.0"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 4))
+        current.tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(number.label, original)
+        let spectrum = app.descendants(matching: .any)["immersive.region.spectrum"].firstMatch
+        XCTAssertTrue(spectrum.exists)
+        spectrum.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 4))
+        XCTAssertEqual(number.label, original)
+        lyricRegion.swipeUp()
+        XCTAssertEqual(number.label, original)
+
+        settings.tap()
+        app.buttons["immersive.settings.open"].tap()
+        let lyrics = app.buttons["immersive.settings.lyrics"]
+        let settingsScroll = app.scrollViews["immersive.settings.home"]
+        for _ in 0..<5 where !lyrics.isHittable { settingsScroll.swipeUp() }
+        XCTAssertTrue(lyrics.isHittable)
+        lyrics.tap()
+        let modes = app.buttons["immersive.settings.lyricInteraction"]
+        for _ in 0..<8 where !modes.isHittable {
+            app.collectionViews.firstMatch.swipeUp()
+        }
+        XCTAssertTrue(modes.isHittable)
+        XCTAssertEqual(number.label, original)
+        captureLandscape("audio-visualization-lyric-interaction")
+        modes.tap()
+        let option = app.buttons["Hold to Seek"]
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
+        app.buttons["immersive.settings.done"].tap()
+        XCTAssertTrue(current.waitForExistence(timeout: 4))
+        current.press(forDuration: 0.65)
+        guard let count = UInt64(original) else { XCTFail("Missing real Player seek counter"); return }
+        expectState(number, matching: NSPredicate(format: "label == %@", String(count + 1)))
+        XCTAssertTrue(settings.exists, "An explicit seek must not also toggle controls")
+    }
+
+    @MainActor
     private func captureLandscape(_ name: String) {
         let screenshot = XCUIScreen.main.screenshot()
         XCTAssertGreaterThan(screenshot.image.size.width, screenshot.image.size.height,
