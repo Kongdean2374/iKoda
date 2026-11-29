@@ -230,6 +230,8 @@ private final class SpectrumPainter {
     private var bands = [Float](repeating: 0, count: AudioVisualizationAnalyzer.bandCount)
     private var peaks = [Float](repeating: 0, count: AudioVisualizationAnalyzer.bandCount)
     private var holds = [Double](repeating: 0, count: AudioVisualizationAnalyzer.bandCount)
+    private var frequencies: [Double] = []
+    private var maximumCachedFrequency = 0.0
     private var target: ImmersiveAudioReading?
     private var waveOpacity: Float = 0
     private var gainDB = 0.0
@@ -309,6 +311,7 @@ private final class SpectrumPainter {
         }
         let color: CGColor
         let gradient: CGGradient?
+        let ringColors: [CGColor]
 
         init(_ key: Key) {
             func brighten(_ base: UIColor) -> UIColor {
@@ -317,10 +320,21 @@ private final class SpectrumPainter {
                 return UIColor(hue: hue, saturation: max(0.24, saturation), brightness: max(0.74, brightness), alpha: alpha)
             }
             let custom = UIColor(key.custom.color)
+            let vivid = brighten(custom)
             let album = brighten(key.album)
             color = (key.mode == .album ? album : custom).cgColor
             gradient = key.mode == .gradient ? CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [brighten(custom).cgColor, album.cgColor] as CFArray, locations: [0, 1]) : nil
+                colors: [vivid.cgColor, album.cgColor] as CFArray, locations: [0, 1]) : nil
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            var redB: CGFloat = 0, greenB: CGFloat = 0, blueB: CGFloat = 0, alphaB: CGFloat = 0
+            if key.mode == .gradient, vivid.getRed(&red, green: &green, blue: &blue, alpha: &alpha),
+               album.getRed(&redB, green: &greenB, blue: &blueB, alpha: &alphaB) {
+                ringColors = (0..<12).map { sector in
+                    let weight = (1 - cos(2 * CGFloat.pi * CGFloat(sector) / 12)) * 0.5
+                    return UIColor(red: red + weight * (redB - red), green: green + weight * (greenB - green),
+                                   blue: blue + weight * (blueB - blue), alpha: 1).cgColor
+                }
+            } else { ringColors = [] }
         }
     }
 
@@ -366,21 +380,30 @@ private final class SpectrumPainter {
 
         var result = ImmersiveDrawStats(columns: columns, gain: gain)
         let maximumHz = target?.spectrum?.maximumHz ?? 20_000
+        if frequencies.count != columns || maximumCachedFrequency != maximumHz {
+            frequencies = (0..<columns).map { 20 * pow(maximumHz / 20, (Double($0) + 0.5) / Double(columns)) }
+            maximumCachedFrequency = maximumHz
+        }
         let columnsPath = CGMutablePath()
         let markers = CGMutablePath()
         let green = CGMutablePath(), yellow = CGMutablePath(), red = CGMutablePath()
         let led = profile.spectrum == .led
+        let ring = profile.spectrum == .ring
+        let arcPaths = ring && bandLimit >= 96 ? colors.ringColors.map { _ in CGMutablePath() } : []
         for index in 0..<columns {
             let bucket = spectrumIndex(index, count: columns, profile: profile)
             let energy = AudioVisualizationDisplay.aggregate(bands, bucket: bucket, of: columns)
-            let hz = 20 * pow(maximumHz / 20, (Double(bucket) + 0.5) / Double(columns))
+            let hz = frequencies[bucket]
             let value = Double(AudioVisualizationDisplay.energyHeight(energy, range: range, gainDB: gain, frequency: hz))
             if value >= 0.98 { result.upper += 1 }
             if value < 0.001 { result.lowEnergy += 1 }
             let peak = profile.showsPeaks ? Double(AudioVisualizationDisplay.energyHeight(
                 AudioVisualizationDisplay.aggregate(peaks, bucket: bucket, of: columns), range: range, gainDB: gain, frequency: hz)) : 0
-            if profile.spectrum == .ring {
-                if value > 0.001 { radial(columnsPath, index: index, of: columns, value: value * profile.amplitude, rect: rect, profile: profile) }
+            if ring {
+                if value > 0.001 {
+                    let path = arcPaths.isEmpty ? columnsPath : arcPaths[index * arcPaths.count / columns]
+                    radial(path, index: index, of: columns, value: value * profile.amplitude, rect: rect, profile: profile)
+                }
                 if peak > 0.003 { radial(markers, index: index, of: columns, value: peak * profile.amplitude, rect: rect, profile: profile, marker: true) }
                 continue
             }
@@ -416,10 +439,15 @@ private final class SpectrumPainter {
             paint(green, in: context, rect: rect, color: UIColor(red: 0.24, green: 0.94, blue: 0.52, alpha: 1).cgColor)
             paint(yellow, in: context, rect: rect, color: UIColor(red: 1, green: 0.80, blue: 0.20, alpha: 1).cgColor)
             paint(red, in: context, rect: rect, color: UIColor(red: 1, green: 0.29, blue: 0.31, alpha: 1).cgColor)
+        } else if !arcPaths.isEmpty {
+            if softness > 0 {
+                for path in arcPaths { columnsPath.addPath(path) }
+                paintGlow(columnsPath, in: context, color: colors.color, stroke: true, intensity: softness)
+            }
+            for (path, color) in zip(arcPaths, colors.ringColors) { paint(path, in: context, rect: rect, color: color, stroke: true) }
         } else {
-            let radial = profile.spectrum == .ring
             paint(columnsPath, in: context, rect: rect, color: colors.color, gradient: colors.gradient,
-                  stroke: radial, radial: radial, glow: softness)
+                  stroke: ring, radial: ring, glow: softness)
         }
         context.setAlpha(profile.spectrumOpacity * options.peakOpacity)
         paint(markers, in: context, rect: rect, color: UIColor(options.peakColor.color).cgColor,
@@ -462,7 +490,12 @@ private final class SpectrumPainter {
             let count = min(points, samples.count)
             for index in 0..<count {
                 let fraction = Double(index) / Double(count - 1)
-                let sample = samples[Int((fraction * Double(samples.count - 1)).rounded())]
+                let first = index * samples.count / count
+                let end = (index + 1) * samples.count / count
+                var sample = samples[first]
+                for position in (first + 1)..<end where abs(samples[position]) > abs(sample) {
+                    sample = samples[position]
+                }
                 let y = AudioVisualizationDisplay.oscilloscopeY(sample, gain: gain)
                 let point = CGPoint(x: area.minX + area.width * fraction,
                                     y: area.midY - area.height * y * 0.48)
@@ -558,10 +591,10 @@ private final class SpectrumPainter {
     private func paint(_ path: CGPath, in context: CGContext, rect: CGRect, color: CGColor,
                        gradient: CGGradient? = nil, stroke: Bool = false, radial: Bool = false, glow: Double = 0) {
         guard !path.isEmpty else { return }
+        if glow > 0 { paintGlow(path, in: context, color: color, stroke: stroke, intensity: glow) }
         context.saveGState()
         context.setStrokeColor(color)
         context.setFillColor(color)
-        if glow > 0 { context.setShadow(offset: .zero, blur: glow * 5, color: color.copy(alpha: glow * 0.48)) }
         context.addPath(path)
         if let gradient {
             if stroke { context.replacePathWithStrokedPath() }
@@ -577,6 +610,17 @@ private final class SpectrumPainter {
             }
         } else if stroke { context.strokePath() }
         else { context.fillPath() }
+        context.restoreGState()
+    }
+
+    private func paintGlow(_ path: CGPath, in context: CGContext, color: CGColor, stroke: Bool, intensity: Double) {
+        guard !path.isEmpty, let glowColor = color.copy(alpha: intensity * 0.25) else { return }
+        context.saveGState()
+        context.setStrokeColor(glowColor)
+        context.setFillColor(glowColor)
+        context.setShadow(offset: .zero, blur: intensity * 5, color: color.copy(alpha: intensity * 0.48))
+        context.addPath(path)
+        context.drawPath(using: stroke ? .stroke : .fill)
         context.restoreGState()
     }
 }

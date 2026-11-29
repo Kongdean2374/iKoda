@@ -281,7 +281,7 @@ struct ImmersiveSettingsView: View {
                     if profile.spectrumTint != .album && !(profile.spectrum == .led && profile.visualization.classicLED) {
                         ColorPicker("Visualization Color", selection: setting(\.spectrumColor.bindingColor), supportsOpacity: false)
                     }
-                    Button("Advanced Visualization", systemImage: "slider.horizontal.3") { page = .spectrumAdvanced }
+                    Button("Advanced Visualization", systemImage: "slider.horizontal.3") { self.page = .spectrumAdvanced }
                         .accessibilityIdentifier("immersive.settings.spectrumAdvanced")
                     Button("Restore Recommended Visualization") {
                         app.settings.immersive[app.settings.immersive.last].restoreRecommendedVisualization()

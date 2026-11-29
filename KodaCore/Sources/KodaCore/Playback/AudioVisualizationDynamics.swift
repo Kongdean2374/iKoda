@@ -67,7 +67,6 @@ public struct AudioVisualizationPCMAnalysis {
     private var history: [AudioVisualizationEnvelope] = []
     private var baseline: Float = 0
     private var unread: Int64 = 0
-    private var triggerPeriod: Int?
 
     public init() {}
 
@@ -82,7 +81,6 @@ public struct AudioVisualizationPCMAnalysis {
             cursor = nil
             history.removeAll(keepingCapacity: true)
             baseline = 0
-            triggerPeriod = nil
         }
         if let cursor, firstFrame > cursor {
             unread += firstFrame - cursor
@@ -147,22 +145,18 @@ public struct AudioVisualizationPCMAnalysis {
             let from = max(base + 1, start - max(1, Int(rate * 0.028)))
             let to = min(start, left.count - 1)
             var previous = signal(from - 1, selection)
-            var crossings: [Int] = []
+            var crossing: Int?
             if from <= to {
                 for i in from...to {
                     let value = signal(i, selection)
                     if previous <= 0, value > 0, value - previous > 0.001 {
-                        crossings.append(i)
+                        crossing = i
                     }
                     previous = value
                 }
-                if let last = crossings.last {
-                    if crossings.count >= 2 { triggerPeriod = last - crossings[crossings.count - 2] }
-                    start = last
+                if let crossing {
+                    start = crossing
                     locked = true
-                } else if let triggerPeriod, triggerPeriod > 0, from <= to {
-                    // A bounded fallback leaves the actual sample window intact.
-                    start -= min(max(0, start - base), triggerPeriod / 2)
                 }
             }
         }

@@ -45,6 +45,34 @@ import Testing
         #expect(reduced.lengths == [4096, 2048, 1024])
     }
 
+    @Test func squareWaveAndLogarithmicSweepPreserveHarmonicsAndTransitions() throws {
+        let engine = AudioVisualizationAnalyzer()
+        let rate = 48_000.0
+        let square = tone(440, rate: rate).map { $0 >= 0 ? Float(0.2) : -0.2 }
+        let harmonics = try #require(engine.spectrum(square[...], sampleRate: rate, constrained: false, updateBass: true))
+        func maximum(_ frame: AudioVisualizationAnalyzer.Spectrum, around frequency: Double, tolerance: Double) -> Float {
+            let magnitude = frame.bands.enumerated().compactMap { index, value -> Float? in
+                let center = 20 * pow(frame.maximumHz / 20, (Double(index) + 0.5) / 256)
+                return abs(center - frequency) <= tolerance ? value : nil
+            }
+            return magnitude.max() ?? 0
+        }
+        #expect(maximum(harmonics, around: 440, tolerance: 25) > 0.22)
+        #expect(maximum(harmonics, around: 1320, tolerance: 65) > 0.069)
+        #expect(maximum(harmonics, around: 880, tolerance: 65) < 0.01)
+        // Slow at each crossover so both analysis windows contain nearby frequencies.
+        for frequency in [155.0, 205, 280, 1410, 1810, 2300] {
+            var phase = 0.0
+            let sweep = (0..<8192).map { index -> Float in
+                let ratio = Double(index) / 8191
+                phase += 2 * Double.pi * frequency * pow(1.04, ratio - 0.5) / rate
+                return Float(0.44 * sin(phase))
+            }
+            let band = try #require(engine.spectrum(sweep[...], sampleRate: rate, constrained: false, updateBass: true))
+            #expect(maximum(band, around: frequency, tolerance: max(15, frequency * 0.06)) > 0.28)
+        }
+    }
+
     @Test func displayDensityAndSoftKneeRetainOrderedDynamicRange() {
         for bands in AudioVisualizationDisplay.densities {
             #expect(AudioVisualizationDisplay.density(preference: bands, width: 750, scale: 3, spacing: 1, limit: 256) == bands)
@@ -139,6 +167,37 @@ import Testing
         #expect(restarted.segments.count == wave.segments.count)
         input.reset()
         #expect(input.copyPCM(left: &left, right: &right, after: nil, near: 1.5) == nil)
+    }
+
+    @Test func rollingEnvelopeStaysBoundedAndCapturesIrregularTransients() throws {
+        let rate = 48_000.0
+        let length = 2400
+        let burstFrames = [3, 12, 25, 59]
+        let quiet = tone(55, rate: rate, count: length, amplitude: 0.025)
+        let strike = tone(55, rate: rate, count: length, amplitude: 0.72).enumerated().map { index, value in
+            value * Float(exp(-Double(index) / 700))
+        }
+        let input = AudioVisualizationInput()
+        let engineTime = 1.0
+        var left: [Float] = [], right: [Float] = []
+        _ = input.copyPCM(left: &left, right: &right, after: nil, near: engineTime)
+        var engine = AudioVisualizationPCMAnalysis()
+        var previous: Int64 = 0
+        for index in 0..<72 {
+            let end = engineTime + Double(index + 1) * Double(length) / rate
+            let transient = burstFrames.contains(index)
+            let signal = transient ? strike : quiet
+            push(input, left: signal, right: signal, end: end)
+            let sample = try #require(input.copyPCM(left: &left, right: &right, after: nil, near: end))
+            let data = engine.update(left: left, right: right, position: sample, windowMS: 50, points: 512,
+                                     trigger: false, channel: 0)
+            #expect(data.endFrame == previous + Int64(length))
+            #expect(data.unreadFrames == 0 && sample.observedGapFrames == 0)
+            #expect(data.segments.count <= 613)
+            if transient { #expect(data.onset > 0.75) }
+            if index > 7 { #expect(sample.overwrittenFrames > 0) }
+            previous = data.endFrame
+        }
     }
 
     @Test func gesturesDispatchExactlyOneActionAndNeverSeekWhenLocked() {

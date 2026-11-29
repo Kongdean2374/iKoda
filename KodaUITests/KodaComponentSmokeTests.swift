@@ -1087,6 +1087,11 @@ final class KodaComponentSmokeTests: XCTestCase {
         for _ in 0..<6 where !pcm.isHittable { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(pcm.isHittable)
         captureLandscape("audio-visualization-diagnostics")
+        let labels = app.collectionViews.firstMatch.staticTexts.allElementsBoundByIndex.map(\.label)
+        let report = XCTAttachment(string: labels.joined(separator: "\n"))
+        report.name = "audio-visualization-diagnostic-values"
+        report.lifetime = .keepAlways
+        add(report)
     }
 
     @MainActor

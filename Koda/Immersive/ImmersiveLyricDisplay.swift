@@ -102,10 +102,15 @@ struct ImmersiveLyricDisplay: View {
                         ForEach(lines, id: \.id) { row in
                             lyricRow(row, extra: extras[row.id], current: true, distance: 0, hasDuet: false,
                                      available: size, height: size.height - 8)
+                                .contentShape(Rectangle())
+                                .onTapGesture { if !lyricsScrolling { onControlsTap() } }
                         }
                     }
                 }
                 .scrollDisabled(!profile.manualScroll)
+                .onScrollPhaseChange { _, next in
+                    lyricsScrolling = next == .interacting || next == .decelerating
+                }
             }
         }
     }
@@ -248,6 +253,7 @@ struct ImmersiveLyricDisplay: View {
                                 available: size, height: active ? currentRoom : neighborRoom,
                                 focusedStyle: focusedStyle, isFocus: i == index)
                             interactiveLyric(lyric, time: row.time)
+                                .accessibilityElement(children: .combine)
                                 .accessibilityIdentifier("immersive.lyric.\(row.id)")
                         }
                     }
@@ -282,7 +288,7 @@ struct ImmersiveLyricDisplay: View {
         let row = content.contentShape(Rectangle())
         switch profile.lyricsInteraction {
         case .disabled:
-            row.onTapGesture(perform: onControlsTap)
+            row.onTapGesture { handle(.tap, time: time) }
         case .singleTap:
             row.onTapGesture { handle(.tap, time: time) }
                 .accessibilityAction(named: Text("Seek to Lyric")) { handle(.tap, time: time) }
