@@ -1088,6 +1088,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         // continuous PCM transport and the same analysis as normal playback.
         for _ in 0..<6 where !pcm.isHittable { app.collectionViews.firstMatch.swipeUp() }
         XCTAssertTrue(pcm.isHittable)
+        expectState(pcm, matching: NSPredicate(format: "value == %@", "Available"))
         captureLandscape("audio-visualization-diagnostics")
         let diagnosticRows = app.collectionViews.firstMatch.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "immersive.diagnostics."))
@@ -1096,7 +1097,6 @@ final class KodaComponentSmokeTests: XCTestCase {
         report.name = "audio-visualization-diagnostic-values"
         report.lifetime = .keepAlways
         add(report)
-        expectState(pcm, matching: NSPredicate(format: "value == %@", "Available"))
     }
 
     @MainActor

@@ -198,9 +198,12 @@ struct ImmersiveListeningView: View {
             let interval = Duration.microseconds(1_000_000 / analysisFPS)
             var next = ContinuousClock.now
             var lastUsable = next
+            var foundTap = false
             while !Task.isCancelled {
                 let result: ImmersiveAudioReading?
-                if let input = player.audioVisualizationInput {
+                let input = player.audioVisualizationInput
+                if let input {
+                    foundTap = true
                     let options = profile.visualization
                     result = await sampler.read(input, near: player.position(), spectrum: analyzesSpectrum,
                         constrained: constrainedGraphics, window: options.scopeWindow,
@@ -210,21 +213,26 @@ struct ImmersiveListeningView: View {
                 } else { result = nil }
                 guard !Task.isCancelled, player.current?.id == current, player.audioVisualizationSeek == seek,
                       player.audioOutputRoute == route, drawing else { return }
-                if let result {
+                if let result, input === player.audioVisualizationInput {
                     lastUsable = .now
                     visuals.frame = result
-                    visuals.unavailable = false
+                    if visuals.unavailable { visuals.unavailable = false }
                     diagnostics.recordAnalysis(result)
                 } else if lastUsable.duration(to: .now) > .milliseconds(350) {
-                    visuals.frame = nil
-                    visuals.unavailable = true
-                    if lastUsable.duration(to: .now) > .seconds(4) {
+                    if !visuals.unavailable {
+                        visuals.frame = nil
+                        visuals.unavailable = true
+                    }
+                    // An installed tap can resume after the output stalls. Probe it
+                    // gently until fresh PCM returns; skip the FFT while it is absent.
+                    if !foundTap, lastUsable.duration(to: .now) > .seconds(4) {
                         player.setAudioVisualization(false, listener: visualListener)
                         return
                     }
                 }
-                next += interval
-                if next < .now { next = .now + interval }
+                let delay = lastUsable.duration(to: .now) > .seconds(1) ? Duration.milliseconds(250) : interval
+                next += delay
+                if next < .now { next = .now + delay }
                 do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             }
         }
@@ -432,8 +440,9 @@ struct ImmersiveListeningView: View {
         return Group {
             if separateSpectrum && (hasLyrics || !mainStyle || profile.artwork) {
                 let layout = horizontalSpectrum ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
-                let spectrumWidth = horizontalSpectrum ? max(0, size.width * (mainStyle ? 0.64 : 0.21) - 4) : size.width
-                let proportion: Double = mainStyle ? 0.64 : profile.spectrum == .ring ? 0.42 : 0.23
+                let primaryShare = showSettings ? 0.52 : 0.64
+                let spectrumWidth = horizontalSpectrum ? max(0, size.width * (mainStyle ? primaryShare : 0.21) - 4) : size.width
+                let proportion: Double = mainStyle ? primaryShare : profile.spectrum == .ring ? 0.42 : 0.23
                 let spectrumHeight = horizontalSpectrum ? size.height : max(0, size.height * proportion - 2)
                 let innerSize = CGSize(width: max(0, size.width - (horizontalSpectrum ? spectrumWidth + 8 : 0)),
                                        height: max(0, size.height - (horizontalSpectrum ? 0 : spectrumHeight + 4)))
