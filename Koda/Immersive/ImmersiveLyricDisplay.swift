@@ -1,5 +1,6 @@
 import KodaCore
 import SwiftUI
+import UIKit
 
 struct ImmersiveLyricDisplay: View {
     let profile: ImmersiveProfile
@@ -13,6 +14,8 @@ struct ImmersiveLyricDisplay: View {
     @State private var imported: [Int: String] = [:]
     @State private var follows = true
     @State private var importedIdentity: LyricsCandidate.Identity?
+    @State private var chineseRows: [Int: LyricLine] = [:]
+    @State private var chineseIdentity: LyricsCandidate.Identity?
 
     private var versions: LyricsVersions { app.lyricsTranslation.versions }
     private var candidate: LyricsCandidate? {
@@ -40,23 +43,8 @@ struct ImmersiveLyricDisplay: View {
     var body: some View {
         Group {
             if let candidate {
-                let lines = Self.rows(candidate.lyrics)
-                let extras = profile.translation ? app.lyricsTranslation.result(songID: candidate.songID,
-                    lines: lines.map { .init(id: $0.id, text: $0.text) },
-                    imported: importedIdentity == candidate.id ? imported : [:],
-                    importsEnabled: app.settings.importedLyricsEnabled).lines : [:]
-                switch candidate.lyrics {
-                case .synced(let lines): synced(lines, extras: extras)
-                case .plain:
-                    ScrollView {
-                        LazyVStack(spacing: profile.lineSpacing) {
-                            ForEach(lines, id: \.id) { row in
-                                LyricRow(line: row, isCurrent: true, distance: 0, hasDuet: false,
-                                         offset: offset, style: style, player: player, extra: extras[row.id], isTranslation: true)
-                            }
-                        }
-                    }
-                    .scrollDisabled(!profile.manualScroll)
+                GeometryReader { geometry in
+                    lyricContent(candidate, size: geometry.size)
                 }
             } else if player.current.map({ library.instrumentalSongs[$0.id] != nil }) == true {
                 Label("Instrumental", systemImage: "music.note")
@@ -69,6 +57,18 @@ struct ImmersiveLyricDisplay: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(legibleLyricColor)
         .environment(\.immersiveLyricColor, legibleLyricColor)
+        .task(id: candidate?.id) {
+            guard let candidate else {
+                chineseRows = [:]
+                chineseIdentity = nil
+                return
+            }
+            let job = Task.detached(priority: .utility) { Self.chineseDisplayRows(candidate.lyrics) }
+            let value = await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
+            guard !Task.isCancelled, candidate.id == self.candidate?.id else { return }
+            chineseRows = value
+            chineseIdentity = candidate.id
+        }
         .task(id: Identity(candidate: candidate?.id, edits: versions.editRevision)) {
             follows = profile.autoFollow
             guard let candidate else { imported = [:]; importedIdentity = nil; return }
@@ -85,7 +85,126 @@ struct ImmersiveLyricDisplay: View {
         .onChange(of: profile.autoFollow) { _, follow in follows = follow }
     }
 
-    private static func rows(_ lyrics: Lyrics) -> [LyricLine] {
+    private func lyricContent(_ candidate: LyricsCandidate, size: CGSize) -> some View {
+        let lines = Self.rows(candidate.lyrics)
+        let extras = profile.translation ? app.lyricsTranslation.result(songID: candidate.songID,
+            lines: lines.map { .init(id: $0.id, text: $0.text) },
+            imported: importedIdentity == candidate.id ? imported : [:],
+            importsEnabled: app.settings.importedLyricsEnabled).lines : [:]
+        return Group {
+            switch candidate.lyrics {
+            case .synced(let lines): synced(lines, extras: extras, size: size)
+            case .plain:
+                ScrollView {
+                    LazyVStack(spacing: min(profile.lineSpacing, size.height * 0.05)) {
+                        ForEach(lines, id: \.id) { row in
+                            lyricRow(row, extra: extras[row.id], current: true, distance: 0, hasDuet: false,
+                                     available: size, height: size.height - 8)
+                        }
+                    }
+                }
+                .scrollDisabled(!profile.manualScroll)
+            }
+        }
+    }
+
+    nonisolated private static func chineseDisplayRows(_ lyrics: Lyrics) -> [Int: LyricLine] {
+        let rows = rows(lyrics)
+        let profile = LyricLanguageProfile(rows: rows.map { .init(id: $0.id, text: $0.text) })
+        guard profile.primary?.language == "zh", (profile.primary?.confidence ?? 0) >= 0.70 else { return [:] }
+        var result: [Int: LyricLine] = [:]
+        for row in rows where profile.rowLanguages[row.id] == "zh" {
+            if Task.isCancelled { return [:] }
+            // A Chinese line containing alphabetic words from another script
+            // still needs the ordinary bilingual display.
+            guard !row.text.unicodeScalars.contains(where: {
+                $0.properties.isAlphabetic
+                    && !(0x3400...0x9FFF).contains($0.value) && !(0x20000...0x323AF).contains($0.value)
+            }) else { continue }
+            result[row.id] = TraditionalChineseLyrics.displayLine(row)
+        }
+        return result
+    }
+
+    private struct PresentedLine {
+        var original: LyricLine
+        var translation: String?
+    }
+
+    private func presentedLine(_ original: LyricLine, extra: String?) -> PresentedLine {
+        let chinese = candidate?.id == chineseIdentity ? chineseRows[original.id] : nil
+        let redundant = chinese.map { extra == $0.text || extra == original.text } ?? false
+        let useTraditional = chinese != nil && profile.chineseDisplay == .traditional && (extra == nil || redundant)
+        let hidesTranslation = (redundant && (useTraditional || extra == original.text))
+            || (chinese != nil && profile.chineseDisplay == .original)
+        return PresentedLine(original: useTraditional ? chinese ?? original : original,
+                             translation: hidesTranslation ? nil : extra)
+    }
+
+    private func textWidth(_ available: CGSize, hasDuet: Bool) -> CGFloat {
+        max(1, available.width - (hasDuet && app.settings.duetSides ? 50 : 12))
+    }
+
+    private func fittedStyle(for line: PresentedLine, starting base: LyricsStyle, width: CGFloat,
+                             height: CGFloat, minimum: CGFloat) -> LyricsStyle {
+        guard profile.fitsLyrics else { return base }
+        var result = base
+        let target = max(16, height)
+        let vocals = line.original.background.map { $0.text + ($0.spaceAfter ? " " : "") }.joined()
+        let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        func measured(_ text: String, _ size: CGFloat, _ weight: UIFont.Weight) -> CGFloat {
+            (text as NSString).boundingRect(with: .init(width: width, height: .greatestFiniteMagnitude),
+                options: options, attributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)], context: nil).height
+        }
+        for _ in 0..<5 {
+            var required = measured(line.original.text, result.fontSize, .bold)
+            if let translation = line.translation {
+                required += profile.translationSpacing + measured(translation, result.translationFontSize, .semibold)
+            }
+            if !vocals.isEmpty && result.showsBackingVocals {
+                required += measured(vocals, result.fontSize * 0.7, .semibold)
+            }
+            guard required > target, result.fontSize > minimum else { break }
+            let ratio = max(0.72, min(0.94, target / required))
+            result.fontSize = max(minimum, result.fontSize * ratio)
+            result.translationFontSize = max(min(13, base.translationFontSize), result.translationFontSize * ratio)
+        }
+        return result
+    }
+
+    private func lyricRow(_ original: LyricLine, extra: String?, current: Bool, distance: Int, hasDuet: Bool,
+                          available: CGSize, height: CGFloat, focusedStyle: LyricsStyle? = nil,
+                          isFocus: Bool = false) -> some View {
+        let line = presentedLine(original, extra: extra)
+        var row = line.original
+        var rowStyle = style
+        rowStyle.immersiveGlow = 0.14
+        if !current {
+            rowStyle.fontSize = max(13, min(rowStyle.fontSize * 0.67, (focusedStyle?.fontSize ?? rowStyle.fontSize) * 0.75))
+            rowStyle.translationFontSize = max(10, min(rowStyle.translationFontSize * 0.8,
+                (focusedStyle?.translationFontSize ?? rowStyle.translationFontSize) * 0.85))
+        }
+        let width = textWidth(available, hasDuet: hasDuet)
+        if isFocus, let focusedStyle {
+            rowStyle = focusedStyle
+            rowStyle.immersiveGlow = 0.14
+        } else {
+            rowStyle = fittedStyle(for: line, starting: rowStyle, width: width, height: height, minimum: current ? 18 : 13)
+        }
+        let font = UIFont.systemFont(ofSize: rowStyle.fontSize, weight: .bold)
+        let backingFont = UIFont.systemFont(ofSize: rowStyle.fontSize * 0.7, weight: .semibold)
+        if row.words.contains(where: { ($0.text as NSString).size(withAttributes: [.font: font]).width > width })
+            || row.background.contains(where: { ($0.text as NSString).size(withAttributes: [.font: backingFont]).width > width }) {
+            // Some providers assign one timing range to an entire phrase. If an
+            // individual token cannot fit, line highlighting preserves all text
+            // and its real cue rather than clipping the token or inventing times.
+            row.words = []
+        }
+        return LyricRow(line: row, isCurrent: current, distance: distance, hasDuet: hasDuet,
+                        offset: offset, style: rowStyle, player: player, extra: line.translation, isTranslation: true)
+    }
+
+    nonisolated private static func rows(_ lyrics: Lyrics) -> [LyricLine] {
         switch lyrics {
         case .synced(let lines): lines
         case .plain(let text): LyricsCandidate.plainLines(text).enumerated().map {
@@ -100,20 +219,32 @@ struct ImmersiveLyricDisplay: View {
         return luminance < 0.50 ? Color.white : c.color
     }
 
-    private func synced(_ lines: [LyricLine], extras: [Int: String]) -> some View {
+    private func synced(_ lines: [LyricLine], extras: [Int: String], size: CGSize) -> some View {
         let hasDuet = lines.contains { $0.voice != .lead }
         return TimelineView(.animation(minimumInterval: 0.10, paused: !player.wantsToPlay || scene != .active)) { context in
             let index = Lyrics.index(of: player.position(at: context.date) + SyncedLyrics.lead - offset, in: lines)
             let current = index.map { lines[$0].time }
             let vector = visibleRange(lines, index: index)
+            let spacing = min(profile.lineSpacing, size.height * 0.045)
+            let neighborCount = profile.visibleLines == 0 ? 2 : max(0, vector.count - 1)
+            let lineRoom = max(20, size.height - 10 - CGFloat(neighborCount) * spacing)
+            let currentRoom = neighborCount == 0 ? lineRoom : lineRoom * 0.60
+            let neighborRoom = lineRoom * 0.40 / CGFloat(max(1, neighborCount))
+            let focusedStyle = index.map {
+                let row = lines[$0]
+                return fittedStyle(for: presentedLine(row, extra: extras[row.id]), starting: style,
+                                   width: textWidth(size, hasDuet: hasDuet), height: currentRoom, minimum: 18)
+            }
             ScrollViewReader { scroll in
                 ScrollView {
-                    LazyVStack(spacing: profile.lineSpacing) {
+                    LazyVStack(spacing: spacing) {
                         ForEach(vector, id: \.self) { i in
                             let row = lines[i]
-                            let lyric = LyricRow(line: row, isCurrent: current == row.time,
-                                distance: abs(i - (index ?? 0)), hasDuet: hasDuet, offset: offset,
-                                style: style, player: player, extra: extras[row.id], isTranslation: true)
+                            let active = current == row.time
+                            let lyric = lyricRow(row, extra: extras[row.id], current: active,
+                                distance: abs(i - (index ?? 0)), hasDuet: hasDuet,
+                                available: size, height: active ? currentRoom : neighborRoom,
+                                focusedStyle: focusedStyle, isFocus: i == index)
                             if profile.seekFromLyrics {
                                 Button {
                                     player.seek(to: row.time + offset)
@@ -125,12 +256,12 @@ struct ImmersiveLyricDisplay: View {
                     .padding(.vertical, 5)
                 }
                 .defaultScrollAnchor(.center, for: .alignment)
-                .scrollDisabled(!profile.manualScroll)
+                .scrollDisabled(!profile.manualScroll && profile.visibleLines == 0)
                 .onScrollPhaseChange { _, next in
                     if profile.manualScroll, profile.visibleLines == 0, next == .interacting { follows = false }
                 }
                 .onChange(of: index, initial: true) { _, value in
-                    guard follows, profile.visibleLines == 0, let value else { return }
+                    guard follows, let value else { return }
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { scroll.scrollTo(value, anchor: .center) }
                 }
                 .onChange(of: follows) { _, value in

@@ -343,16 +343,22 @@ final class LyricsVersions {
     }
 
     #if DEBUG
-    func installUITestVersions(for song: Song, playable: Bool = false) {
+    func installUITestVersions(for song: Song, playable: Bool = false, longLine: Bool = false) {
         setProfile(FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         resetContext(.init(song: song, sources: [.lrclib, .youLyPlus], custom: []))
+        let original = longLine
+            ? "We wait beside the ocean as evening light unfolds above the farthest shore"
+            : "We wait"
+        let translation = longLine
+            ? "我們在海邊靜靜等待，望著晚霞在遙遠的岸邊一點一點鋪展開來"
+            : "我們等著晨光"
         let first: LyricsCandidate
         if playable, let tagged = LyricsCandidate.imported(song: song, sourceName: "Fixture Lyrics", text: """
         <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
         <head><metadata><itunes:translations><itunes:translation xml:lang="zh-Hant">
-        <itunes:text for="a">我們等著晨光</itunes:text>
+        <itunes:text for="a">\(translation)</itunes:text>
         </itunes:translation></itunes:translations></metadata></head>
-        <body><div><p begin="0s" end="120s" itunes:key="a"><span begin="0s" end="30s">We wait</span> <span begin="30s" end="115s">for dawn</span></p>
+        <body><div><p begin="0s" end="120s" itunes:key="a"><span begin="0s" end="30s">\(original)</span> <span begin="30s" end="115s">for dawn</span></p>
         <p begin="120s" end="175s" itunes:key="b">The paper boat sails</p></div></body>
         </tt>
         """) {

@@ -169,7 +169,7 @@ struct LibraryView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 ArtworkView(artwork: playlist.artwork, size: 140, cornerRadius: 10)
                                 Text(playlist.title).font(.subheadline.weight(.medium)).lineLimit(2)
-                                if let subtitle = playlist.subtitle {
+                                if let subtitle = playlist.localizedSubtitle {
                                     Text(subtitle).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
                                 }
                             }
@@ -195,7 +195,7 @@ struct LibraryView: View {
         switch sort {
         case .recent: app.cloudPlaylists.catalog
         case .title: app.cloudPlaylists.catalog.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .artist: app.cloudPlaylists.catalog.sorted { localizedLess(($0.subtitle ?? "", $0.title), ($1.subtitle ?? "", $1.title)) }
+        case .artist: app.cloudPlaylists.catalog.sorted { localizedLess(($0.localizedSubtitle ?? "", $0.title), ($1.localizedSubtitle ?? "", $1.title)) }
         }
     }
 
@@ -211,7 +211,7 @@ struct LibraryView: View {
         switch sort {
         case .recent: playlists
         case .title: playlists.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .artist: playlists.sorted { localizedLess(($0.subtitle ?? "", $0.title), ($1.subtitle ?? "", $1.title)) }
+        case .artist: playlists.sorted { localizedLess(($0.localizedSubtitle ?? "", $0.title), ($1.localizedSubtitle ?? "", $1.title)) }
         }
     }
 
@@ -243,7 +243,7 @@ struct LibraryView: View {
     private func subtitle(_ item: MusicItem) -> String? {
         switch item {
         case .album(let a): a.cardSubtitle
-        case .playlist(let p): p.subtitle
+        case .playlist(let p): p.localizedSubtitle
         default: nil
         }
     }
@@ -287,7 +287,7 @@ private struct PinnedGrid: View {
         case .album(let album):
             link(.album(album), title: album.title, subtitle: album.artistLine) { ArtworkView(artwork: album.artwork, size: $0, cornerRadius: 10) }
         case .playlist(let playlist):
-            link(.playlist(playlist), title: playlist.title, subtitle: playlist.subtitle) { ArtworkView(artwork: playlist.artwork, size: $0, cornerRadius: 10) }
+            link(.playlist(playlist), title: playlist.title, subtitle: playlist.localizedSubtitle) { ArtworkView(artwork: playlist.artwork, size: $0, cornerRadius: 10) }
         case .artist(let artist):
             link(.artist(artist), title: artist.name, subtitle: String(localized: "Artist")) { side in
                 ArtworkView(artwork: artist.artwork, size: side, cornerRadius: side / 2)

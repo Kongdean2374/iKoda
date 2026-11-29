@@ -99,6 +99,7 @@ enum AccountPages {
         let entries = containers.flatMap { $0["contents"].array + $0["items"].array + $0["continuationItems"].array }
         var items: [MusicItem] = []
         for entry in entries {
+            if expectedKind == .playlist && isPodcastMediaCard(entry) { continue }
             if let item = libraryItem(entry) {
                 if let expectedKind, !matches(item, expectedKind: expectedKind) { throw CloudPlaylistError.incompleteResponse }
                 items.append(item)
@@ -149,6 +150,7 @@ enum AccountPages {
                 invalidContinuation = true
             }
             for entry in scope["contents"].array + scope["items"].array + scope["continuationItems"].array {
+                if isPodcastMediaCard(entry) { continue }
                 if let item = libraryItem(entry) {
                     if case .playlist(let playlist) = item {
                         if playlist.id != "LM", playlist.id != "SE" { playlists.append(playlist) }
@@ -178,18 +180,45 @@ enum AccountPages {
     /// Restrict the fallback to the title; artist links in the subtitle are not
     /// the identity of the playlist itself.
     private static func libraryItem(_ entry: JSON) -> MusicItem? {
-        if let item = Rows.item(entry: entry) { return hasValidIdentity(item) ? item : nil }
         let isCard = entry["musicTwoRowItemRenderer"].exists
         let row = isCard ? entry["musicTwoRowItemRenderer"] : entry["musicResponsiveListItemRenderer"]
-        guard row.exists, !row["navigationEndpoint"]["browseEndpoint"].exists,
-              !row["navigationEndpoint"]["watchEndpoint"].exists else { return nil }
-        let titleRuns = isCard ? row["title"].runs : (Rows.columns(row).first?.runs ?? [])
-        let linked = titleRuns.filter { $0.link != nil }
-        guard let first = linked.first, let id = first.link?.id,
-              linked.allSatisfy({ $0.link?.id == id }), var fields = row.raw as? [String: Any] else { return nil }
-        fields["navigationEndpoint"] = first["navigationEndpoint"].raw
-        let parsed = isCard ? Rows.item(twoRow: JSON(fields)) : Rows.item(listRow: JSON(fields))
-        return parsed.flatMap { hasValidIdentity($0) ? $0 : nil }
+        let direct = row["navigationEndpoint"]
+        let original = Rows.item(entry: entry)
+        // A playlist can carry a preview video in playlistItemData. Explicit
+        // title navigation is still the collection's identity in that case.
+        if row.exists, !direct["browseEndpoint"].exists, !direct["watchEndpoint"].exists {
+            let title = isCard ? row["title"].runs : (Rows.columns(row).first?.runs ?? [])
+            let linked = title.filter { $0.link != nil }
+            if let first = linked.first, first.link?.isPlaylist == true || original == nil {
+                guard let id = first.link?.id, linked.allSatisfy({ $0.link?.id == id }),
+                      var fields = row.raw as? [String: Any] else { return nil }
+                fields["navigationEndpoint"] = first["navigationEndpoint"].raw
+                let parsed = isCard ? Rows.item(twoRow: JSON(fields)) : Rows.item(listRow: JSON(fields))
+                return parsed.flatMap { hasValidIdentity($0) ? $0 : nil }
+            }
+        }
+        guard let item = original, hasValidIdentity(item) else { return nil }
+        return item
+    }
+
+    /// The public explore fixture records the two explicit podcast media page
+    /// types and their browse ID shapes. Neither is a playlist. Unknown cards
+    /// and malformed or conflicting targets still make the catalog partial.
+    private static func isPodcastMediaCard(_ entry: JSON) -> Bool {
+        let card = entry["musicTwoRowItemRenderer"]
+        let row = card.exists ? card : entry["musicResponsiveListItemRenderer"]
+        guard row.exists, !row["navigationEndpoint"]["watchEndpoint"].exists else { return false }
+        let navigation = row["navigationEndpoint"]["browseEndpoint"]
+        let title = card.exists ? row["title"].runs : Rows.columns(row).first?.runs ?? []
+        let titleTargets = title.map { $0["navigationEndpoint"]["browseEndpoint"] }.filter(\.exists)
+        let targets = (navigation.exists ? [navigation] : []) + titleTargets
+        guard let id = targets.first?["browseId"].nonEmpty else { return false }
+        return targets.allSatisfy { target in
+            guard id == target["browseId"].nonEmpty else { return false }
+            let type = target["browseEndpointContextSupportedConfigs"]["browseEndpointContextMusicConfig"]["pageType"].string
+            return type == "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" && id.hasPrefix("MPSP")
+                || type == "MUSIC_PAGE_TYPE_NON_MUSIC_AUDIO_TRACK_PAGE" && id.hasPrefix("MPED")
+        }
     }
 
     private static func hasValidIdentity(_ item: MusicItem) -> Bool {

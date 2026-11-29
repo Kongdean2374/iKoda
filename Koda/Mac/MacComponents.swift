@@ -169,7 +169,7 @@ struct MacItemCard: View {
             .contextMenu { PinMenuItem(pin: .album(album)) }
         case .playlist(let playlist):
             NavigationLink(value: Route.playlist(playlist)) {
-                MacCoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.subtitle, width: width,
+                MacCoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.localizedSubtitle, width: width,
                              onPlay: { app.playCollection(.playlist(playlist)) })
             }
             .buttonStyle(.plain)

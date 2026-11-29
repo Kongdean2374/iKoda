@@ -638,7 +638,7 @@ struct HomeCloudPlaylistCard: View {
                     VStack(alignment: .leading, spacing: 5) {
                         Text(playlist.title).font(.headline).lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if let subtitle = playlist.subtitle {
+                        if let subtitle = playlist.localizedSubtitle {
                             Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                         }
                         if isPinned {
@@ -923,7 +923,7 @@ struct JumpBackIn: View {
         case .liked(let count, _): songCount(count)
         case .userPlaylist(let p): songCount(p.songs.count)
         case .album(let a): a.artistLine.isEmpty ? nil : a.artistLine
-        case .playlist(let p): p.subtitle
+        case .playlist(let p): p.localizedSubtitle
         }
     }
 
@@ -974,7 +974,7 @@ struct JumpBackIn: View {
         case .album(let a):
             CoverCard(artwork: a.artwork, title: a.title, subtitle: a.artistLine.isEmpty ? nil : a.artistLine, width: width)
         case .playlist(let p):
-            CoverCard(artwork: p.artwork, title: p.title, subtitle: p.subtitle, width: width)
+            CoverCard(artwork: p.artwork, title: p.title, subtitle: p.localizedSubtitle, width: width)
         }
     }
 

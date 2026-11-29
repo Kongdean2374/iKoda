@@ -24,6 +24,12 @@ public struct AudioVisualizationSamples: Sendable {
     public let serial: UInt64
 }
 
+public struct AudioVisualizationSamplePosition: Sendable {
+    public let sampleRate: Double
+    public let itemTime: TimeInterval
+    public let serial: UInt64
+}
+
 /// A reader on the analysis executor renews a short lease. The tap never waits
 /// for the reader and stops copying as soon as that lease expires.
 public final class AudioVisualizationInput: @unchecked Sendable {
@@ -49,17 +55,39 @@ public final class AudioVisualizationInput: @unchecked Sendable {
     }
 
     public func samples(after serial: UInt64? = nil, near itemTime: TimeInterval) -> AudioVisualizationSamples? {
+        var values: [Float] = []
+        guard let sample = copySamples(into: &values, after: serial, near: itemTime) else { return nil }
+        return AudioVisualizationSamples(values: values, sampleRate: sample.sampleRate,
+                                         itemTime: sample.itemTime, serial: sample.serial)
+    }
+
+    // As with RenderBuffer, this pointer is borrowed synchronously and never
+    // retained in the mailbox. The reader owns its scratch array.
+    private struct ReadBuffer: @unchecked Sendable {
+        let samples: UnsafeMutablePointer<Float>
+    }
+
+    public func copySamples(into values: inout [Float], after serial: UInt64?, near itemTime: TimeInterval)
+        -> AudioVisualizationSamplePosition? {
+        if values.count != Self.capacity { values = .init(repeating: 0, count: Self.capacity) }
         let now = ProcessInfo.processInfo.systemUptime
-        return mailbox.withLock { state in
-            state.lease = now + 0.4
-            guard state.count == Self.capacity, state.serial != serial,
-                  now - state.updated < 0.4, abs(state.itemTime - itemTime) < 0.6 else { return nil }
-            var values = [Float]()
-            values.reserveCapacity(Self.capacity)
-            values.append(contentsOf: state.values[state.cursor...])
-            values.append(contentsOf: state.values[..<state.cursor])
-            return AudioVisualizationSamples(values: values, sampleRate: state.sampleRate,
-                                             itemTime: state.itemTime, serial: state.serial)
+        return values.withUnsafeMutableBufferPointer { buffer in
+            guard let address = buffer.baseAddress else { return nil }
+            let destination = ReadBuffer(samples: address)
+            return mailbox.withLock { state in
+                state.lease = now + 0.4
+                guard state.count == Self.capacity, state.serial != serial,
+                      now - state.updated < 0.4, abs(state.itemTime - itemTime) < 0.6 else { return nil }
+                state.values.withUnsafeBufferPointer { source in
+                    guard let samples = source.baseAddress else { return }
+                    let leading = Self.capacity - state.cursor
+                    destination.samples.update(from: samples + state.cursor, count: leading)
+                    if state.cursor > 0 {
+                        destination.samples.advanced(by: leading).update(from: samples, count: state.cursor)
+                    }
+                }
+                return AudioVisualizationSamplePosition(sampleRate: state.sampleRate, itemTime: state.itemTime, serial: state.serial)
+            }
         }
     }
 
@@ -102,43 +130,102 @@ public final class AudioVisualizationInput: @unchecked Sendable {
     }
 }
 
-/// The presentation calls this on an analysis executor, outside the audio tap.
+/// The presentation owns one analyzer on its analysis executor.
 public enum AudioVisualizationAnalysis {
     public static func analyze(_ values: [Float], sampleRate: Double) -> AudioVisualizationFrame? {
+        AudioVisualizationAnalyzer().analyze(values, sampleRate: sampleRate)
+    }
+
+    /// Continuous-time attack/decay keeps the response consistent when the display rate varies.
+    public static func smoothingFactor(interval: Double, timeConstant: Double) -> Float {
+        guard interval.isFinite, interval > 0 else { return 0 }
+        guard timeConstant.isFinite, timeConstant > 0 else { return 1 }
+        return Float(-expm1(-interval / timeConstant))
+    }
+
+    /// The display's preference is constrained by the screen and by resource protection.
+    public static func frameRate(preference: Int, displayMaximum: Int, automatic: Int, constrained: Bool) -> Int {
+        let desired = preference == 0 ? automatic : preference
+        return max(1, min(displayMaximum, desired, constrained ? 30 : 120))
+    }
+}
+
+/// Scratch memory and FFT handles are confined to one non-realtime executor.
+public final class AudioVisualizationAnalyzer {
+    private var setup: FFTSetup?
+    private var power: vDSP_Length = 0
+    private var window: [Float] = []
+    private var real: [Float] = []
+    private var imaginary: [Float] = []
+    private var bandForBin: [Int] = []
+    private var rate: Double = 0
+    public private(set) var setupCount = 0
+
+    public init() {}
+
+    deinit {
+        if let setup { vDSP_destroy_fftsetup(setup) }
+    }
+
+    public func analyze(_ values: [Float], sampleRate: Double) -> AudioVisualizationFrame? {
         let count = values.count
         guard (256...4096).contains(count), count.nonzeroBitCount == 1,
-              sampleRate.isFinite, (8_000...384_000).contains(sampleRate) else { return nil }
-        let clean = values.map { $0.isFinite ? min(1, max(-1, $0)) : 0 }
-        let peak = clean.reduce(Float.zero) { max($0, abs($1)) }
-        let rms = (clean.reduce(Float.zero) { $0 + $1 * $1 } / Float(count)).squareRoot()
-        let waveform = stride(from: 0, to: count, by: count / 128).map { index in
-            clean[index..<(index + count / 128)].max { abs($0) < abs($1) } ?? 0
+              sampleRate.isFinite, (8_000...384_000).contains(sampleRate),
+              configure(count: count, sampleRate: sampleRate), let setup else { return nil }
+        let stride = count / 128
+        var peak: Float = 0
+        var energy: Float = 0
+        var waveform = [Float](repeating: 0, count: 128)
+        for index in values.indices {
+            let raw = values[index]
+            let value = raw.isFinite ? min(1, max(-1, raw)) : 0
+            real[index] = value * window[index]
+            imaginary[index] = 0
+            peak = max(peak, abs(value))
+            energy += value * value
+            let bucket = index / stride
+            if abs(value) > abs(waveform[bucket]) { waveform[bucket] = value }
         }
         var bands = [Float](repeating: 0, count: 128)
-        guard peak > 0.00001 else { return .init(spectrum: bands, waveform: waveform, rms: rms, peak: peak) }
-        let power = vDSP_Length(count.trailingZeroBitCount)
-        guard let setup = vDSP_create_fftsetup(power, FFTRadix(kFFTRadix2)) else { return nil }
-        defer { vDSP_destroy_fftsetup(setup) }
-
-        var real = clean.enumerated().map { index, value in
-            value * (0.5 - 0.5 * cos(2 * .pi * Float(index) / Float(count - 1)))
-        }
-        var imaginary = [Float](repeating: 0, count: count)
-        real.withUnsafeMutableBufferPointer { real in
-            imaginary.withUnsafeMutableBufferPointer { imaginary in
-                guard let real = real.baseAddress, let imaginary = imaginary.baseAddress else { return }
-                var split = DSPSplitComplex(realp: real, imagp: imaginary)
-                vDSP_fft_zip(setup, &split, 1, power, FFTDirection(FFT_FORWARD))
+        if peak > 0.00001 {
+            real.withUnsafeMutableBufferPointer { real in
+                imaginary.withUnsafeMutableBufferPointer { imaginary in
+                    guard let real = real.baseAddress, let imaginary = imaginary.baseAddress else { return }
+                    var split = DSPSplitComplex(realp: real, imagp: imaginary)
+                    vDSP_fft_zip(setup, &split, 1, power, FFTDirection(FFT_FORWARD))
+                }
+            }
+            let normalization = 4 / Float(count)
+            for bin in bandForBin.indices where bandForBin[bin] >= 0 {
+                let band = bandForBin[bin]
+                bands[band] = max(bands[band], hypot(real[bin], imaginary[bin]) * normalization)
             }
         }
-        let upper = min(20_000, sampleRate / 2)
-        for bin in 1..<(count / 2) {
-            let frequency = Double(bin) * sampleRate / Double(count)
-            guard frequency >= 20, frequency < upper else { continue }
-            let band = min(127, Int(log(frequency / 20) / log(upper / 20) * 128))
-            let magnitude = hypot(real[bin], imaginary[bin]) * 4 / Float(count)
-            bands[band] = max(bands[band], magnitude)
+        return .init(spectrum: bands, waveform: waveform, rms: (energy / Float(count)).squareRoot(), peak: peak)
+    }
+
+    private func configure(count: Int, sampleRate: Double) -> Bool {
+        if count != window.count || setup == nil {
+            if let setup { vDSP_destroy_fftsetup(setup) }
+            power = vDSP_Length(count.trailingZeroBitCount)
+            setup = vDSP_create_fftsetup(power, FFTRadix(kFFTRadix2))
+            guard setup != nil else { return false }
+            setupCount += 1
+            let denominator = Float(count - 1)
+            window = (0..<count).map { 0.5 - 0.5 * cos(2 * .pi * Float($0) / denominator) }
+            real = .init(repeating: 0, count: count)
+            imaginary = .init(repeating: 0, count: count)
+            rate = 0
         }
-        return .init(spectrum: bands, waveform: waveform, rms: rms, peak: peak)
+        if rate != sampleRate {
+            rate = sampleRate
+            let upper = min(20_000, rate * 0.5)
+            let span = log(upper / 20)
+            bandForBin = (0..<(count / 2)).map { index in
+                let frequency = Double(index) * rate / Double(count)
+                return (20..<upper).contains(frequency) ? min(127, Int(log(frequency / 20) / span * 128)) : -1
+            }
+        }
+        return true
     }
 }

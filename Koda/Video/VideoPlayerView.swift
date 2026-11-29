@@ -900,23 +900,30 @@ struct FullScreenVideoView: View {
 enum Orientation {
     private static var allowed: UIInterfaceOrientationMask = .portrait
     private static var musicOwners: [ObjectIdentifier: Set<UUID>] = [:]
+    private static var landscapeOwners: [ObjectIdentifier: Set<UUID>] = [:]
 
     static func supported(in window: UIWindow?) -> UIInterfaceOrientationMask {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return .all }
+        let holdsLandscape = window.map { landscapeOwners[ObjectIdentifier($0)]?.isEmpty == false } ?? !landscapeOwners.isEmpty
+        if holdsLandscape { return .landscape }
         if allowed != .portrait { return allowed }
         let hasMusicOwner = window.map { musicOwners[ObjectIdentifier($0)]?.isEmpty == false } ?? !musicOwners.isEmpty
         return hasMusicOwner ? .allButUpsideDown : .portrait
     }
 
-    static func setMusicRotation(_ enabled: Bool, owner: UUID, in window: UIWindow) {
+    static func setMusicRotation(_ enabled: Bool, owner: UUID, in window: UIWindow, landscapeOnly: Bool = false) {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         let windowID = ObjectIdentifier(window)
+        let oldMask = supported(in: window)
         var holders = musicOwners[windowID] ?? []
-        let wasEnabled = !holders.isEmpty
+        var landscapeHolders = landscapeOwners[windowID] ?? []
         if enabled { holders.insert(owner) }
         else { holders.remove(owner) }
+        if enabled && landscapeOnly { landscapeHolders.insert(owner) }
+        else { landscapeHolders.remove(owner) }
         musicOwners[windowID] = holders.isEmpty ? nil : holders
-        guard wasEnabled != !holders.isEmpty else { return }
+        landscapeOwners[windowID] = landscapeHolders.isEmpty ? nil : landscapeHolders
+        guard oldMask != supported(in: window) else { return }
         var controller = window.rootViewController
         while let presented = controller {
             presented.setNeedsUpdateOfSupportedInterfaceOrientations()
@@ -939,6 +946,28 @@ enum Orientation {
         guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) else { return }
         for window in scene.windows { window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations() }
         scene.requestGeometryUpdate(.iOS(interfaceOrientations: prefer)) { _ in }
+    }
+}
+
+/// Owns the window allowance even when Now Playing is removed while its cover
+/// is still dismissing. UIKit mutations are isolated to the main actor.
+@MainActor
+final class MusicWindowRotation {
+    private weak var window: UIWindow?
+    private let owner = UUID()
+
+    func update(window: UIWindow?, enabled: Bool, landscapeOnly: Bool) {
+        if let previous = self.window, previous !== window {
+            Orientation.setMusicRotation(false, owner: owner, in: previous)
+        }
+        self.window = window
+        if let window {
+            Orientation.setMusicRotation(enabled, owner: owner, in: window, landscapeOnly: landscapeOnly)
+        }
+    }
+
+    isolated deinit {
+        if let window { Orientation.setMusicRotation(false, owner: owner, in: window) }
     }
 }
 

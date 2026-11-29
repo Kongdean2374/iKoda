@@ -55,8 +55,8 @@ struct PlaylistView: View {
             MacCollectionHeader(
                 kind: String(localized: "Playlist"),
                 title: title,
-                byline: state.value?.author ?? summary.subtitle,
-                detail: state.value?.detailLine,
+                byline: PlaylistSummary.localizedMetadata(state.value?.author) ?? summary.localizedSubtitle,
+                detail: PlaylistSummary.localizedMetadata(state.value?.detailLine),
                 description: state.value?.description,
                 accent: palette.palette.accent,
                 canPlay: !songs.isEmpty || continuation != nil,
@@ -116,8 +116,8 @@ struct PlaylistView: View {
                 CollectionHeader(
                     artwork: state.value?.playlist.artwork ?? summary.artwork,
                     title: state.value?.playlist.title ?? summary.title,
-                    byline: state.value?.author ?? summary.subtitle,
-                    detail: state.value?.detailLine,
+                    byline: PlaylistSummary.localizedMetadata(state.value?.author) ?? summary.localizedSubtitle,
+                    detail: PlaylistSummary.localizedMetadata(state.value?.detailLine),
                     description: state.value?.description,
                     accent: palette.palette.accent,
                     play: { play(shuffled: false) },

@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// These launch the real controls in a DEBUG-only, offline fixture. They do not claim
 /// end-to-end YouTube playback, translation-model quality, haptics or real audio routing.
@@ -824,6 +825,7 @@ final class KodaComponentSmokeTests: XCTestCase {
 
     @MainActor
     func testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock() throws {
+        XCUIDevice.shared.orientation = .portrait
         let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveLock"])
         defer { XCUIDevice.shared.orientation = .portrait }
         let demo = app.buttons["fixture.lyrics.player"]
@@ -837,9 +839,9 @@ final class KodaComponentSmokeTests: XCTestCase {
         let entry = app.buttons["Immersive Listening"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
-        XCUIDevice.shared.orientation = .landscapeLeft
         let landscapeSong = app.staticTexts.matching(identifier: "immersive.song.landscape").firstMatch
         XCTAssertTrue(landscapeSong.waitForExistence(timeout: 10), "The player must actually use its landscape layout")
+        XCUIDevice.shared.orientation = .landscapeLeft
         let lock = app.buttons["immersive.lock.lock"]
         let unlock = app.buttons["immersive.lock.unlock"]
         let transport = app.buttons["immersive.transport"]
@@ -849,6 +851,9 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertEqual(transport.label, "Pause")
         lock.tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+        captureLandscape("immersive-touch-locked")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
         XCTAssertFalse(transport.exists)
         XCTAssertFalse(app.buttons["immersive.settings"].exists)
         XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
@@ -860,8 +865,107 @@ final class KodaComponentSmokeTests: XCTestCase {
         unlock.tap()
         XCTAssertTrue(transport.waitForExistence(timeout: 4))
         XCTAssertEqual(transport.label, "Pause")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        captureLandscape("immersive-touch-unlocked")
         app.buttons["immersive.close"].tap()
         XCTAssertTrue(more.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testImmersiveRegionsAndSettingsInLandscape() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix"])
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        let settings = app.buttons["immersive.settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
+        XCUIDevice.shared.orientation = .landscapeLeft
+
+        for layout in ["theater", "album", "spectrum", "minimal"] {
+            settings.tap()
+            let open = app.buttons["immersive.settings.open"]
+            XCTAssertTrue(open.waitForExistence(timeout: 4))
+            open.tap()
+            let done = app.buttons["immersive.settings.done"]
+            XCTAssertTrue(done.waitForExistence(timeout: 5))
+            XCTAssertFalse(settings.exists, "The preview must not expose the original player menu")
+            XCTAssertFalse(app.buttons["immersive.transport"].exists, "The preview cannot control playback")
+            XCTAssertFalse(app.buttons["immersive.lock.lock"].exists, "The preview cannot lock the settings page")
+            let card = app.buttons["immersive.style.\(layout)"]
+            reveal(card, in: app)
+            card.tap()
+            captureLandscape("immersive-settings-\(layout)")
+            let audio = app.buttons["immersive.settings.spectrum"]
+            let settingsScroll = app.scrollViews["immersive.settings.home"]
+            for _ in 0..<5 where !audio.isHittable { settingsScroll.swipeUp() }
+            XCTAssertTrue(audio.isHittable)
+            audio.tap()
+            let back = app.buttons["immersive.settings.back"]
+            XCTAssertTrue(back.waitForExistence(timeout: 4))
+            captureLandscape("immersive-spectrum-settings-\(layout)")
+            back.tap()
+            XCTAssertTrue(done.isHittable)
+            done.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 5))
+
+            let names = ["lyrics", "artwork", "spectrum", "transport"]
+            let elements = names.map { app.descendants(matching: .any)["immersive.region.\($0)"].firstMatch }
+            for (index, element) in elements.enumerated() {
+                XCTAssertTrue(element.exists, "Missing \(layout) \(names[index]) region")
+                XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1).contains(element.frame))
+                for other in elements.prefix(index) {
+                    let overlap = element.frame.intersection(other.frame)
+                    XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 4, "Regions overlap in \(layout)")
+                }
+            }
+            XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")
+            captureLandscape("immersive-landscape-\(layout)-controls")
+            let lock = app.buttons["immersive.lock.lock"]
+            lock.tap()
+            let unlock = app.buttons["immersive.lock.unlock"]
+            XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+            XCTAssertFalse(app.buttons["immersive.transport"].exists)
+            captureLandscape("immersive-landscape-\(layout)-hidden")
+            // Capturing the frame may straddle the real five-second lock
+            // deadline. Expire it first, then use a fresh reveal and tap.
+            XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(unlock.waitForExistence(timeout: 4))
+            unlock.tap()
+            XCTAssertTrue(settings.waitForExistence(timeout: 4))
+        }
+        app.buttons["immersive.close"].tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        let lyricsTools = app.buttons["Lyrics Tools"]
+        XCTAssertTrue(lyricsTools.waitForExistence(timeout: 4))
+        lyricsTools.tap()
+        let instrumental = app.buttons["Mark as Instrumental"]
+        XCTAssertTrue(instrumental.waitForExistence(timeout: 4))
+        instrumental.tap()
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        XCTAssertTrue(app.staticTexts["Instrumental"].waitForExistence(timeout: 7))
+        captureLandscape("immersive-landscape-instrumental")
+        app.buttons["immersive.close"].tap()
+    }
+
+    @MainActor
+    private func captureLandscape(_ name: String) {
+        let screenshot = XCUIScreen.main.screenshot()
+        XCTAssertGreaterThan(screenshot.image.size.width, screenshot.image.size.height,
+                             "The screenshot must show the entire landscape display")
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor
@@ -1018,11 +1122,17 @@ final class KodaComponentSmokeTests: XCTestCase {
         let original = toggle.value as? String == "1"
         let expected = enabled ? "1" : "0"
         if original != enabled {
+            toggle.tap()
+            let native = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+            if XCTWaiter.wait(for: [native], timeout: 4) == .completed {
+                expectValue(expected, from: toggle)
+                return original
+            }
             // A UIKit switch can expose either the Form row or the control.
             // Locate the track itself before tapping. Keep the UI value check
             // after the action, including when UIKit needs the drag fallback.
             let bounds = toggle.frame
-            let x = bounds.width > 110 ? bounds.maxX - 50 : bounds.midX
+            let x = bounds.width > 110 ? bounds.maxX - 34 : bounds.midX
             let label = settings.staticTexts.matching(identifier: title).firstMatch
             let y = label.exists && bounds.contains(label.frame) ? label.frame.midY : bounds.midY
             let origin = settings.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))

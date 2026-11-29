@@ -321,7 +321,7 @@ struct SearchResultsView: View {
             ShelfView(title: String(localized: "Playlists")) {
                 ForEach(found.playlists) { playlist in
                     NavigationLink(value: Route.playlist(playlist)) {
-                        CoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.subtitle, width: 140)
+                        CoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.localizedSubtitle, width: 140)
                     }
                     .buttonStyle(.plain)
                 }
@@ -459,7 +459,7 @@ private struct TopResultCard: View {
         switch item {
         case .artist(let a): [String(localized: "Artist"), a.subtitle].compactMap { $0 }.joined(separator: " · ")
         case .album(let a): a.cardSubtitle
-        case .playlist(let p): [String(localized: "Playlist"), p.subtitle].compactMap { $0 }.joined(separator: " · ")
+        case .playlist(let p): [String(localized: "Playlist"), p.localizedSubtitle].compactMap { $0 }.joined(separator: " · ")
         case .song(let s): [String(localized: "Song"), s.artistLine].joined(separator: " · ")
         }
     }

@@ -271,7 +271,7 @@ struct ArtistView: View {
             ShelfView(title: String(localized: "Featured on")) {
                 ForEach(page.featuredOn) { playlist in
                     NavigationLink(value: Route.playlist(playlist)) {
-                        CoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.subtitle)
+                        CoverCard(artwork: playlist.artwork, title: playlist.title, subtitle: playlist.localizedSubtitle)
                     }
                     .buttonStyle(.plain)
                 }

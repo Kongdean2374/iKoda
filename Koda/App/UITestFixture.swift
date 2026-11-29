@@ -46,6 +46,9 @@ struct KodaUITestFixture: View {
                         app.player.useUITestAudio(at: demoAudio, duration: 180)
                         app.player.autoplay = false
                         app.player.play([song])
+                        if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveMatrix") {
+                            app.player.setRepeat(.one)
+                        }
                         showsPlayer = true
                     } label: {
                         Text(verbatim: "Play bilingual lyric fixture")
@@ -233,6 +236,23 @@ struct KodaUITestFixture: View {
             app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true)
             demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave() }.value
         }
+        if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveMatrix") {
+            app.settings.immersive = .init()
+            // Install the same processing tap before opening the test asset. This
+            // avoids making screenshot delivery depend on an AVFoundation output
+            // reconfiguration in the middle of an already-playing item.
+            app.player.setAudioVisualization(true, listener: UUID())
+            demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true) }.value
+            for (index, layout) in ImmersiveLayout.allCases.enumerated() {
+                app.settings.immersive[layout].autoHide = 0
+                app.settings.immersive[layout].spectrum = ImmersiveSpectrum.allCases[index]
+                app.settings.immersive[layout].spectrumEnabled = true
+                app.settings.immersive[layout].artwork = true
+                app.settings.immersive[layout].artworkSize = 360
+                app.settings.immersive[layout].originalSize = 80
+            }
+            app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, longLine: true)
+        }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveLock") {
             // Exercise the lock's five-second timer independently of the
             // optional timer for hiding unlocked transport controls.
@@ -305,8 +325,8 @@ struct KodaUITestFixture: View {
         prepared = true
     }
 
-    private nonisolated static func makeUITestWave() throws -> URL {
-        let sampleRate = 8_000
+    private nonisolated static func makeUITestWave(tone: Bool = false) throws -> URL {
+        let sampleRate = tone ? 44_100 : 8_000
         let bytes = 180 * sampleRate * 2
         var data = Data()
         func append<T: FixedWidthInteger>(_ value: T) {
@@ -325,8 +345,21 @@ struct KodaUITestFixture: View {
         append(UInt16(16))
         data.append(contentsOf: "data".utf8)
         append(UInt32(bytes))
-        data.append(Data(count: bytes))
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("koda-ui-lyric-silence.wav")
+        if tone {
+            let pattern = (0..<sampleRate).map { index -> Int16 in
+                let t = Double(index) / Double(sampleRate)
+                let envelope = 0.52 + cos(2 * .pi * 3 * t) * 0.37
+                let sample = sin(2 * .pi * 93 * t) * 0.32 + sin(2 * .pi * 740 * t) * 0.22
+                    + sin(2 * .pi * 2840 * t) * 0.14
+                return Int16(32767 * envelope * sample).littleEndian
+            }
+            let chunk = pattern.withUnsafeBytes { Data($0) }
+            for _ in 0..<180 { data.append(chunk) }
+        } else {
+            data.append(Data(count: bytes))
+        }
+        let file = tone ? "koda-ui-immersive-tone.wav" : "koda-ui-lyric-silence.wav"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
         try data.write(to: url, options: .atomic)
         return url
     }

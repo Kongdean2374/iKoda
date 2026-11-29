@@ -57,6 +57,25 @@ private actor CatalogPageFixture {
         #expect(AccountPages.playlistCatalogPage(value).playlists.map(\.id) == ["PLnight"])
     }
 
+    @Test func explicitPodcastCardDoesNotBlockMusicPlaylistCatalog() throws {
+        let page = try catalogJSON(#"{"gridRenderer":{"items":[{"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"MPSPstory","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE"}}}},"title":{"simpleText":"Story"} }},{"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLsongs"}},"title":{"simpleText":"Music queue"}}}]}}"#)
+        let catalog = AccountPages.playlistCatalogPage(page)
+        #expect(catalog.issues.isEmpty)
+        #expect(catalog.playlists.map(\.id) == ["PLsongs"])
+        #expect(try AccountPages.completeLibraryItems(page, expectedKind: .playlist).count == 1)
+        #expect(throws: CloudPlaylistError.incompleteResponse) {
+            try AccountPages.completeLibraryItems(page, expectedKind: .album)
+        }
+    }
+
+    @Test func playlistTitleNavigationTakesPrecedenceOverPreviewVideo() throws {
+        let page = try catalogJSON(#"{"musicShelfRenderer":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"videoId":"preview"},"flexColumns":[{"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Collection","navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLcollection"}}}]}}}]}}]}}"#)
+        let result = AccountPages.playlistCatalogPage(page)
+        #expect(result.issues.isEmpty)
+        #expect(result.playlists.map(\.id) == ["PLcollection"])
+        #expect(try AccountPages.completeLibraryItems(page, expectedKind: .playlist).count == 1)
+    }
+
     @Test func conflictingTitleLinksDoNotInventAPlaylistIdentity() throws {
         let value = try catalogJSON(#"{"gridRenderer":{"items":[{"musicTwoRowItemRenderer":{"title":{"runs":[{"text":"One","navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLone"}}},{"text":"Two","navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLtwo"}}}]}}}]}}"#)
         #expect(throws: CloudPlaylistError.incompleteResponse) { try AccountPages.completeLibraryItems(value) }

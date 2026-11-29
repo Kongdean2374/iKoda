@@ -391,7 +391,7 @@ struct LyricRow: View {
                     .font(style.font)
                     .multilineTextAlignment((style.duetSides && hasDuet) ? (voice == .duet ? .trailing : voice == .together ? .center : .leading) : style.immersiveAlignment?.text ?? .leading)
                     // Line-timed lyrics light as a whole line; no word fill is invented for them.
-                    .shadow(color: .white.opacity(isCurrent && colorScheme == .dark ? 0.35 : 0), radius: isCurrent ? 14 : 0)
+                    .shadow(color: .white.opacity(isCurrent && colorScheme == .dark ? (style.immersiveGlow ?? 0.35) : 0), radius: isCurrent ? 14 : 0)
                 if style.showsBackingVocals && !line.background.isEmpty {
                     Text(line.background.map { $0.text + ($0.spaceAfter ? " " : "") }.joined())
                         .font(style.backgroundFont)
@@ -446,7 +446,7 @@ private struct KaraokeLine: View {
                 if showsLead {
                     WordFlow(alignment: alignment, spacing: style.spacing) {
                         ForEach(Array(line.words.enumerated()), id: \.offset) { _, word in
-                            KaraokeWord(word: word, time: time, font: style.font, lift: motion ? 2.5 : 0, swells: motion)
+                            KaraokeWord(word: word, time: time, font: style.font, lift: motion ? 2.5 : 0, swells: motion, glow: style.immersiveGlow ?? 0.55)
                                 .layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
                         }
                     }
@@ -454,7 +454,7 @@ private struct KaraokeLine: View {
                 if style.showsBackingVocals, !line.background.isEmpty {
                     WordFlow(alignment: alignment, spacing: style.backgroundSpacing) {
                         ForEach(Array(line.background.enumerated()), id: \.offset) { _, word in
-                            KaraokeWord(word: word, time: time, font: style.backgroundFont, lift: motion ? 1.5 : 0, swells: false)
+                            KaraokeWord(word: word, time: time, font: style.backgroundFont, lift: motion ? 1.5 : 0, swells: false, glow: style.immersiveGlow ?? 0.55)
                                 .layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
                         }
                     }
@@ -473,6 +473,7 @@ private struct KaraokeWord: View {
     let font: Font
     var lift: CGFloat
     var swells: Bool
+    var glow: Double
     @Environment(\.immersiveLyricColor) private var immersiveLyricColor
     @Environment(\.colorScheme) private var colorScheme
 
@@ -501,7 +502,7 @@ private struct KaraokeWord: View {
                     .mask { FillMask(progress: fill) }
             }
             // A glow only on dark colours; on a light page it would be a grey smudge.
-            .shadow(color: .white.opacity(colorScheme == .dark ? 0.55 * sustain : 0), radius: 12 * sustain)
+            .shadow(color: .white.opacity(colorScheme == .dark ? glow * sustain : 0), radius: 12 * sustain)
             .scaleEffect(1 + 0.045 * sustain, anchor: .bottom)
             .offset(y: -lift * eased)
     }
@@ -613,6 +614,7 @@ struct LyricsStyle {
     var immersiveAlignment: ImmersiveAlignment?
     var wordHighlight = true
     var fadeNeighbors = true
+    var immersiveGlow: Double?
 
     @MainActor
     init(_ settings: AppSettings) {
