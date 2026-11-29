@@ -275,7 +275,7 @@ final class TransitionDSP: @unchecked Sendable {
                           gain: automation.gain(at: start), highPass: highPassOn ? lastHighPass : Automation.highPassOff,
                           lowPass: lowPassOn ? lastLowPass : 20_000)
         _ = shared.withLockIfAvailable { $0.meter = meter }
-        visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step)
+        visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step, secondsPerFrame: step)
     }
 
     /// Runs the equalizer's sections over the block in place. The curve is redesigned only when

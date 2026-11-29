@@ -1,4 +1,5 @@
 import SwiftUI
+import KodaCore
 
 enum ImmersiveLayout: String, CaseIterable, Identifiable, Codable {
     case theater, album, spectrum, minimal
@@ -90,15 +91,107 @@ enum ImmersiveCover: String, CaseIterable, Identifiable, Codable {
 }
 
 enum ImmersiveSpectrum: String, CaseIterable, Identifiable, Codable {
-    case bars, mirrored, waveform, ring
+    case bars, mirrored, waveform, ring, flow, led
     var id: Self { self }
     var title: LocalizedStringKey {
         switch self {
         case .bars: "Vertical Spectrum"
         case .mirrored: "Symmetric Spectrum"
-        case .waveform: "PCM Waveform"
+        case .waveform: "PCM Oscilloscope"
+        case .flow: "Rolling Amplitude"
+        case .led: "Segmented LED"
         case .ring: "Circular Spectrum"
         }
+    }
+}
+
+extension ImmersiveLyricsInteraction {
+    var title: LocalizedStringKey {
+        switch self {
+        case .disabled: "Show Controls Only"
+        case .hold: "Hold to Seek"
+        case .doubleTap: "Double Tap to Seek"
+        case .singleTap: "Single Tap to Seek"
+        }
+    }
+}
+
+enum ImmersiveScopeChannel: Int, CaseIterable, Identifiable, Codable {
+    case mono, left, right, stereo
+    var id: Self { self }
+    var title: LocalizedStringKey {
+        switch self {
+        case .mono: "Mono"
+        case .left: "Left"
+        case .right: "Right"
+        case .stereo: "Stereo"
+        }
+    }
+}
+
+enum ImmersiveRhythm: String, CaseIterable, Identifiable, Codable {
+    case natural, balanced, punchy, highDynamic
+    var id: Self { self }
+    var title: LocalizedStringKey {
+        switch self {
+        case .natural: "Natural"
+        case .balanced: "Balanced"
+        case .punchy: "Punchy"
+        case .highDynamic: "High Dynamic Range"
+        }
+    }
+    var onset: Double {
+        switch self {
+        case .natural: 0
+        case .balanced: 0.30
+        case .punchy: 0.70
+        case .highDynamic: 0.20
+        }
+    }
+}
+
+struct ImmersiveVisualizationOptions: Codable, Equatable {
+    var dynamicRange = 62.0
+    var automaticGain = true
+    var rhythm = ImmersiveRhythm.balanced
+    var glow = 0.20
+    var corner = 0.45
+    var peakHold = 0.10
+    var peakRelease = 0.24
+    var peakOpacity = 0.85
+    var peakColor = ImmersiveColor(red: 1, green: 1, blue: 1)
+    var ledSegments = 16
+    var ledGap = 0.75
+    var classicLED = false
+    var scopePoints = 0
+    var scopeWindow = 35
+    var scopeChannel = ImmersiveScopeChannel.mono
+    var scopeTrigger = true
+    var historySeconds = 1.0
+    var reverseHistory = false
+    var historyUsesPeak = false
+    var historyBars = false
+    var historySymmetric = true
+    var historyLayers = true
+    var centerLine = false
+    var symmetry = 0.5
+
+    mutating func normalize() {
+        func bounded(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
+            value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
+        }
+        dynamicRange = bounded(dynamicRange, 40...90, 62)
+        glow = bounded(glow, 0...0.7, 0.20)
+        corner = bounded(corner, 0...1, 0.45)
+        peakHold = bounded(peakHold, 0...0.30, 0.10)
+        peakRelease = bounded(peakRelease, 0.04...0.65, 0.24)
+        peakOpacity = bounded(peakOpacity, 0.15...1, 0.85)
+        ledSegments = min(28, max(6, ledSegments))
+        ledGap = bounded(ledGap, 0...3, 0.75)
+        if ![0, 512, 1024, 2048].contains(scopePoints) { scopePoints = 0 }
+        scopeWindow = min(100, max(10, scopeWindow))
+        if ![0.5, 1, 2, 3].contains(historySeconds) { historySeconds = 1 }
+        symmetry = bounded(symmetry, 0.30...0.70, 0.50)
     }
 }
 
@@ -169,7 +262,7 @@ struct ImmersiveProfile: Codable, Equatable {
     var translation = true
     var autoFollow = true
     var manualScroll = true
-    var seekFromLyrics = true
+    var lyricsInteraction = ImmersiveLyricsInteraction.disabled
     var artwork = true
     var coverStyle = ImmersiveCover.square
     var artworkSize = 185.0
@@ -183,8 +276,8 @@ struct ImmersiveProfile: Codable, Equatable {
     var sensitivity = 0.65
     var amplitude = 0.80
     var smoothness = 0.45
-    var bands = 64
-    var gap = 3.0
+    var bands = 0
+    var gap = 1.0
     var visualWidth = 0.90
     var spectrumAlignment = ImmersiveAlignment.center
     var reverseBands = false
@@ -202,7 +295,7 @@ struct ImmersiveProfile: Codable, Equatable {
     var release = 0.16
     var showsPeaks = false
     var usesEnvelope = false
-    var waveformHistory = 1
+    private var visualizationOptions: [String: ImmersiveVisualizationOptions] = [:]
     var lineWeight = 2.0
     var ringAngle = 0.0
     var ringInward = false
@@ -220,16 +313,32 @@ struct ImmersiveProfile: Codable, Equatable {
     var skips = false
     var sleep = false
 
+    var visualization: ImmersiveVisualizationOptions {
+        get { visualizationOptions[spectrum.rawValue] ?? .init() }
+        set { visualizationOptions[spectrum.rawValue] = newValue }
+    }
+
+    mutating func restoreRecommendedVisualization() {
+        let preferred = Self()
+        visualizationOptions[spectrum.rawValue] = nil
+        bands = preferred.bands
+        gap = preferred.gap
+        columnsWeight = preferred.columnsWeight
+        sensitivity = preferred.sensitivity
+        attack = preferred.attack
+        release = preferred.release
+    }
+
     private enum CodingKeys: String, CodingKey {
         case originalSize, translationSize, lineSpacing, translationSpacing, visibleLines
         case alignment, words, fadeNeighbors, translation, autoFollow
-        case manualScroll, seekFromLyrics, artwork, coverStyle, artworkSize
+        case manualScroll, lyricsInteraction, artwork, coverStyle, artworkSize
         case artworkBeforeLyrics, lyricsFraction, showsSong, spectrumEnabled, spectrum
         case spectrumPlacement, lyricsPlacement, sensitivity, amplitude, smoothness
         case bands, gap, visualWidth, spectrumAlignment, reverseBands
         case bilateralBands, ringRadius, spectrumOpacity, spectrumTint, spectrumColor
         case fps, fitsLyrics, chineseDisplay, columnsWeight, attack
-        case release, showsPeaks, usesEnvelope, waveformHistory, lineWeight
+        case release, showsPeaks, usesEnvelope, visualizationOptions, lineWeight
         case ringAngle, ringInward, background, backgroundColor, lyricColor
         case backgroundBrightness, backgroundBlur, autoHide, controlsOnTop, volume
         case airPlay, favorite, queue, skips, sleep
@@ -258,7 +367,8 @@ struct ImmersiveProfile: Codable, Equatable {
         translation = value(.translation, defaults.translation)
         autoFollow = value(.autoFollow, defaults.autoFollow)
         manualScroll = value(.manualScroll, defaults.manualScroll)
-        seekFromLyrics = value(.seekFromLyrics, defaults.seekFromLyrics)
+        // The old Boolean default was true and did not encode explicit intent.
+        lyricsInteraction = value(.lyricsInteraction, .disabled)
         artwork = value(.artwork, defaults.artwork)
         coverStyle = value(.coverStyle, defaults.coverStyle)
         artworkSize = value(.artworkSize, defaults.artworkSize)
@@ -290,7 +400,7 @@ struct ImmersiveProfile: Codable, Equatable {
         release = value(.release, defaults.release)
         showsPeaks = value(.showsPeaks, defaults.showsPeaks)
         usesEnvelope = value(.usesEnvelope, defaults.usesEnvelope)
-        waveformHistory = value(.waveformHistory, defaults.waveformHistory)
+        visualizationOptions = value(.visualizationOptions, defaults.visualizationOptions)
         lineWeight = value(.lineWeight, defaults.lineWeight)
         ringAngle = value(.ringAngle, defaults.ringAngle)
         ringInward = value(.ringInward, defaults.ringInward)
@@ -336,6 +446,7 @@ struct ImmersiveProfile: Codable, Equatable {
     }
 
     mutating func normalize() {
+        for style in visualizationOptions.keys { visualizationOptions[style]?.normalize() }
         func safe(_ value: Double, _ range: ClosedRange<Double>, _ fallback: Double) -> Double {
             value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
         }
@@ -355,14 +466,13 @@ struct ImmersiveProfile: Codable, Equatable {
         backgroundBrightness = safe(backgroundBrightness, 0.1...1, 0.65)
         backgroundBlur = safe(backgroundBlur, 4...65, 32)
         if ![0, 1, 2, 3, 5].contains(visibleLines) { visibleLines = 3 }
-        if ![32, 64, 128].contains(bands) { bands = 64 }
+        if bands != 0 && !AudioVisualizationDisplay.densities.contains(bands) { bands = 0 }
         if ![0, 30, 60, 80, 120].contains(fps) { fps = 0 }
         columnsWeight = safe(columnsWeight, 0.2...1, 0.8)
-        attack = safe(attack, 0.015...0.15, 0.035)
-        release = safe(release, 0.05...0.45, 0.16)
+        attack = safe(attack, 0.005...0.15, 0.035)
+        release = safe(release, 0.03...0.50, 0.16)
         lineWeight = safe(lineWeight, 1...5, 2)
         ringAngle = safe(ringAngle, 0...360, 0)
-        waveformHistory = min(4, max(1, waveformHistory))
         if ![0, 3, 5, 10].contains(autoHide) { autoHide = 5 }
         if spectrumPlacement == .aroundCover && (!artwork || spectrum != .ring) { spectrumPlacement = .bottom }
     }
@@ -377,7 +487,7 @@ struct ImmersivePreferences: Codable, Equatable {
     var performance = ImmersivePerformance.balanced
     private var profiles: [String: ImmersiveProfile] = [:]
     // Version 1 did not store a schema or per-field defaults.
-    private var schemaVersion = 2
+    private var schemaVersion = 3
 
     private enum CodingKeys: String, CodingKey {
         case last, automaticLandscape, keepScreenAwake, customBrightness, brightness, performance, profiles, schemaVersion

@@ -144,6 +144,7 @@ struct KodaUITestFixture: View {
                 Text(verbatim: reduceTransparency ? "enabled" : "disabled")
                     .accessibilityIdentifier("fixture.accessibility.reduceTransparency")
             }
+            .accessibilityIdentifier("fixture.root")
             .navigationTitle(Text(verbatim: "Koda UI validation"))
             .disabled(!prepared)
         }
@@ -253,6 +254,12 @@ struct KodaUITestFixture: View {
             }
             app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, longLine: true)
         }
+        if ProcessInfo.processInfo.arguments.contains("-KodaUITestVisualizationGallery") {
+            app.settings.immersive.last = .spectrum
+            app.settings.immersive.performance = .detailed
+            app.settings.immersive[.spectrum].bands = 0
+            demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true, wideband: true) }.value
+        }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveLock") {
             // Exercise the lock's five-second timer independently of the
             // optional timer for hiding unlocked transport controls.
@@ -325,7 +332,7 @@ struct KodaUITestFixture: View {
         prepared = true
     }
 
-    private nonisolated static func makeUITestWave(tone: Bool = false) throws -> URL {
+    private nonisolated static func makeUITestWave(tone: Bool = false, wideband: Bool = false) throws -> URL {
         let sampleRate = tone ? 44_100 : 8_000
         let bytes = 180 * sampleRate * 2
         var data = Data()
@@ -346,11 +353,17 @@ struct KodaUITestFixture: View {
         data.append(contentsOf: "data".utf8)
         append(UInt32(bytes))
         if tone {
+            var seed: UInt64 = 731
             let pattern = (0..<sampleRate).map { index -> Int16 in
                 let t = Double(index) / Double(sampleRate)
                 let envelope = 0.52 + cos(2 * .pi * 3 * t) * 0.37
-                let sample = sin(2 * .pi * 93 * t) * 0.32 + sin(2 * .pi * 740 * t) * 0.22
+                var sample = sin(2 * .pi * 93 * t) * 0.32 + sin(2 * .pi * 740 * t) * 0.22
                     + sin(2 * .pi * 2840 * t) * 0.14
+                if wideband {
+                    seed = 2_862_933_555_777_941_757 &* seed &+ 3_037_000_493
+                    sample += (Double(seed >> 48) / 65_535 - 0.5) * 0.21
+                    sample += sin(2 * .pi * 40 * t) * 0.06
+                }
                 return Int16(32767 * envelope * sample).littleEndian
             }
             let chunk = pattern.withUnsafeBytes { Data($0) }
@@ -358,7 +371,7 @@ struct KodaUITestFixture: View {
         } else {
             data.append(Data(count: bytes))
         }
-        let file = tone ? "koda-ui-immersive-tone.wav" : "koda-ui-lyric-silence.wav"
+        let file = wideband ? "koda-ui-immersive-wideband.wav" : tone ? "koda-ui-immersive-tone.wav" : "koda-ui-lyric-silence.wav"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
         try data.write(to: url, options: .atomic)
         return url

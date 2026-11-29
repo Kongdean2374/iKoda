@@ -32,31 +32,55 @@ struct ImmersiveSpectrumView: View {
 }
 
 struct ImmersiveAudioReading: Sendable {
-    let frame: AudioVisualizationFrame
+    let timing: AudioVisualizationTiming
+    let spectrum: AudioVisualizationAnalyzer.Spectrum?
+    let position: AudioVisualizationSamplePosition
     let sampledAt: Double
-    let sampleRate: Double
     let analysisTime: Double
+    let fftTime: Double?
+    let bassUpdated: Bool
     let setups: Int
 }
 
 actor ImmersiveAudioSampler {
     private var previousInput: AudioVisualizationInput?
     private var lastSerial: UInt64?
-    private let analyzer = AudioVisualizationAnalyzer()
-    private var samples: [Float] = []
+    private var lastGeneration: UInt64?
+    private var lastBass = 0.0
+    private var lastFFTLength: Int?
+    private var analyzer = AudioVisualizationAnalyzer()
+    private var pcm = AudioVisualizationPCMAnalysis()
+    private var left: [Float] = []
+    private var right: [Float] = []
 
-    func read(_ input: AudioVisualizationInput, near time: TimeInterval) -> ImmersiveAudioReading? {
+    func read(_ input: AudioVisualizationInput, near time: TimeInterval, spectrum: Bool, constrained: Bool,
+              window: Int, points: Int, trigger: Bool, channel: Int) -> ImmersiveAudioReading? {
         if previousInput !== input {
             previousInput = input
             lastSerial = nil
+            lastGeneration = nil
+            lastFFTLength = nil
+            pcm = .init()
         }
-        guard let pcm = input.copySamples(into: &samples, after: lastSerial, near: time) else { return nil }
-        lastSerial = pcm.serial
+        guard let position = input.copyPCM(left: &left, right: &right, after: lastSerial, near: time) else { return nil }
+        lastSerial = position.serial
         let start = ProcessInfo.processInfo.systemUptime
-        guard let analysis = analyzer.analyze(samples, sampleRate: pcm.sampleRate) else { return nil }
+        let reset = lastGeneration != position.generation
+        lastGeneration = position.generation
+        let bass = spectrum && (reset || lastFFTLength == nil || start - lastBass >= (constrained ? 0.047 : 0.030))
+        let frequencyStart = ProcessInfo.processInfo.systemUptime
+        let bands = spectrum ? analyzer.spectrum(left.suffix(position.availableFrames),
+            rightChannel: position.channels > 1 ? right.suffix(position.availableFrames) : nil,
+            sampleRate: position.sampleRate, constrained: constrained, updateBass: bass) : nil
+        let actualBass = bands != nil && (bass || lastFFTLength != bands?.lengths.first)
+        lastFFTLength = bands?.lengths.first
+        if actualBass { lastBass = start }
+        let fftTime = bands == nil ? nil : ProcessInfo.processInfo.systemUptime - frequencyStart
+        let timing = pcm.update(left: left, right: right, position: position, windowMS: window, points: points,
+                                trigger: trigger, channel: channel)
         let end = ProcessInfo.processInfo.systemUptime
-        return .init(frame: analysis, sampledAt: end, sampleRate: pcm.sampleRate,
-                     analysisTime: end - start, setups: analyzer.setupCount)
+        return .init(timing: timing, spectrum: bands, position: position, sampledAt: end,
+                     analysisTime: end - start, fftTime: fftTime, bassUpdated: actualBass, setups: analyzer.setupCount)
     }
 }
 
@@ -110,13 +134,14 @@ private final class SpectrumRenderer: UIView {
         let appearanceChanged = self.profile != profile || bands != bandLimit || self.albumColor != albumColor
             || self.mayRender != mayRender || (reading != nil) != (frame != nil)
         if self.source != source || self.profile.spectrum != profile.spectrum
-            || self.profile.usesEnvelope != profile.usesEnvelope {
+            || self.profile.usesEnvelope != profile.usesEnvelope
+            || (frame != nil && reading != nil && frame?.position.generation != reading?.position.generation) {
             painter.reset()
             if self.source != source { reading = nil }
         }
         self.source = source
         if let frame, frame.sampledAt != reading?.sampledAt {
-            painter.insert(frame, historySize: profile.waveformHistory)
+            painter.insert(frame, profile: profile)
         } else if frame == nil && active && reading != nil {
             painter.reset()
         }
@@ -139,7 +164,7 @@ private final class SpectrumRenderer: UIView {
     }
 
     private func updateLink() {
-        let inputHasSignal = playbackActive && (reading?.frame.peak ?? 0) > 0.00001
+        let inputHasSignal = playbackActive && (reading?.timing.peak ?? 0) > 0.0001
         guard window != nil, mayRender, inputHasSignal || painter.hasEnergy else {
             stop()
             return
@@ -169,7 +194,7 @@ private final class SpectrumRenderer: UIView {
         let elapsed = lastTick > 0 ? link.timestamp - lastTick : 1 / Double(fps)
         lastTick = link.timestamp
         diagnostics?.recordDisplay(interval: elapsed)
-        let isFresh = reading.map { ProcessInfo.processInfo.systemUptime - $0.sampledAt < 0.36 } == true
+        let isFresh = reading.map { ProcessInfo.processInfo.systemUptime - $0.position.capturedAt < 0.35 } == true
         painter.advance(profile: profile, interval: min(0.10, elapsed), available: playbackActive && isFresh)
         setNeedsDisplay()
         if (!playbackActive || !isFresh || !painter.hasSignal) && !painter.hasEnergy { stop() }
@@ -177,8 +202,9 @@ private final class SpectrumRenderer: UIView {
 
     override func draw(_ rect: CGRect) {
         guard let context = UIGraphicsGetCurrentContext() else { return }
-        diagnostics?.recordDraw()
-        painter.draw(in: context, bounds: bounds, profile: profile, bandLimit: bandLimit, albumColor: albumColor)
+        let draw = painter.draw(in: context, bounds: bounds, profile: profile, bandLimit: bandLimit,
+                               scale: window?.windowScene?.screen.scale ?? traitCollection.displayScale, albumColor: albumColor)
+        diagnostics?.recordDraw(draw, reading: reading, profile: profile)
     }
 
     private final class DisplayTarget: NSObject {
@@ -191,51 +217,130 @@ private final class SpectrumRenderer: UIView {
     }
 }
 
-private final class SpectrumPainter {
-    private let count = 128
-    private var bands = [Float](repeating: 0, count: 128)
-    private var peaks = [Float](repeating: 0, count: 128)
-    private var envelope = [Float](repeating: 0, count: 128)
-    private var history: [[Float]] = []
-    private var target: AudioVisualizationFrame?
-    private var waveOpacity: Float = 0
+struct ImmersiveDrawStats {
+    var columns = 0
+    var lowEnergy = 0
+    var upper = 0
+    var gain = 0.0
+    var scopePoints = 0
+}
 
-    var hasSignal: Bool { (target?.peak ?? 0) > 0.00001 }
-    var hasEnergy: Bool {
-        bands.contains { $0 > 0.00004 } || peaks.contains { $0 > 0.00004 }
-            || envelope.contains { $0 > 0.00004 } || waveOpacity > 0.01
-    }
+private final class SpectrumPainter {
+    private let count = AudioVisualizationAnalyzer.bandCount
+    private var bands = [Float](repeating: 0, count: AudioVisualizationAnalyzer.bandCount)
+    private var peaks = [Float](repeating: 0, count: AudioVisualizationAnalyzer.bandCount)
+    private var holds = [Double](repeating: 0, count: AudioVisualizationAnalyzer.bandCount)
+    private var frequencies: [Double] = []
+    private var maximumCachedFrequency = 0.0
+    private var target: ImmersiveAudioReading?
+    private var waveOpacity: Float = 0
+    private var gainDB = 0.0
+    private var lastAnalysisTime: Double?
+    private var advancing = false
+    private var colors: Palette?
+    private var colorCacheKey: Palette.Key?
+
+    var hasSignal: Bool { (target?.timing.peak ?? 0) >= 0.0001 }
+    var hasEnergy: Bool { bands.contains { $0 > 0.0001 } || peaks.contains { $0 > 0.001 } || waveOpacity > 0.012 }
 
     func reset() {
-        for index in 0..<count { bands[index] = 0; peaks[index] = 0; envelope[index] = 0 }
+        for index in bands.indices {
+            bands[index] = 0
+            peaks[index] = 0
+            holds[index] = 0
+        }
         target = nil
-        history.removeAll(keepingCapacity: true)
+        gainDB = 0
+        lastAnalysisTime = nil
+        advancing = false
         waveOpacity = 0
     }
 
-    func insert(_ reading: ImmersiveAudioReading, historySize: Int) {
-        target = reading.frame
-        if history.count >= historySize { history.removeFirst(history.count - historySize + 1) }
-        history.append(reading.frame.waveform)
+    func insert(_ reading: ImmersiveAudioReading, profile: ImmersiveProfile) {
+        let difference = lastAnalysisTime.map { reading.sampledAt - $0 } ?? 0
+        let amplitude = reading.timing.rms
+        if profile.visualization.automaticGain, amplitude >= 0.003 {
+            let reference = Double(AudioVisualizationDisplay.decibels(amplitude: amplitude))
+            let desired = min(14, max(-12, -19 - reference))
+            let rate = AudioVisualizationAnalysis.smoothingFactor(interval: min(0.15, difference), timeConstant: desired > gainDB ? 2.8 : 1.4)
+            gainDB += (desired - gainDB) * Double(rate)
+        } else if !profile.visualization.automaticGain {
+            gainDB = 0
+        }
+        lastAnalysisTime = reading.sampledAt
+        target = reading
     }
 
     func advance(profile: ImmersiveProfile, interval: Double, available: Bool) {
-        let attack = AudioVisualizationAnalysis.smoothingFactor(interval: interval, timeConstant: profile.attack * (1 + profile.smoothness))
+        advancing = available
+        let options = profile.visualization
+        let onset = Double(available ? target?.timing.onset ?? 0 : 0) * options.rhythm.onset
+        let attack = AudioVisualizationAnalysis.smoothingFactor(interval: interval,
+            timeConstant: profile.attack * (1 + profile.smoothness) * (1 - onset * 0.70))
         let release = AudioVisualizationAnalysis.smoothingFactor(interval: interval, timeConstant: profile.release * (1 + profile.smoothness))
-        let decay = Float(exp(-interval / (profile.release * 1.8)))
-        let data = available ? target : nil
-        for index in 0..<count {
-            let band = data?.spectrum[index] ?? 0
-            bands[index] += (band - bands[index]) * (band > bands[index] ? attack : release)
-            peaks[index] = profile.showsPeaks ? max(bands[index], peaks[index] * decay) : 0
-            let value = abs(data?.waveform[index] ?? 0)
-            envelope[index] += (value - envelope[index]) * (value > envelope[index] ? attack : release)
+        let decay = Float(exp(-interval / options.peakRelease))
+        let data = available ? target?.spectrum?.bands : nil
+        if available == false {
+            for i in holds.indices { holds[i] = 0 }
+        }
+        if data != nil || bands.contains(where: { $0 > 0.0001 }) || peaks.contains(where: { $0 > 0.001 }) {
+            for index in bands.indices {
+                let band = data?[index] ?? 0
+                bands[index] += (band - bands[index]) * (band > bands[index] ? attack : release)
+                if profile.showsPeaks && profile.spectrum != .waveform && profile.spectrum != .flow {
+                    if bands[index] > peaks[index] + 0.0001 {
+                        peaks[index] = bands[index]
+                        holds[index] = options.peakHold
+                    } else if holds[index] > 0 {
+                        holds[index] -= interval
+                    } else {
+                        peaks[index] = max(bands[index], peaks[index] * decay)
+                    }
+                } else { peaks[index] = 0 }
+            }
         }
         let amplitude: Float = available && hasSignal ? 1 : 0
         waveOpacity += (amplitude - waveOpacity) * (amplitude > waveOpacity ? attack : release)
     }
 
-    func draw(in context: CGContext, bounds: CGRect, profile: ImmersiveProfile, bandLimit: Int, albumColor: UIColor) {
+    private struct Palette {
+        struct Key: Equatable {
+            let custom: ImmersiveColor
+            let album: UIColor
+            let mode: ImmersiveSpectrumTint
+        }
+        let color: CGColor
+        let gradient: CGGradient?
+        let ringColors: [CGColor]
+
+        init(_ key: Key) {
+            func brighten(_ base: UIColor) -> UIColor {
+                var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+                guard base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return base }
+                return UIColor(hue: hue, saturation: max(0.24, saturation), brightness: max(0.74, brightness), alpha: alpha)
+            }
+            let custom = UIColor(key.custom.color)
+            let vivid = brighten(custom)
+            let album = brighten(key.album)
+            color = (key.mode == .album ? album : custom).cgColor
+            gradient = key.mode == .gradient ? CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [vivid.cgColor, album.cgColor] as CFArray, locations: [0, 1]) : nil
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            var redB: CGFloat = 0, greenB: CGFloat = 0, blueB: CGFloat = 0, alphaB: CGFloat = 0
+            if key.mode == .gradient, vivid.getRed(&red, green: &green, blue: &blue, alpha: &alpha),
+               album.getRed(&redB, green: &greenB, blue: &blueB, alpha: &alphaB) {
+                ringColors = (0..<12).map { sector in
+                    let weight = (1 - cos(2 * CGFloat.pi * CGFloat(sector) / 12)) * 0.5
+                    return UIColor(red: red + weight * (redB - red), green: green + weight * (greenB - green),
+                                   blue: blue + weight * (blueB - blue), alpha: 1).cgColor
+                }
+            } else { ringColors = [] }
+        }
+    }
+
+    func draw(in context: CGContext, bounds: CGRect, profile: ImmersiveProfile, bandLimit: Int,
+              scale: CGFloat, albumColor: UIColor) -> ImmersiveDrawStats {
+        let options = profile.visualization
         let width = bounds.width * profile.visualWidth
         let x: CGFloat = switch profile.spectrumAlignment {
         case .leading: 0
@@ -243,112 +348,305 @@ private final class SpectrumPainter {
         case .trailing: bounds.width - width
         }
         let rect = CGRect(x: x, y: 2, width: width, height: max(0, bounds.height - 4))
-        guard rect.width > 0, rect.height > 0 else { return }
-        let primary = UIColor(profile.spectrumColor.color)
-        let color = profile.spectrumTint == .album ? albumColor : primary
+        guard rect.width > 0, rect.height > 0 else { return .init() }
+        let key = Palette.Key(custom: profile.spectrumColor, album: albumColor, mode: profile.spectrumTint)
+        if key != colorCacheKey { colors = Palette(key); colorCacheKey = key }
+        guard let colors else { return .init() }
         context.setAlpha(profile.spectrumOpacity)
-        context.setStrokeColor(color.cgColor)
-        context.setFillColor(color.cgColor)
+        context.setStrokeColor(colors.color)
+        context.setFillColor(colors.color)
         context.setLineCap(.round)
         context.setLineJoin(.round)
         context.setLineWidth(profile.lineWeight)
-        let gain = profile.sensitivity * 3 * profile.amplitude
-        let gradient = profile.spectrumTint == .gradient
-            ? CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                         colors: [primary.cgColor, albumColor.cgColor] as CFArray, locations: [0, 1])
-            : nil
-
+        let gain = gainDB + 20 * log10(max(0.1, profile.sensitivity) / 0.65)
+        let range = options.rhythm == .highDynamic ? min(90, options.dynamicRange + 10) : options.dynamicRange
+        let softness = bandLimit < 96 ? 0 : options.glow
         if profile.spectrum == .waveform {
-            for (index, samples) in history.enumerated() where !samples.isEmpty && waveOpacity > 0.01 {
-                let age = history.count - 1 - index
-                context.setAlpha(profile.spectrumOpacity * CGFloat(waveOpacity) * pow(0.48, Double(age)))
-                context.setStrokeColor((index == history.count - 1 ? color : albumColor).cgColor)
-                context.addPath(waveform(samples, rect: rect, gain: gain, softness: profile.smoothness))
-                if let gradient {
-                    applyGradient(gradient, in: context, bounds: rect, stroked: true)
-                } else {
-                    context.strokePath()
-                }
-            }
-            return
+            let pixels = rect.width * scale
+            let preferredPoints = options.scopePoints == 0 ? (pixels < 700 ? 512 : pixels < 1400 ? 1024 : 2048) : options.scopePoints
+            let points = drawScope(in: context, rect: rect, points: preferredPoints, profile: profile,
+                                   gainDB: gain, colors: colors, glow: softness)
+            return .init(gain: gain, scopePoints: points)
+        }
+        let envelope = profile.spectrum == .flow || (profile.spectrum == .mirrored && profile.usesEnvelope)
+        var circumference = rect.width
+        if profile.spectrum == .ring { circumference = min(rect.width, rect.height) * .pi * profile.ringRadius }
+        let columns = AudioVisualizationDisplay.density(preference: profile.bands, width: circumference,
+                                                       scale: scale, spacing: profile.gap, limit: bandLimit)
+        if envelope {
+            return drawHistory(in: context, rect: rect, columns: columns, profile: profile, gain: gain,
+                               range: range, colors: colors, glow: softness)
         }
 
-        let envelopeMode = profile.spectrum == .mirrored && profile.usesEnvelope
-        let bucketCount = min(count, limitFor(profile, bandLimit: bandLimit, envelopeMode: envelopeMode))
-        let values = envelopeMode ? envelope : bands
-        let mirror = profile.spectrum == .bars && profile.bilateralBands
-        let path = CGMutablePath()
-        let caps = CGMutablePath()
-        for index in 0..<bucketCount {
-            var bucket = mirror ? abs(index - bucketCount / 2) * 2 : index
-            bucket = min(bucketCount - 1, bucket)
-            if profile.reverseBands && !envelopeMode { bucket = bucketCount - bucket - 1 }
-            let lower = bucket * count / bucketCount
-            let upper = (bucket + 1) * count / bucketCount
-            let energy = values[lower..<upper].max() ?? 0
-            let magnitude = min(1, (envelopeMode ? Double(energy) : Double(energy).squareRoot()) * gain)
-            guard magnitude > 0.002 else { continue }
-            if profile.spectrum == .ring {
-                let radius = max(0, (min(rect.width, rect.height) - profile.lineWeight * 2) / 2)
-                let inner = radius * profile.ringRadius
-                let end = profile.ringInward ? inner * (1 - magnitude) : inner + (radius - inner) * magnitude
-                let angle = Double(index) * 2 * .pi / Double(bucketCount) + profile.ringAngle * .pi / 180 - .pi / 2
-                path.move(to: CGPoint(x: rect.midX + cos(angle) * inner, y: rect.midY + sin(angle) * inner))
-                path.addLine(to: CGPoint(x: rect.midX + cos(angle) * end, y: rect.midY + sin(angle) * end))
-            } else {
-                let column = rect.width / Double(bucketCount)
-                let extent = rect.height * magnitude
-                let y = profile.spectrum == .mirrored ? rect.midY - extent / 2 : rect.maxY - extent
-                let barWidth = max(0.5, column * profile.columnsWeight - profile.gap * 0.35)
-                let left = rect.minX + column * Double(index) + (column - barWidth) / 2
-                path.addRoundedRect(in: CGRect(x: left, y: y, width: barWidth, height: extent),
-                                    cornerWidth: min(3, barWidth / 2), cornerHeight: min(3, extent / 2))
-                if profile.spectrum == .bars && profile.showsPeaks {
-                    let peak = peaks[lower..<upper].max() ?? 0
-                    let py = rect.maxY - rect.height * min(1, Double(peak).squareRoot() * gain)
-                    caps.addRect(CGRect(x: left, y: py, width: barWidth, height: 1.5))
+        var result = ImmersiveDrawStats(columns: columns, gain: gain)
+        let maximumHz = target?.spectrum?.maximumHz ?? 20_000
+        if frequencies.count != columns || maximumCachedFrequency != maximumHz {
+            frequencies = (0..<columns).map { 20 * pow(maximumHz / 20, (Double($0) + 0.5) / Double(columns)) }
+            maximumCachedFrequency = maximumHz
+        }
+        let columnsPath = CGMutablePath()
+        let markers = CGMutablePath()
+        let green = CGMutablePath(), yellow = CGMutablePath(), red = CGMutablePath()
+        let led = profile.spectrum == .led
+        let ring = profile.spectrum == .ring
+        if ring { context.setLineWidth(min(profile.lineWeight, circumference / Double(columns) * 0.68)) }
+        let arcPaths = ring && bandLimit >= 96 ? colors.ringColors.map { _ in CGMutablePath() } : []
+        for index in 0..<columns {
+            let bucket = spectrumIndex(index, count: columns, profile: profile)
+            let energy = AudioVisualizationDisplay.aggregate(bands, bucket: bucket, of: columns)
+            let hz = frequencies[bucket]
+            let value = Double(AudioVisualizationDisplay.energyHeight(energy, range: range, gainDB: gain, frequency: hz))
+            if value >= 0.98 { result.upper += 1 }
+            if value < 0.001 { result.lowEnergy += 1 }
+            let peak = profile.showsPeaks ? Double(AudioVisualizationDisplay.energyHeight(
+                AudioVisualizationDisplay.aggregate(peaks, bucket: bucket, of: columns), range: range, gainDB: gain, frequency: hz)) : 0
+            if ring {
+                if value > 0.001 {
+                    let path = arcPaths.isEmpty ? columnsPath : arcPaths[index * arcPaths.count / columns]
+                    radial(path, index: index, of: columns, value: value * profile.amplitude, rect: rect, profile: profile)
                 }
+                if peak > 0.003 { radial(markers, index: index, of: columns, value: peak * profile.amplitude, rect: rect, profile: profile, marker: true) }
+                continue
+            }
+            let column = rect.width / Double(columns)
+            let bar = max(1 / max(1, scale), min(column * optionsWidth(profile), column - min(column * 0.60, profile.gap * 0.35)))
+            let left = rect.minX + column * Double(index) + (column - bar) / 2
+            let height = rect.height * value * profile.amplitude
+            if led {
+                let segments = options.ledSegments
+                let step = rect.height / Double(segments)
+                let measured = min(segments, Int(ceil(Double(segments) * value * profile.amplitude)))
+                for level in 0..<measured {
+                    let y = rect.maxY - Double(level + 1) * step
+                    let group = Double(level) / Double(segments)
+                    let path = options.classicLED ? (group >= 0.8 ? red : group >= 0.57 ? yellow : green) : columnsPath
+                    let shape = CGRect(x: left, y: y, width: bar, height: step - min(step * 0.65, options.ledGap))
+                    rounded(path, shape, radius: options.corner)
+                }
+            } else if height > 0.18 {
+                let y = profile.spectrum == .mirrored ? max(rect.minY, rect.midY - height * options.symmetry) : rect.maxY - height
+                let bottom = profile.spectrum == .mirrored ? min(rect.maxY, rect.midY + height * (1 - options.symmetry)) : rect.maxY
+                rounded(columnsPath, CGRect(x: left, y: y, width: bar, height: bottom - y), radius: options.corner)
+            }
+            if peak > 0.003 {
+                let y = profile.spectrum == .mirrored
+                    ? max(rect.minY, rect.midY - rect.height * peak * profile.amplitude * options.symmetry)
+                    : rect.maxY - rect.height * peak * profile.amplitude
+                markers.addRect(CGRect(x: left, y: y, width: bar, height: 1.1))
             }
         }
-        guard !path.isEmpty else { return }
-        context.addPath(path)
-        if let gradient {
-            applyGradient(gradient, in: context, bounds: rect, stroked: profile.spectrum == .ring)
-        } else if profile.spectrum == .ring {
-            context.strokePath()
+        if profile.spectrum == .mirrored && options.centerLine { centerLine(in: context, rect: rect, color: colors.color) }
+        if led && options.classicLED {
+            paint(green, in: context, rect: rect, color: UIColor(red: 0.24, green: 0.94, blue: 0.52, alpha: 1).cgColor)
+            paint(yellow, in: context, rect: rect, color: UIColor(red: 1, green: 0.80, blue: 0.20, alpha: 1).cgColor)
+            paint(red, in: context, rect: rect, color: UIColor(red: 1, green: 0.29, blue: 0.31, alpha: 1).cgColor)
+        } else if !arcPaths.isEmpty {
+            if softness > 0 {
+                for path in arcPaths { columnsPath.addPath(path) }
+                paintGlow(columnsPath, in: context, color: colors.color, stroke: true, intensity: softness)
+            }
+            for (path, color) in zip(arcPaths, colors.ringColors) { paint(path, in: context, rect: rect, color: color, stroke: true) }
         } else {
-            context.fillPath()
+            paint(columnsPath, in: context, rect: rect, color: colors.color, gradient: colors.gradient,
+                  stroke: ring, radial: ring, glow: softness)
         }
-        context.addPath(caps)
-        context.fillPath()
+        context.setAlpha(profile.spectrumOpacity * options.peakOpacity)
+        paint(markers, in: context, rect: rect, color: UIColor(options.peakColor.color).cgColor,
+              stroke: profile.spectrum == .ring)
+        return result
     }
 
-    private func applyGradient(_ gradient: CGGradient, in context: CGContext, bounds: CGRect, stroked: Bool) {
+    private func optionsWidth(_ profile: ImmersiveProfile) -> Double { max(0.25, min(0.97, profile.columnsWeight)) }
+
+    private func spectrumIndex(_ index: Int, count: Int, profile: ImmersiveProfile) -> Int {
+        let mirrored = profile.bilateralBands && (profile.spectrum == .bars || profile.spectrum == .led)
+        let bucket = mirrored ? min(count - 1, abs(2 * index + 1 - count)) : index
+        return profile.reverseBands ? count - bucket - 1 : bucket
+    }
+
+    private func radial(_ path: CGMutablePath, index: Int, of columns: Int, value: Double, rect: CGRect,
+                        profile: ImmersiveProfile, marker: Bool = false) {
+        let radius = max(0, (min(rect.width, rect.height) - profile.lineWeight * 2) / 2)
+        let inner = radius * profile.ringRadius
+        let end = profile.ringInward ? inner * (1 - value) : inner + (radius - inner) * value
+        let start = marker ? max(0, end + (profile.ringInward ? 1.3 : -1.3)) : inner
+        let angle = Double(index) * 2 * .pi / Double(columns) + profile.ringAngle * .pi / 180 - .pi / 2
+        let cosine = cos(angle), sine = sin(angle)
+        path.move(to: CGPoint(x: rect.midX + cosine * start, y: rect.midY + sine * start))
+        path.addLine(to: CGPoint(x: rect.midX + cosine * end, y: rect.midY + sine * end))
+    }
+
+    private func drawScope(in context: CGContext, rect: CGRect, points: Int, profile: ImmersiveProfile, gainDB: Double,
+                           colors: Palette, glow: Double) -> Int {
+        guard let timing = target?.timing, waveOpacity > 0.01 else { return 0 }
+        centerLine(in: context, rect: rect, color: colors.color)
+        let gain = pow(10, gainDB / 20) * 1.3 * profile.amplitude
+        let stereo = !timing.waveformRight.isEmpty
+        let primary = stereo ? CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height / 2) : rect
+        let secondary = primary.offsetBy(dx: 0, dy: rect.height / 2)
+        let inputs = [(timing.waveform, primary), (timing.waveformRight, secondary)]
+        context.setAlpha(profile.spectrumOpacity * Double(waveOpacity))
+        for (samples, area) in inputs where samples.count > 1 {
+            let path = CGMutablePath()
+            let count = min(points, samples.count)
+            for index in 0..<count {
+                let fraction = Double(index) / Double(count - 1)
+                let first = index * samples.count / count
+                let end = (index + 1) * samples.count / count
+                var sample = samples[first]
+                for position in (first + 1)..<end where abs(samples[position]) > abs(sample) {
+                    sample = samples[position]
+                }
+                let y = AudioVisualizationDisplay.oscilloscopeY(sample, gain: gain)
+                let point = CGPoint(x: area.minX + area.width * fraction,
+                                    y: area.midY - area.height * y * 0.48)
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            paint(path, in: context, rect: area, color: colors.color, gradient: colors.gradient, stroke: true, glow: glow)
+        }
+        return min(points, timing.waveform.count)
+    }
+
+    private func drawHistory(in context: CGContext, rect: CGRect, columns: Int, profile: ImmersiveProfile,
+                             gain: Double, range: Double, colors: Palette, glow: Double) -> ImmersiveDrawStats {
+        let options = profile.visualization
+        var result = ImmersiveDrawStats(columns: columns, gain: gain)
+        guard let reading = target, !reading.timing.segments.isEmpty, waveOpacity > 0.01 else { return result }
+        let segments = reading.timing.segments
+        let frames = reading.position.sampleRate * options.historySeconds
+        let age = advancing ? ProcessInfo.processInfo.systemUptime - reading.sampledAt : 0
+        let advance = min(Double(reading.position.sampleRate) * 0.04, max(0, age) * reading.position.sampleRate)
+        let end = Double(reading.timing.endFrame) + advance
+        let start = end - frames
+        var cursor = 0
+        let top = CGMutablePath(), under = CGMutablePath()
+        let outline = CGMutablePath()
+        var curve = [(CGFloat, CGFloat, CGFloat)]()
+        let mirror = profile.spectrum == .mirrored || options.historySymmetric
+        let split = profile.spectrum == .mirrored ? options.symmetry : 0.5
+        for index in 0..<columns {
+            let offset = (Double(index) + 0.5) / Double(columns)
+            let frame = start + offset * frames
+            while cursor + 1 < segments.count && Double(segments[cursor + 1].endFrame) <= frame { cursor += 1 }
+            let sample = segments[cursor]
+            guard frame >= Double(segments[0].endFrame) - reading.position.sampleRate * 0.006,
+                  frame <= Double(segments.last?.endFrame ?? 0) + reading.position.sampleRate * 0.007 else { continue }
+            let next = segments[min(segments.count - 1, cursor + 1)]
+            let progress = Float(min(1, max(0, (frame - Double(sample.endFrame)) / Double(max(1, next.endFrame - sample.endFrame)))))
+            let first = options.historyUsesPeak ? sample.peak : sample.rms
+            let second = options.historyUsesPeak ? next.peak : next.rms
+            let energy = first + (second - first) * progress
+            let rangeHeight = Double(AudioVisualizationDisplay.energyHeight(energy, range: range, gainDB: gain))
+            let amplitudeHeight = pow(rangeHeight, 2.4)
+            if amplitudeHeight >= 0.98 { result.upper += 1 }
+            if amplitudeHeight < 0.001 { result.lowEnergy += 1 }
+            let height = rect.height * amplitudeHeight * profile.amplitude
+            let horizontal = options.reverseHistory ? 1 - offset : offset
+            let x = rect.minX + rect.width * horizontal
+            let center = mirror ? rect.midY : rect.maxY - 1
+            let above = mirror ? center - min(rect.height / 2, height * split) : center - height
+            let below = mirror ? center + min(rect.height / 2, height * (1 - split)) : center
+            if options.historyBars || profile.spectrum == .mirrored {
+                let barWidth = rect.width / Double(columns) * profile.columnsWeight
+                rounded(top, CGRect(x: x - barWidth / 2, y: above, width: barWidth, height: below - above), radius: options.corner)
+            } else {
+                curve.append((x, above, below))
+            }
+            if options.historyLayers && glow > 0, height > 0.1 {
+                under.move(to: CGPoint(x: x, y: above))
+                under.addLine(to: CGPoint(x: x, y: below))
+            }
+        }
+        if let start = curve.first, let last = curve.last {
+            func appendEdge(_ points: [CGPoint], to path: CGMutablePath) {
+                guard var previous = points.first else { return }
+                for point in points.dropFirst() {
+                    let middle = CGPoint(x: (previous.x + point.x) / 2, y: (previous.y + point.y) / 2)
+                    path.addQuadCurve(to: middle, control: previous)
+                    previous = point
+                }
+                path.addLine(to: previous)
+            }
+            let upper = curve.map { CGPoint(x: $0.0, y: $0.1) }
+            let lower = curve.reversed().map { CGPoint(x: $0.0, y: $0.2) }
+            top.move(to: CGPoint(x: start.0, y: start.1))
+            appendEdge(upper, to: top)
+            top.addLine(to: CGPoint(x: last.0, y: last.2))
+            appendEdge(lower, to: top)
+            top.closeSubpath()
+            outline.move(to: CGPoint(x: start.0, y: start.1))
+            appendEdge(upper, to: outline)
+            if mirror {
+                outline.move(to: CGPoint(x: last.0, y: last.2))
+                appendEdge(lower, to: outline)
+            }
+        }
+        let opacity = profile.spectrumOpacity * Double(waveOpacity)
+        context.setAlpha(opacity * (outline.isEmpty ? 1 : 0.26))
+        if options.centerLine { centerLine(in: context, rect: rect, color: colors.color) }
+        paint(top, in: context, rect: rect, color: colors.color, gradient: colors.gradient, glow: outline.isEmpty ? glow : 0)
+        if !outline.isEmpty {
+            context.setAlpha(opacity)
+            paint(outline, in: context, rect: rect, color: colors.color, gradient: colors.gradient, stroke: true, glow: glow)
+        }
+        if options.historyLayers && glow > 0 {
+            context.setAlpha(profile.spectrumOpacity * glow * Double(waveOpacity))
+            paint(under, in: context, rect: rect, color: colors.color, stroke: true)
+        }
+        return result
+    }
+
+    private func rounded(_ path: CGMutablePath, _ rect: CGRect, radius: Double) {
+        guard rect.width > 0, rect.height > 0.15 else { return }
+        let corner = min(rect.width, rect.height) * radius * 0.5
+        path.addRoundedRect(in: rect, cornerWidth: corner, cornerHeight: corner)
+    }
+
+    private func centerLine(in context: CGContext, rect: CGRect, color: CGColor) {
         context.saveGState()
-        if stroked { context.replacePathWithStrokedPath() }
-        context.clip()
-        context.drawLinearGradient(gradient, start: CGPoint(x: bounds.minX, y: bounds.maxY),
-                                   end: CGPoint(x: bounds.maxX, y: bounds.minY),
-                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        context.setAlpha(0.26)
+        context.setStrokeColor(color)
+        context.setLineWidth(0.6)
+        context.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        context.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        context.strokePath()
         context.restoreGState()
     }
 
-    private func limitFor(_ profile: ImmersiveProfile, bandLimit: Int, envelopeMode: Bool) -> Int {
-        min(bandLimit, envelopeMode ? 64 : profile.bands)
+    private func paint(_ path: CGPath, in context: CGContext, rect: CGRect, color: CGColor,
+                       gradient: CGGradient? = nil, stroke: Bool = false, radial: Bool = false, glow: Double = 0) {
+        guard !path.isEmpty else { return }
+        if glow > 0 { paintGlow(path, in: context, color: color, stroke: stroke, intensity: glow) }
+        context.saveGState()
+        context.setStrokeColor(color)
+        context.setFillColor(color)
+        context.addPath(path)
+        if let gradient {
+            if stroke { context.replacePathWithStrokedPath() }
+            context.clip()
+            let midpoint = CGPoint(x: rect.midX, y: rect.midY)
+            if radial {
+                context.drawRadialGradient(gradient, startCenter: midpoint, startRadius: 0, endCenter: midpoint,
+                                           endRadius: min(rect.width, rect.height) / 2, options: [.drawsAfterEndLocation])
+            } else {
+                context.drawLinearGradient(gradient, start: CGPoint(x: rect.minX, y: rect.maxY),
+                                           end: CGPoint(x: rect.maxX, y: rect.minY),
+                                           options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            }
+        } else if stroke { context.strokePath() }
+        else { context.fillPath() }
+        context.restoreGState()
     }
 
-    private func waveform(_ samples: [Float], rect: CGRect, gain: Double, softness: Double) -> CGPath {
-        let path = CGMutablePath()
-        let blend = Float(softness * 0.22)
-        for index in samples.indices {
-            let before = samples[max(0, index - 1)], after = samples[min(samples.count - 1, index + 1)]
-            let sample = samples[index] * (1 - 2 * blend) + (before + after) * blend
-            let point = CGPoint(x: rect.minX + rect.width * Double(index) / Double(max(1, samples.count - 1)),
-                                y: rect.midY - rect.height * min(1, max(-1, Double(sample) * gain)) * 0.48)
-            if index == 0 { path.move(to: point) }
-            else { path.addLine(to: point) }
-        }
-        return path
+    private func paintGlow(_ path: CGPath, in context: CGContext, color: CGColor, stroke: Bool, intensity: Double) {
+        guard !path.isEmpty, let glowColor = color.copy(alpha: intensity * 0.25) else { return }
+        context.saveGState()
+        context.setStrokeColor(glowColor)
+        context.setFillColor(glowColor)
+        context.setShadow(offset: .zero, blur: intensity * 5, color: color.copy(alpha: intensity * 0.48))
+        context.addPath(path)
+        context.drawPath(using: stroke ? .stroke : .fill)
+        context.restoreGState()
     }
 }
 
@@ -365,12 +663,30 @@ private final class SpectrumPainter {
         var seconds = 0.0
         var sampleRate: Double?
         var setups: Int?
-        var lastPCM: Double?
+        var bass = 0
+        var spectrum = 0
+        var scope = 0
+        var envelope = 0
+        var fftP95: Double?
+        var fftMean: Double?
+        var waitTime = 0.0
+        var renderLag = 0.0
+        var renderSamples = 0
+        var reportedSaturation = 0.0
+        var spectrumDraws = 0
+        var lastReading: ImmersiveAudioReading?
+        var draw: ImmersiveDrawStats?
+        var range = 62.0
     }
 
     @ObservationIgnored private var running = Metrics()
     @ObservationIgnored private var started = 0.0
     @ObservationIgnored private var budget = 60
+    @ObservationIgnored private var fftDurations: [Double] = []
+    @ObservationIgnored private var envelopeEnd: Int64?
+    // Freshness uses the most recent accepted sample independently of the
+    // one-second rate snapshots. TimelineView reads this only when it refreshes.
+    @ObservationIgnored private(set) var lastPCM: Double? = nil
     private(set) var metrics = Metrics()
     var request = 0
     var maximum = 60
@@ -397,9 +713,19 @@ private final class SpectrumPainter {
     func recordAnalysis(_ reading: ImmersiveAudioReading) {
         running.analysis += 1
         running.analysisTime += reading.analysisTime
-        running.sampleRate = reading.sampleRate
+        running.sampleRate = reading.position.sampleRate
         running.setups = reading.setups
-        running.lastPCM = reading.sampledAt
+        lastPCM = reading.position.capturedAt
+        running.lastReading = reading
+        running.waitTime += max(0, reading.sampledAt - reading.position.capturedAt - reading.analysisTime)
+        if reading.bassUpdated { running.bass += 1 }
+        if reading.spectrum != nil { running.spectrum += 1 }
+        if reading.timing.waveform.count > 2 { running.scope += 1 }
+        if let end = reading.timing.segments.last?.endFrame, end != envelopeEnd {
+            envelopeEnd = end
+            running.envelope += 1
+        }
+        if let fft = reading.fftTime, fftDurations.count < 512 { fftDurations.append(fft) }
     }
 
     func recordDisplay(interval: Double) {
@@ -412,21 +738,46 @@ private final class SpectrumPainter {
         }
     }
 
-    func recordDraw() { running.draws += 1 }
+    func recordDraw(_ drawn: ImmersiveDrawStats, reading: ImmersiveAudioReading?, profile: ImmersiveProfile) {
+        running.draws += 1
+        running.draw = drawn
+        running.range = profile.visualization.dynamicRange
+        if drawn.columns > 0 {
+            running.spectrumDraws += 1
+            running.reportedSaturation += Double(drawn.upper) / Double(drawn.columns)
+        }
+        if let reading {
+            running.renderLag += max(0, ProcessInfo.processInfo.systemUptime - reading.sampledAt)
+            running.renderSamples += 1
+        }
+    }
 
     func publish(at time: Double) {
         if started == 0 { started = time; return }
         let seconds = time - started
         guard seconds >= 0.75 else { return }
         running.seconds = seconds
+        if !fftDurations.isEmpty {
+            let sorted = fftDurations.sorted()
+            running.fftP95 = sorted[min(sorted.count - 1, Int(ceil(Double(sorted.count) * 0.95)) - 1)]
+            running.fftMean = sorted.reduce(0, +) / Double(sorted.count)
+        }
+        fftDurations.removeAll(keepingCapacity: true)
         metrics = running
-        running = Metrics(sampleRate: running.sampleRate, setups: running.setups, lastPCM: running.lastPCM)
+        var next = Metrics(sampleRate: running.sampleRate, setups: running.setups)
+        next.lastReading = running.lastReading
+        next.draw = running.draw
+        next.range = running.range
+        running = next
         started = time
     }
 
     func reset() {
         running = .init()
         metrics = .init()
+        lastPCM = nil
+        fftDurations.removeAll(keepingCapacity: true)
+        envelopeEnd = nil
         started = ProcessInfo.processInfo.systemUptime
     }
 }
@@ -438,9 +789,14 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let snapshot = entries(now: ProcessInfo.processInfo.systemUptime)
             Section {
-                ForEach(snapshot, id: \.label) { row in
+                ForEach(snapshot.indices, id: \.self) { index in
+                    let row = snapshot[index]
                     LabeledContent(row.label, value: row.value)
                         .monospacedDigit()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text(verbatim: row.label))
+                        .accessibilityValue(Text(verbatim: row.value))
+                        .accessibilityIdentifier("immersive.diagnostics.\(row.identifier ?? String(index))")
                 }
                 Button("Copy Diagnostics", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = snapshot.map { "\($0.label) — \($0.value)" }.joined(separator: "\n")
@@ -454,7 +810,13 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
     private struct Row {
         let label: String
         let value: String
-        init(_ label: String, _ value: String) { self.label = label; self.value = value }
+        let identifier: String?
+
+        init(_ label: String, _ value: String, identifier: String? = nil) {
+            self.label = label
+            self.value = value
+            self.identifier = identifier
+        }
     }
 
     private func entries(now: Double) -> [Row] {
@@ -467,9 +829,17 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
         let average = metrics.intervals > 0 ? metrics.intervalSum / Double(metrics.intervals) : 0
         let deviation = metrics.intervals > 0
             ? sqrt(max(0, metrics.intervalSquares / Double(metrics.intervals) - average * average)) : 0
-        let pcm = metrics.lastPCM.map { now - $0 < 0.5 } == true
+        let reading = metrics.lastReading
+        let position = reading?.position
+        let spectrum = reading?.spectrum
+        let draw = metrics.draw
+        func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(1))) }
+        let pcmAge = model.lastPCM.map { max(0, now - $0) }
+        let pcm = pcmAge.map { $0 < 0.35 } == true
         let millisecond: (Double) -> String = { value in String(localized: "\(number(1000 * value)) ms") }
         return [
+            .init(String(localized: "PCM Data"), pcmAge == nil ? none : pcm ? String(localized: "Available") : String(localized: "Stale"),
+                  identifier: "pcm"),
             .init(String(localized: "Requested Frame Rate"), model.request == 0 ? String(localized: "Automatic") : "\(model.request)"),
             .init(String(localized: "Screen Maximum"), "\(model.maximum)"),
             .init(String(localized: "Effective Frame Rate Preference"), "\(model.effective)"),
@@ -483,9 +853,54 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
             .init(String(localized: "Average Analysis Time"), metrics.analysis == 0 ? none
                 : millisecond(metrics.analysisTime / Double(metrics.analysis))),
             .init(String(localized: "FFT Configurations"), metrics.setups.map { $0.formatted() } ?? none),
-            .init(String(localized: "PCM Data"), metrics.lastPCM == nil ? none : pcm ? String(localized: "Available") : String(localized: "Stale")),
             .init(String(localized: "PCM Format"), metrics.sampleRate.map { String(localized: "32-bit float · \(number($0)) Hz") } ?? none),
-            .init(String(localized: "Frequency Bands"), "\(model.bandCount)"),
+            .init(String(localized: "Bass FFT Rate"), frequency(metrics.bass)),
+            .init(String(localized: "Mid and High FFT Rate"), frequency(metrics.spectrum)),
+            .init(String(localized: "Oscilloscope Rate"), frequency(metrics.scope)),
+            .init(String(localized: "Envelope Publication Rate"), frequency(metrics.envelope)),
+            .init(String(localized: "FFT Lengths"), spectrum?.lengths.map { $0.formatted() }.joined(separator: " / ") ?? none),
+            .init(String(localized: "FFT Resolution"), spectrum.map { result in
+                result.lengths.map { number((position?.sampleRate ?? 0) / Double($0)) }.joined(separator: " / ") + " Hz"
+            } ?? none),
+            .init(String(localized: "FFT Window Durations"), spectrum.map { result in
+                result.lengths.map { millisecond(Double($0) / max(1, position?.sampleRate ?? 1)) }.joined(separator: " / ")
+            } ?? none),
+            .init(String(localized: "Frequency Range"), spectrum.map { "20–\(number($0.maximumHz)) Hz" } ?? none),
+            .init(String(localized: "Spectral Bands with Bin Evidence"), spectrum.map { "\($0.bands.count - $0.interpolated)" } ?? none),
+            .init(String(localized: "Interpolated Analysis Bands"), spectrum.map { "\($0.interpolated)" } ?? none),
+            .init(String(localized: "Display Columns"), draw.map { "\($0.columns)" } ?? none),
+            .init(String(localized: "Low Energy Columns"), draw.map { "\($0.lowEnergy)" } ?? none),
+            .init(String(localized: "Unmapped Bands"), spectrum.map { result in
+                result.bands.count(where: { !$0.isFinite }).formatted()
+            } ?? none),
+            .init(String(localized: "PCM Channels"), position.map { "\($0.channels)" } ?? none),
+            .init(String(localized: "PCM Ring Capacity"), "\(AudioVisualizationInput.capacity)"),
+            .init(String(localized: "Contiguous PCM Frames"), position.map { "\($0.availableFrames)" } ?? none),
+            .init(String(localized: "Oscilloscope Points"), draw.flatMap { $0.scopePoints > 0 ? $0.scopePoints.formatted() : nil } ?? none),
+            .init(String(localized: "Available Envelope History"), reading.map { value in
+                let span = (value.timing.segments.last?.endFrame ?? 0) - (value.timing.segments.first?.endFrame ?? 0)
+                return millisecond(Double(span) / value.position.sampleRate)
+            } ?? none),
+            .init(String(localized: "PCM Discontinuities"), position.map { "\($0.discontinuities)" } ?? none),
+            .init(String(localized: "Overwritten PCM Frames"), position.map { "\($0.overwrittenFrames)" } ?? none),
+            .init(String(localized: "Observed Missing PCM Frames"), reading.map { "\($0.timing.unreadFrames + $0.position.observedGapFrames)" } ?? none),
+            .init(String(localized: "Last PCM Data Age"), pcmAge.map(millisecond) ?? none),
+            .init(String(localized: "PCM Freshness Limit"), millisecond(0.35)),
+            .init(String(localized: "Source RMS"), reading.map { number(Double(AudioVisualizationDisplay.decibels(amplitude: $0.timing.rms))) + " dBFS" } ?? none),
+            .init(String(localized: "Source Peak"), reading.map { number(Double(AudioVisualizationDisplay.decibels(amplitude: $0.timing.peak))) + " dBFS" } ?? none),
+            .init(String(localized: "Source Frames at Full Scale"), reading.map { percent(Double($0.timing.fullScaleRatio)) } ?? none),
+            .init(String(localized: "Display Gain"), draw.map { number($0.gain) + " dB" } ?? none),
+            .init(String(localized: "Display Range"), number(metrics.range) + " dB"),
+            .init(String(localized: "Noise Floor"), "−80 dBFS"),
+            .init(String(localized: "Display Limiting"), String(localized: "Soft Knee")),
+            .init(String(localized: "Columns Near Display Ceiling"), draw.flatMap { $0.columns > 0 ? percent(Double($0.upper) / Double($0.columns)) : nil } ?? none),
+            .init(String(localized: "Average Display Saturation"), metrics.spectrumDraws > 0
+                ? percent(metrics.reportedSaturation / Double(metrics.spectrumDraws)) : none),
+            .init(String(localized: "Average FFT Time"), metrics.fftMean.map(millisecond) ?? none),
+            .init(String(localized: "FFT Time P95"), metrics.fftP95.map(millisecond) ?? none),
+            .init(String(localized: "PCM Queue Delay"), metrics.analysis > 0 ? millisecond(metrics.waitTime / Double(metrics.analysis)) : none),
+            .init(String(localized: "Analysis to Draw Delay"), metrics.renderSamples > 0 ? millisecond(metrics.renderLag / Double(metrics.renderSamples)) : none),
+            .init(String(localized: "Hardware Output Delay"), none),
             .init(String(localized: "Audio Visualization"), model.active ? String(localized: "Active") : String(localized: "Inactive")),
             .init(String(localized: "Low Power Mode"), model.savedPower ? String(localized: "Enabled") : String(localized: "Disabled")),
             .init(String(localized: "Thermal State"), model.thermalLabel),

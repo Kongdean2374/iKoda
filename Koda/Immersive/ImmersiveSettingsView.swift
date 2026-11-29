@@ -1,4 +1,5 @@
 import SwiftUI
+import KodaCore
 import UIKit
 
 struct ImmersiveSettingsView: View {
@@ -10,13 +11,14 @@ struct ImmersiveSettingsView: View {
     @State private var page: Page?
 
     private enum Page: String, Identifiable, CaseIterable {
-        case layout, lyrics, spectrum, appearance, playback, performance, diagnostics
+        case layout, lyrics, spectrum, spectrumAdvanced, appearance, playback, performance, diagnostics
         var id: Self { self }
         var title: LocalizedStringKey {
             switch self {
             case .layout: "Layout and Placement"
             case .lyrics: "Lyrics Display"
             case .spectrum: "Audio Visualization"
+            case .spectrumAdvanced: "Advanced Visualization"
             case .appearance: "Background and Appearance"
             case .playback: "Playback Controls"
             case .performance: "Display and Performance"
@@ -28,6 +30,7 @@ struct ImmersiveSettingsView: View {
             case .layout: "rectangle.split.2x1"
             case .lyrics: "quote.bubble"
             case .spectrum: "waveform"
+            case .spectrumAdvanced: "slider.horizontal.3"
             case .appearance: "paintpalette"
             case .playback: "play.circle"
             case .performance: "display"
@@ -74,7 +77,7 @@ struct ImmersiveSettingsView: View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if page != nil {
-                    Button("Back", systemImage: "chevron.left") { page = nil }
+                    Button("Back", systemImage: "chevron.left") { page = page == .spectrumAdvanced ? .spectrum : nil }
                         .labelStyle(.iconOnly)
                         .frame(minWidth: 44, minHeight: 44)
                         .accessibilityIdentifier("immersive.settings.back")
@@ -93,6 +96,7 @@ struct ImmersiveSettingsView: View {
             if let page {
                 Form { pageContents(page) }
                     .scrollContentBackground(.hidden)
+                    .accessibilityIdentifier("immersive.settings.detail")
                     .id(page)
             } else {
                 settingsHome
@@ -241,70 +245,51 @@ struct ImmersiveSettingsView: View {
                     }
                     if profile.visibleLines == 0 { Toggle("Follow Lyrics Automatically", isOn: setting(\.autoFollow)) }
                     Toggle("Allow Manual Scrolling", isOn: setting(\.manualScroll))
-                    Toggle("Tap Lyrics to Seek", isOn: setting(\.seekFromLyrics))
+                    Picker("Lyric Interaction", selection: setting(\.lyricsInteraction)) {
+                        ForEach(ImmersiveLyricsInteraction.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("immersive.settings.lyricInteraction")
+                    if profile.lyricsInteraction == .singleTap {
+                        Text("A single tap on timed lyrics changes the playback position.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     ColorPicker("Lyrics Color", selection: setting(\.lyricColor.bindingColor), supportsOpacity: false)
                 }
         case .spectrum:
-                Section("Audio Visualization") {
-                    Toggle("Show Audio Visualization", isOn: setting(\.spectrumEnabled))
-                    if profile.spectrumEnabled {
-                        Picker("Visualization Type", selection: setting(\.spectrum)) {
-                            ForEach(ImmersiveSpectrum.allCases) { Text($0.title).tag($0) }
+            Section("Audio Visualization") {
+                Toggle("Show Audio Visualization", isOn: setting(\.spectrumEnabled))
+                if profile.spectrumEnabled {
+                    Picker("Visualization Type", selection: setting(\.spectrum)) {
+                        ForEach(ImmersiveSpectrum.allCases) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("immersive.settings.visualizationType")
+                    if profile.spectrum != .waveform {
+                        Picker("Display Density", selection: setting(\.bands)) {
+                            Text("Automatic").tag(0)
+                            ForEach(AudioVisualizationDisplay.densities, id: \.self) { Text($0.formatted()).tag($0) }
                         }
-                        Picker("Visualization Position", selection: visualizationPosition) {
-                            ForEach([ImmersivePlacement.top, .bottom, .left, .right, .background]) { Text($0.title).tag($0) }
-                            if profile.artwork && profile.spectrum == .ring {
-                                Text(ImmersivePlacement.aroundCover.title).tag(ImmersivePlacement.aroundCover)
-                            }
+                        .accessibilityIdentifier("immersive.settings.visualizationDensity")
+                    }
+                    slider("Sensitivity", \.sensitivity, 0.1...1)
+                    if profile.spectrum != .waveform {
+                        Picker("Rhythm Style", selection: setting(\.visualization.rhythm)) {
+                            ForEach(ImmersiveRhythm.allCases) { Text($0.title).tag($0) }
                         }
-                        Picker("Visualization Alignment", selection: setting(\.spectrumAlignment)) {
-                            ForEach(ImmersiveAlignment.allCases) { Text($0.title).tag($0) }
-                        }
-                        slider("Sensitivity", \.sensitivity, 0.1...1)
-                        slider("Visualization Height", \.amplitude, 0.1...1)
-                        slider("Visualization Width", \.visualWidth, 0.3...1)
-                        slider("Visualization Opacity", \.spectrumOpacity, 0.1...1)
-                        if profile.spectrum == .ring { slider("Ring Radius", \.ringRadius, 0.25...0.8) }
-                        slider("Smoothing", \.smoothness, 0...0.9)
-                        if profile.spectrum != .waveform && !(profile.spectrum == .mirrored && profile.usesEnvelope) {
-                            Picker("Frequency Bands", selection: setting(\.bands)) {
-                                ForEach([32, 64, 128], id: \.self) { Text($0.formatted()).tag($0) }
-                            }
-                            Toggle("Reverse Frequency Order", isOn: setting(\.reverseBands))
-                        }
-                        if profile.spectrum == .bars || profile.spectrum == .mirrored {
-                            slider("Bar Spacing", \.gap, 0...10, step: 1)
-                            slider("Bar Width", \.columnsWeight, 0.2...1)
-                        }
-                        if profile.spectrum == .bars {
-                            Toggle("Mirror Bars Left and Right", isOn: setting(\.bilateralBands))
-                            Toggle("Hold Peaks", isOn: setting(\.showsPeaks))
-                        }
-                        if profile.spectrum == .mirrored {
-                            Toggle("Use PCM Amplitude Envelope", isOn: setting(\.usesEnvelope))
-                        }
-                        if profile.spectrum == .waveform || profile.spectrum == .ring {
-                            slider("Line Thickness", \.lineWeight, 1...5)
-                        }
-                        if profile.spectrum == .waveform {
-                            Stepper("Waveform History: \(profile.waveformHistory)", value: setting(\.waveformHistory), in: 1...4)
-                        } else {
-                            slider("Attack Time", \.attack, 0.015...0.15, step: 0.005)
-                            slider("Release Time", \.release, 0.05...0.45, step: 0.01)
-                        }
-                        if profile.spectrum == .ring {
-                            slider("Rotation", \.ringAngle, 0...360, step: 1)
-                            Toggle("Extend Inward", isOn: setting(\.ringInward))
-                        }
-                        Picker("Visualization Color Style", selection: setting(\.spectrumTint)) {
-                            ForEach(ImmersiveSpectrumTint.allCases) { Text($0.title).tag($0) }
-                        }
-                        if profile.spectrumTint != .album {
-                            ColorPicker("Visualization Color", selection: setting(\.spectrumColor.bindingColor), supportsOpacity: false)
-                        }
-
+                    }
+                    Picker("Visualization Color Style", selection: setting(\.spectrumTint)) {
+                        ForEach(ImmersiveSpectrumTint.allCases) { Text($0.title).tag($0) }
+                    }
+                    if profile.spectrumTint != .album && !(profile.spectrum == .led && profile.visualization.classicLED) {
+                        ColorPicker("Visualization Color", selection: setting(\.spectrumColor.bindingColor), supportsOpacity: false)
+                    }
+                    Button("Advanced Visualization", systemImage: "slider.horizontal.3") { self.page = .spectrumAdvanced }
+                        .accessibilityIdentifier("immersive.settings.spectrumAdvanced")
+                    Button("Restore Recommended Visualization") {
+                        app.settings.immersive[app.settings.immersive.last].restoreRecommendedVisualization()
                     }
                 }
+            }
+        case .spectrumAdvanced:
+            visualizationAdvanced
         case .appearance:
                 Section("Background and Appearance") {
                     Picker("Background", selection: setting(\.background)) {
@@ -354,6 +339,99 @@ struct ImmersiveSettingsView: View {
                 }
         case .diagnostics:
             if let diagnostics { ImmersiveVisualizationDiagnosticsSection(model: diagnostics) }
+        }
+    }
+
+    @ViewBuilder private var visualizationAdvanced: some View {
+        let spectrum = profile.spectrum
+        let envelope = spectrum == .flow || (spectrum == .mirrored && profile.usesEnvelope)
+        let frequency = spectrum != .waveform && !envelope
+        Section("Layout and Placement") {
+            Picker("Visualization Position", selection: visualizationPosition) {
+                ForEach([ImmersivePlacement.top, .bottom, .left, .right, .background]) { Text($0.title).tag($0) }
+                if profile.artwork && spectrum == .ring { Text(ImmersivePlacement.aroundCover.title).tag(ImmersivePlacement.aroundCover) }
+            }
+            Picker("Visualization Alignment", selection: setting(\.spectrumAlignment)) {
+                ForEach(ImmersiveAlignment.allCases) { Text($0.title).tag($0) }
+            }
+            slider("Visualization Width", \.visualWidth, 0.3...1)
+            slider("Visualization Height", \.amplitude, 0.1...1)
+            slider("Visualization Opacity", \.spectrumOpacity, 0.1...1)
+            slider("Soft Glow", \.visualization.glow, 0...0.7)
+        }
+        Section("Audio Response") {
+            Toggle("Automatic Display Gain", isOn: setting(\.visualization.automaticGain))
+            if spectrum != .waveform { slider("Display Dynamic Range", \.visualization.dynamicRange, 40...90, step: 1) }
+            if frequency {
+                Toggle("Reverse Frequency Order", isOn: setting(\.reverseBands))
+                slider("Attack Time", \.attack, 0.005...0.15, step: 0.005)
+                slider("Release Time", \.release, 0.03...0.50, step: 0.005)
+                slider("Smoothing", \.smoothness, 0...0.9)
+                Toggle("Hold Peaks", isOn: setting(\.showsPeaks))
+                if profile.showsPeaks {
+                    slider("Peak Hold Duration", \.visualization.peakHold, 0...0.30, step: 0.01)
+                    slider("Peak Fall Time", \.visualization.peakRelease, 0.04...0.65, step: 0.01)
+                    slider("Peak Opacity", \.visualization.peakOpacity, 0.15...1)
+                    ColorPicker("Peak Color", selection: setting(\.visualization.peakColor.bindingColor), supportsOpacity: false)
+                }
+            }
+        }
+        if spectrum == .bars || spectrum == .led || spectrum == .mirrored || (envelope && profile.visualization.historyBars) {
+            Section("Bar Appearance") {
+                slider("Bar Spacing", \.gap, 0...10, step: 0.5)
+                slider("Bar Width", \.columnsWeight, 0.2...1)
+                slider("Bar Roundness", \.visualization.corner, 0...1)
+                if spectrum == .bars || spectrum == .led {
+                    Toggle("Mirror Bars Left and Right", isOn: setting(\.bilateralBands))
+                }
+                if spectrum == .led {
+                    Stepper("LED Segments: \(profile.visualization.ledSegments)", value: setting(\.visualization.ledSegments), in: 6...28)
+                    slider("LED Segment Spacing", \.visualization.ledGap, 0...3, step: 0.1)
+                    Toggle("Classic LED Colors", isOn: setting(\.visualization.classicLED))
+                }
+            }
+        }
+        if spectrum == .mirrored {
+            Section("Symmetric Spectrum") {
+                Toggle("Use PCM Amplitude Envelope", isOn: setting(\.usesEnvelope))
+                Toggle("Show Center Line", isOn: setting(\.visualization.centerLine))
+                slider("Vertical Balance", \.visualization.symmetry, 0.30...0.70)
+            }
+        }
+        if spectrum == .waveform || spectrum == .ring {
+            Section {
+                slider("Line Thickness", \.lineWeight, 1...5)
+                if spectrum == .waveform {
+                    Picker("Oscilloscope Points", selection: setting(\.visualization.scopePoints)) {
+                        Text("Automatic").tag(0)
+                        ForEach([512, 1024, 2048], id: \.self) { Text($0.formatted()).tag($0) }
+                    }
+                    Stepper("Time Window: \(profile.visualization.scopeWindow) ms",
+                            value: setting(\.visualization.scopeWindow), in: 10...100, step: 5)
+                    Picker("PCM Channel", selection: setting(\.visualization.scopeChannel)) {
+                        ForEach(ImmersiveScopeChannel.allCases) { Text($0.title).tag($0) }
+                    }
+                    Toggle("Align to Rising Zero Crossing", isOn: setting(\.visualization.scopeTrigger))
+                } else {
+                    slider("Ring Radius", \.ringRadius, 0.25...0.8)
+                    slider("Rotation", \.ringAngle, 0...360, step: 1)
+                    Toggle("Extend Inward", isOn: setting(\.ringInward))
+                }
+            }
+        }
+        if envelope {
+            Section("Rolling Amplitude") {
+                Picker("Amplitude History", selection: setting(\.visualization.historySeconds)) {
+                    ForEach([0.5, 1, 2, 3], id: \.self) { Text("\($0.formatted()) s").tag($0) }
+                }
+                Toggle("Use Peak Instead of RMS", isOn: setting(\.visualization.historyUsesPeak))
+                Toggle("Reverse History Direction", isOn: setting(\.visualization.reverseHistory))
+                if spectrum == .flow {
+                    Toggle("Display History as Bars", isOn: setting(\.visualization.historyBars))
+                    Toggle("Symmetric History", isOn: setting(\.visualization.historySymmetric))
+                }
+                Toggle("Layered History Glow", isOn: setting(\.visualization.historyLayers))
+            }
         }
     }
 

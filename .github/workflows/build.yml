@@ -194,7 +194,7 @@ jobs:
 
   immersive-screenshots:
     runs-on: xcode-27
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
 
@@ -203,6 +203,7 @@ jobs:
         run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
 
       - name: Check landscape layout and capture screenshots
+        timeout-minutes: 40
         env:
           KODA_UI_DEVICE: compact
           KODA_UI_FOCUS: immersive

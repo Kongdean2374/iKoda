@@ -46,10 +46,10 @@ struct ImmersiveListeningView: View {
     private var maximumFPS: Int { window?.windowScene?.screen.maximumFramesPerSecond ?? 60 }
     private var fps: Int {
         AudioVisualizationAnalysis.frameRate(preference: profile.fps, displayMaximum: maximumFPS,
-            automatic: preferences.performance == .detailed ? 120 : 60, constrained: constrainedGraphics || reduceMotion)
+            automatic: maximumFPS >= 120 ? 120 : 60, constrained: constrainedGraphics || reduceMotion)
     }
-    private var analysisFPS: Int { constrainedGraphics ? 16 : preferences.performance == .detailed ? 40 : 28 }
-    private var bandLimit: Int { constrainedGraphics ? 32 : preferences.performance == .detailed ? 128 : 64 }
+    private var analysisFPS: Int { constrainedGraphics ? 24 : preferences.performance == .detailed ? 72 : 50 }
+    private var bandLimit: Int { constrainedGraphics ? 64 : preferences.performance == .detailed ? 256 : 192 }
     private var thermalLabel: String {
         switch thermal {
         case .nominal: String(localized: "Nominal")
@@ -77,6 +77,18 @@ struct ImmersiveListeningView: View {
         var fps: Int
     }
 
+    private var analyzesSpectrum: Bool {
+        profile.spectrum != .waveform && profile.spectrum != .flow
+            && !(profile.spectrum == .mirrored && profile.usesEnvelope)
+    }
+
+    private var waveformPoints: Int {
+        let preference = profile.visualization.scopePoints
+        if constrainedGraphics { return 512 }
+        if preference > 0 { return preference }
+        return 2048
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width > geometry.size.height
@@ -93,6 +105,15 @@ struct ImmersiveListeningView: View {
                 if controlsVisible { scheduleHide() }
             }
         }
+        #if DEBUG
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if ProcessInfo.processInfo.arguments.contains("-KodaUITestLyricGestures") {
+                Text(player.audioVisualizationSeek.formatted())
+                    .font(.caption2)
+                    .accessibilityIdentifier("immersive.test.seekCount")
+            }
+        }
+        #endif
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .background {
@@ -177,28 +198,41 @@ struct ImmersiveListeningView: View {
             let interval = Duration.microseconds(1_000_000 / analysisFPS)
             var next = ContinuousClock.now
             var lastUsable = next
+            var foundTap = false
             while !Task.isCancelled {
                 let result: ImmersiveAudioReading?
-                if let input = player.audioVisualizationInput {
-                    result = await sampler.read(input, near: player.position())
+                let input = player.audioVisualizationInput
+                if let input {
+                    foundTap = true
+                    let options = profile.visualization
+                    result = await sampler.read(input, near: player.audioVisualizationPlaybackTime, spectrum: analyzesSpectrum,
+                        constrained: constrainedGraphics, window: options.scopeWindow,
+                        points: profile.spectrum == .waveform ? waveformPoints : 2,
+                        trigger: profile.spectrum == .waveform && options.scopeTrigger,
+                        channel: options.scopeChannel.rawValue)
                 } else { result = nil }
                 guard !Task.isCancelled, player.current?.id == current, player.audioVisualizationSeek == seek,
                       player.audioOutputRoute == route, drawing else { return }
-                if let result {
+                if let result, input === player.audioVisualizationInput {
                     lastUsable = .now
                     visuals.frame = result
-                    visuals.unavailable = false
+                    if visuals.unavailable { visuals.unavailable = false }
                     diagnostics.recordAnalysis(result)
                 } else if lastUsable.duration(to: .now) > .milliseconds(350) {
-                    visuals.frame = nil
-                    visuals.unavailable = true
-                    if lastUsable.duration(to: .now) > .seconds(4) {
+                    if !visuals.unavailable {
+                        visuals.frame = nil
+                        visuals.unavailable = true
+                    }
+                    // An installed tap can resume after the output stalls. Probe it
+                    // gently until fresh PCM returns; skip the FFT while it is absent.
+                    if !foundTap, lastUsable.duration(to: .now) > .seconds(4) {
                         player.setAudioVisualization(false, listener: visualListener)
                         return
                     }
                 }
-                next += interval
-                if next < .now { next = .now + interval }
+                let delay = lastUsable.duration(to: .now) > .seconds(1) ? Duration.milliseconds(250) : interval
+                next += delay
+                if next < .now { next = .now + delay }
                 do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
             }
         }
@@ -230,7 +264,7 @@ struct ImmersiveListeningView: View {
 
     private func updateDiagnostics() {
         diagnostics.update(request: profile.fps, maximum: maximumFPS, effective: fps,
-            active: profile.spectrumEnabled, bands: min(profile.bands, bandLimit),
+            active: profile.spectrumEnabled, bands: profile.bands == 0 ? bandLimit : min(profile.bands, bandLimit),
             savedPower: lowPower, thermal: thermalLabel, throttle: resourceLabel)
     }
 
@@ -244,10 +278,10 @@ struct ImmersiveListeningView: View {
         updateScreen()
     }
 
-    private func showControlsIfHidden() {
-        guard !lock.isLocked, !controlsVisible else { return }
-        transition { controlsVisible = true }
-        scheduleHide()
+    private func toggleControls() {
+        guard !lock.isLocked, !showSettings, tool == nil, !scrubbing else { return }
+        transition { controlsVisible.toggle() }
+        if controlsVisible { scheduleHide() } else { overlayTask?.cancel() }
     }
 
     private func scheduleHide() {
@@ -336,7 +370,7 @@ struct ImmersiveListeningView: View {
         }
         .ignoresSafeArea()
         .contentShape(Rectangle())
-        .onTapGesture { showControlsIfHidden() }
+        .onTapGesture { toggleControls() }
         .allowsHitTesting(!lock.isLocked)
         .accessibilityHidden(true)
     }
@@ -352,12 +386,12 @@ struct ImmersiveListeningView: View {
                 content(size: geometry.size, wide: wide)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .clipped()
+                    .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: toggleControls) }
             }
             if !profile.controlsOnTop { dock(visible: active) }
         }
         .padding(.horizontal, wide ? 12 : 10)
         .padding(.vertical, 4)
-        .simultaneousGesture(TapGesture().onEnded { showControlsIfHidden() })
         .accessibilityHidden(lock.isLocked)
         .allowsHitTesting(!lock.isLocked)
     }
@@ -406,8 +440,10 @@ struct ImmersiveListeningView: View {
         return Group {
             if separateSpectrum && (hasLyrics || !mainStyle || profile.artwork) {
                 let layout = horizontalSpectrum ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
-                let spectrumWidth = horizontalSpectrum ? max(0, size.width * (mainStyle ? 0.64 : 0.21) - 4) : size.width
-                let spectrumHeight = horizontalSpectrum ? size.height : max(0, size.height * (mainStyle ? 0.64 : 0.23) - 2)
+                let primaryShare = showSettings ? 0.52 : 0.64
+                let spectrumWidth = horizontalSpectrum ? max(0, size.width * (mainStyle ? primaryShare : 0.21) - 4) : size.width
+                let proportion: Double = mainStyle ? primaryShare : profile.spectrum == .ring ? 0.42 : 0.23
+                let spectrumHeight = horizontalSpectrum ? size.height : max(0, size.height * proportion - 2)
                 let innerSize = CGSize(width: max(0, size.width - (horizontalSpectrum ? spectrumWidth + 8 : 0)),
                                        height: max(0, size.height - (horizontalSpectrum ? 0 : spectrumHeight + 4)))
                 layout {
@@ -476,7 +512,7 @@ struct ImmersiveListeningView: View {
     }
 
     private func lyricsRegion(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
-        ImmersiveLyricDisplay(profile: profile, wide: wide)
+        ImmersiveLyricDisplay(profile: profile, wide: wide, onControlsTap: toggleControls)
             .frame(width: width, height: height)
             .clipped()
             .accessibilityElement(children: .contain)

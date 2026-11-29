@@ -18,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "ui-smoke-results"
 IMMERSIVE_TESTS = (
     "testImmersiveRegionsAndSettingsInLandscape",
+    "testImmersiveLyricTapsDoNotSeekWithoutAnExplicitGesture",
+    "testImmersiveVisualizationGalleryUsesThePlaybackTap",
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
 )
 

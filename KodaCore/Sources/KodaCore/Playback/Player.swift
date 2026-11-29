@@ -481,6 +481,12 @@ public final class Player {
         avPlayer.currentItem.flatMap { TransitionDSP.of($0)?.visualization }
     }
 
+    /// Media time on the same item clock as the tap's PCM timestamps.
+    public var audioVisualizationPlaybackTime: TimeInterval {
+        let time = avPlayer.currentTime().seconds
+        return time.isFinite ? time : position()
+    }
+
     public func setAudioVisualization(_ enabled: Bool, listener: UUID) {
         let hadListeners = !visualizationListeners.isEmpty
         if enabled { visualizationListeners.insert(listener) }

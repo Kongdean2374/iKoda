@@ -5,6 +5,7 @@ import UIKit
 struct ImmersiveLyricDisplay: View {
     let profile: ImmersiveProfile
     let wide: Bool
+    let onControlsTap: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
@@ -13,6 +14,7 @@ struct ImmersiveLyricDisplay: View {
     @ScaledMetric(relativeTo: .title) private var scale = 1.0
     @State private var imported: [Int: String] = [:]
     @State private var follows = true
+    @State private var lyricsScrolling = false
     @State private var importedIdentity: LyricsCandidate.Identity?
     @State private var chineseRows: [Int: LyricLine] = [:]
     @State private var chineseIdentity: LyricsCandidate.Identity?
@@ -100,10 +102,15 @@ struct ImmersiveLyricDisplay: View {
                         ForEach(lines, id: \.id) { row in
                             lyricRow(row, extra: extras[row.id], current: true, distance: 0, hasDuet: false,
                                      available: size, height: size.height - 8)
+                                .contentShape(Rectangle())
+                                .onTapGesture { if !lyricsScrolling { onControlsTap() } }
                         }
                     }
                 }
                 .scrollDisabled(!profile.manualScroll)
+                .onScrollPhaseChange { _, next in
+                    lyricsScrolling = next == .interacting || next == .decelerating
+                }
             }
         }
     }
@@ -245,12 +252,9 @@ struct ImmersiveLyricDisplay: View {
                                 distance: abs(i - (index ?? 0)), hasDuet: hasDuet,
                                 available: size, height: active ? currentRoom : neighborRoom,
                                 focusedStyle: focusedStyle, isFocus: i == index)
-                            if profile.seekFromLyrics {
-                                Button {
-                                    player.seek(to: row.time + offset)
-                                } label: { lyric.contentShape(Rectangle()) }
-                                .buttonStyle(.plain)
-                            } else { lyric }
+                            interactiveLyric(lyric, time: row.time)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("immersive.lyric.\(row.id)")
                         }
                     }
                     .padding(.vertical, 5)
@@ -258,6 +262,7 @@ struct ImmersiveLyricDisplay: View {
                 .defaultScrollAnchor(.center, for: .alignment)
                 .scrollDisabled(!profile.manualScroll && profile.visibleLines == 0)
                 .onScrollPhaseChange { _, next in
+                    lyricsScrolling = next == .interacting || next == .decelerating
                     if profile.manualScroll, profile.visibleLines == 0, next == .interacting { follows = false }
                 }
                 .onChange(of: index, initial: true) { _, value in
@@ -275,6 +280,43 @@ struct ImmersiveLyricDisplay: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func interactiveLyric<Content: View>(_ content: Content, time: TimeInterval) -> some View {
+        let row = content.contentShape(Rectangle())
+        switch profile.lyricsInteraction {
+        case .disabled:
+            row.onTapGesture { handle(.tap, time: time) }
+        case .singleTap:
+            row.onTapGesture { handle(.tap, time: time) }
+                .accessibilityAction(named: Text("Seek to Lyric")) { handle(.tap, time: time) }
+        case .doubleTap:
+            row.gesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { result in
+                switch result {
+                case .first: handle(.doubleTap, time: time)
+                case .second: handle(.tap, time: time)
+                }
+            })
+            .accessibilityAction(named: Text("Seek to Lyric")) { handle(.doubleTap, time: time) }
+        case .hold:
+            row.gesture(LongPressGesture(minimumDuration: 0.48, maximumDistance: 9)
+                .exclusively(before: TapGesture()).onEnded { result in
+                    switch result {
+                    case .first: handle(.hold, time: time)
+                    case .second: handle(.tap, time: time)
+                    }
+                })
+                .accessibilityAction(named: Text("Seek to Lyric")) { handle(.hold, time: time) }
+        }
+    }
+
+    private func handle(_ gesture: ImmersiveLyricsInteraction.Gesture, time: TimeInterval) {
+        switch profile.lyricsInteraction.action(for: gesture, time: time, offset: offset, interactive: scene == .active && !lyricsScrolling) {
+        case .controls: onControlsTap()
+        case .seek(let seconds): player.seek(to: seconds)
+        case .none: break
         }
     }
 

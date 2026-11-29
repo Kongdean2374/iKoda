@@ -118,6 +118,10 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
                 strings = plistlib.load(file)
             require("Visualization Diagnostics" in strings and "Fit Lyrics to Available Space" in strings,
                     "Missing Immersive Refinement localization resources")
+            if tuple(map(int, version.split("."))) >= (0, 8, 2):
+                require(all(key in strings for key in ("PCM Oscilloscope", "Rolling Amplitude",
+                                                       "Segmented LED", "Lyric Interaction")),
+                        "Missing Audio Visualization Overhaul localization resources")
     localized_file(app, "InfoPlist.strings")
     core = list(app.rglob("KodaCore_KodaCore.bundle"))
     require(len(core) == 1, "Expected one packaged KodaCore resource bundle")
