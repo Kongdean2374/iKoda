@@ -389,6 +389,7 @@ private final class SpectrumPainter {
         let green = CGMutablePath(), yellow = CGMutablePath(), red = CGMutablePath()
         let led = profile.spectrum == .led
         let ring = profile.spectrum == .ring
+        if ring { context.setLineWidth(min(profile.lineWeight, circumference / Double(columns) * 0.68)) }
         let arcPaths = ring && bandLimit >= 96 ? colors.ringColors.map { _ in CGMutablePath() } : []
         for index in 0..<columns {
             let bucket = spectrumIndex(index, count: columns, profile: profile)
@@ -519,6 +520,7 @@ private final class SpectrumPainter {
         let start = end - frames
         var cursor = 0
         let top = CGMutablePath(), under = CGMutablePath()
+        let outline = CGMutablePath()
         var curve = [(CGFloat, CGFloat, CGFloat)]()
         let mirror = profile.spectrum == .mirrored || options.historySymmetric
         let split = profile.spectrum == .mirrored ? options.symmetry : 0.5
@@ -535,9 +537,10 @@ private final class SpectrumPainter {
             let second = options.historyUsesPeak ? next.peak : next.rms
             let energy = first + (second - first) * progress
             let rangeHeight = Double(AudioVisualizationDisplay.energyHeight(energy, range: range, gainDB: gain))
-            if rangeHeight >= 0.98 { result.upper += 1 }
-            if rangeHeight < 0.001 { result.lowEnergy += 1 }
-            let height = rect.height * rangeHeight * profile.amplitude
+            let amplitudeHeight = pow(rangeHeight, 2.4)
+            if amplitudeHeight >= 0.98 { result.upper += 1 }
+            if amplitudeHeight < 0.001 { result.lowEnergy += 1 }
+            let height = rect.height * amplitudeHeight * profile.amplitude
             let horizontal = options.reverseHistory ? 1 - offset : offset
             let x = rect.minX + rect.width * horizontal
             let center = mirror ? rect.midY : rect.maxY - 1
@@ -555,15 +558,37 @@ private final class SpectrumPainter {
             }
         }
         if let start = curve.first, let last = curve.last {
+            func appendEdge(_ points: [CGPoint], to path: CGMutablePath) {
+                guard var previous = points.first else { return }
+                for point in points.dropFirst() {
+                    let middle = CGPoint(x: (previous.x + point.x) / 2, y: (previous.y + point.y) / 2)
+                    path.addQuadCurve(to: middle, control: previous)
+                    previous = point
+                }
+                path.addLine(to: previous)
+            }
+            let upper = curve.map { CGPoint(x: $0.0, y: $0.1) }
+            let lower = curve.reversed().map { CGPoint(x: $0.0, y: $0.2) }
             top.move(to: CGPoint(x: start.0, y: start.1))
-            for point in curve.dropFirst() { top.addLine(to: CGPoint(x: point.0, y: point.1)) }
+            appendEdge(upper, to: top)
             top.addLine(to: CGPoint(x: last.0, y: last.2))
-            for point in curve.reversed() { top.addLine(to: CGPoint(x: point.0, y: point.2)) }
+            appendEdge(lower, to: top)
             top.closeSubpath()
+            outline.move(to: CGPoint(x: start.0, y: start.1))
+            appendEdge(upper, to: outline)
+            if mirror {
+                outline.move(to: CGPoint(x: last.0, y: last.2))
+                appendEdge(lower, to: outline)
+            }
         }
-        context.setAlpha(profile.spectrumOpacity * Double(waveOpacity))
+        let opacity = profile.spectrumOpacity * Double(waveOpacity)
+        context.setAlpha(opacity * (outline.isEmpty ? 1 : 0.26))
         if options.centerLine { centerLine(in: context, rect: rect, color: colors.color) }
-        paint(top, in: context, rect: rect, color: colors.color, gradient: colors.gradient, glow: glow)
+        paint(top, in: context, rect: rect, color: colors.color, gradient: colors.gradient, glow: outline.isEmpty ? glow : 0)
+        if !outline.isEmpty {
+            context.setAlpha(opacity)
+            paint(outline, in: context, rect: rect, color: colors.color, gradient: colors.gradient, stroke: true, glow: glow)
+        }
         if options.historyLayers && glow > 0 {
             context.setAlpha(profile.spectrumOpacity * glow * Double(waveOpacity))
             paint(under, in: context, rect: rect, color: colors.color, stroke: true)

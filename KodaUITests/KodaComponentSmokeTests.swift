@@ -1059,6 +1059,8 @@ final class KodaComponentSmokeTests: XCTestCase {
             openPage("spectrum")
             choose("immersive.settings.visualizationType", type)
             if index == 0 { choose("immersive.settings.visualizationDensity", "32") }
+            if index == 1 { choose("immersive.settings.visualizationDensity", "Automatic") }
+            if index == 4 { choose("immersive.settings.visualizationDensity", "128") }
             app.buttons["immersive.settings.done"].tap()
             XCTAssertTrue(spectrum.waitForExistence(timeout: 5))
             XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")

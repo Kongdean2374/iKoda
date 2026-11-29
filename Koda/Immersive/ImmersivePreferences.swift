@@ -169,7 +169,7 @@ struct ImmersiveVisualizationOptions: Codable, Equatable {
     var scopeTrigger = true
     var historySeconds = 1.0
     var reverseHistory = false
-    var historyUsesPeak = true
+    var historyUsesPeak = false
     var historyBars = false
     var historySymmetric = true
     var historyLayers = true
