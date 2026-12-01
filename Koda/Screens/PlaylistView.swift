@@ -11,11 +11,13 @@ struct PlaylistView: View {
     @State private var songs: [Song] = []
     @State private var continuation: String?
     @State private var loadedContinuations: Set<String> = []
+    @State private var playbackCheckpoint: PlaylistQueueLoader.Checkpoint?
     @State private var loadingMore = false
     @State private var palette = PaletteModel()
     @State private var toolbox: PlaylistToolboxRequest?
     @State private var showsFlow = false
     @State private var showsManagement = false
+    @State private var showsLoadingDiagnostics = false
     @State private var cloudSnapshot: CloudPlaylistSnapshot?
     @State private var loadError: String?
     @State private var refreshing = false
@@ -34,6 +36,11 @@ struct PlaylistView: View {
         .sheet(item: $toolbox) { PlaylistToolboxView(request: $0).appEnvironment(app) }
         .sheet(isPresented: $showsFlow) { KodaFlowView(playlist: cloudSnapshot?.playlist ?? summary).appEnvironment(app) }
         .sheet(isPresented: $showsManagement) { CloudPlaylistManagementView(playlist: cloudSnapshot?.playlist ?? summary).appEnvironment(app) }
+        .sheet(isPresented: $showsLoadingDiagnostics) {
+            PlaylistIntegritySheet(report: player.playlistLoadReport.flatMap {
+                $0.sourceID == summary.id ? $0 : nil
+            }, snapshot: playbackCheckpoint, title: summary.title)
+        }
         .refreshable { await load() }
         .onAppear { hydrateCachedSnapshot() }
         .onChange(of: app.cloudPlaylists.snapshots[cloudID]?.fetchedAt) { _, _ in
@@ -187,7 +194,7 @@ struct PlaylistView: View {
         // The player owns the remaining pages. Scrolling and this view's lifetime do not
         // determine the candidate pool; shuffle chooses its first song after all pages load.
         player.playPlaylist(songs, continuation: continuation, shuffled: shuffled, sourceID: summary.id,
-                            completedPageTokens: loadedContinuations)
+                            completedPageTokens: loadedContinuations, checkpoint: playbackCheckpoint)
     }
 
     private var toolboxActions: some View {
@@ -202,6 +209,7 @@ struct PlaylistView: View {
             }
             Button("Select Songs", systemImage: "checklist") { openToolbox(checksDuplicates: false) }
             Button("Check Duplicate Songs", systemImage: "square.on.square") { openToolbox(checksDuplicates: true) }
+            Button("Playlist Loading Diagnostics", systemImage: "list.clipboard") { showsLoadingDiagnostics = true }
             Divider()
         }
         .disabled(state.value == nil || loadingMore)
@@ -209,7 +217,7 @@ struct PlaylistView: View {
 
     private func openToolbox(checksDuplicates: Bool) {
         guard state.value != nil, !loadingMore else { return }
-        let checkpoint = PlaylistQueueLoader.Checkpoint(
+        let checkpoint = playbackCheckpoint ?? PlaylistQueueLoader.Checkpoint(
             firstPage: .init(songs: songs, continuation: continuation), completedTokens: loadedContinuations)
         toolbox = PlaylistToolboxRequest(source: .online(state.value?.playlist ?? summary, checkpoint),
             checksDuplicates: checksDuplicates, onCheckpoint: { loaded in
@@ -218,19 +226,20 @@ struct PlaylistView: View {
                 songs = loaded.songs
                 continuation = loaded.continuation
                 loadedContinuations = loaded.completedPageTokens
+                playbackCheckpoint = loaded
             })
     }
 
     private func play(startAt index: Int) {
         guard state.value != nil else { return }
         player.playPlaylist(songs, continuation: continuation, startAt: index, sourceID: summary.id,
-                            completedPageTokens: loadedContinuations)
+                            completedPageTokens: loadedContinuations, checkpoint: playbackCheckpoint)
     }
 
     private func enqueue(playNext: Bool) {
         guard state.value != nil else { return }
         player.enqueuePlaylist(songs, continuation: continuation, playNext: playNext, sourceID: summary.id,
-                               completedPageTokens: loadedContinuations)
+                               completedPageTokens: loadedContinuations, checkpoint: playbackCheckpoint)
     }
 
     @ViewBuilder private var cloudFeedback: some View {
@@ -264,6 +273,7 @@ struct PlaylistView: View {
 
     private func apply(_ snapshot: CloudPlaylistSnapshot) {
         cloudSnapshot = snapshot
+        playbackCheckpoint = snapshot.playbackCheckpoint
         songs = snapshot.songs; continuation = nil; loadedContinuations = []
         state = .loaded(snapshot.page)
     }
@@ -282,7 +292,7 @@ struct PlaylistView: View {
         guard displayedProfileID != profileID else { return }
         displayedProfileID = profileID
         loadGeneration = UUID(); state = .loading; songs = []; cloudSnapshot = nil
-        continuation = nil; loadedContinuations = []; loadingMore = false
+        continuation = nil; loadedContinuations = []; loadingMore = false; playbackCheckpoint = nil
         loadError = nil; refreshing = false
     }
 
@@ -315,6 +325,8 @@ struct PlaylistView: View {
                 let page = try await app.music.playlistFreshForPlayback(summary.id)
                 guard !Task.isCancelled, expected == app.roster.activeID, token == loadGeneration else { return }
                 songs = page.songs; continuation = page.continuation; loadedContinuations = []; cloudSnapshot = nil
+                playbackCheckpoint = .init(firstPage: page.trackPage ?? .init(songs: page.songs, continuation: page.continuation,
+                                                                              title: page.playlist.title))
                 state = .loaded(page)
                 if summary.artwork == nil { await palette.load(page.playlist.artwork) }
             }
@@ -362,13 +374,21 @@ struct PlaylistView: View {
         loadingMore = true
         let expected = app.roster.activeID, generation = loadGeneration
         defer { loadingMore = false }
-        guard let page = try? await app.music.playlistMoreForPlayback(token), !Task.isCancelled,
-              continuation == token, expected == app.roster.activeID, generation == loadGeneration else { return }
-        // A repeated cursor is a failed page, never proof of a complete playlist. Keep the
-        // valid prefix/cursor so playback preparation can report the failure without truncation.
-        if let next = page.continuation, next == token || loadedContinuations.contains(next) { return }
-        songs += page.songs
-        loadedContinuations.insert(token)
-        continuation = page.continuation
+        do {
+            let page = try await app.music.playlistMoreForPlayback(token)
+            guard !Task.isCancelled, continuation == token, expected == app.roster.activeID,
+                  generation == loadGeneration else { return }
+            var checkpoint = playbackCheckpoint ?? .init(firstPage: .init(songs: songs, continuation: continuation),
+                                                          completedTokens: loadedContinuations)
+            try checkpoint.append(page, requestedToken: token)
+            playbackCheckpoint = checkpoint
+            songs = checkpoint.songs
+            loadedContinuations = checkpoint.completedPageTokens
+            continuation = checkpoint.continuation
+            loadError = nil
+        } catch {
+            guard !Task.isCancelled, expected == app.roster.activeID, generation == loadGeneration else { return }
+            loadError = playlistToolboxErrorMessage(error)
+        }
     }
 }

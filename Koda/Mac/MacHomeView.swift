@@ -166,7 +166,8 @@ struct MacHomeView: View {
         if let snapshot = app.cloudPlaylists.cachedSnapshot(id: playlist.id) {
             // A complete source remains a complete shuffle pool, including after a
             // cold launch. Refresh only updates the cache for the next explicit play.
-            player.playPlaylist(snapshot.songs, continuation: nil, shuffled: shuffled, sourceID: snapshot.id)
+            player.playPlaylist(snapshot.songs, continuation: nil, shuffled: shuffled, sourceID: snapshot.id,
+                                checkpoint: snapshot.playbackCheckpoint)
             guard let scope = app.cloudPlaylists.captureScope() else { return }
             Task {
                 _ = try? await app.cloudPlaylists.loadSnapshot(id: snapshot.id, force: false, expectedScope: scope)

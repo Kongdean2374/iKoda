@@ -41,9 +41,19 @@ final class QueueSnapshotWriter: @unchecked Sendable {
     /// finishes before reserve() returns, or is rejected here; it cannot overwrite this
     /// commit later. Only the small, already encoded file write holds the lock.
     @discardableResult
-    func write(_ data: Data, version: Version, to file: URL) throws -> Bool {
-        try lock.withLock {
+    func write(_ data: Data, version: Version, to file: URL, backup: URL? = nil,
+               validate: ((Data) throws -> Void)? = nil) throws -> Bool {
+        guard isCurrent(version) else { return false }
+        try validate?(data)
+        var previous: Data?
+        if backup != nil, let validate, FileManager.default.fileExists(atPath: file.path) {
+            let candidate = try Data(contentsOf: file)
+            if (try? validate(candidate)) != nil { previous = candidate }
+        }
+        return try lock.withLock {
             guard accepts(version) else { return false }
+            // A corrupt primary never replaces the existing known-good backup.
+            if let backup, let previous { try writeFile(previous, backup) }
             try writeFile(data, file)
             committed = version.sequence
             return true

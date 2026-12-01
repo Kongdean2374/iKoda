@@ -58,12 +58,18 @@ struct QueueRestorationTests {
         #expect(Set(restored.queue.items.map(\.song.id)) == Set(source.map(\.id)))
         var nextCycle = restored.queue
         var visited: Set<UUID> = []
-        for _ in 0..<600 {
-            if let item = nextCycle.advance(automatic: true) { visited.insert(item.id) }
+        let remaining = Set(saved.upcoming.map(\.id))
+        for _ in remaining {
+            if let item = nextCycle.advance(automatic: true) { #expect(visited.insert(item.id).inserted) }
             nextCycle.trimHistory(keeping: Player.historyLimit)
         }
-        #expect(visited == Set(saved.items.map(\.id)))
-        #expect(nextCycle.items == saved.items)
+        #expect(visited == remaining)
+        #expect(nextCycle.items == saved.items, "Restoring and finishing the current round must not reshuffle early")
+        #expect(nextCycle.prepareNextCycle())
+        #expect(nextCycle.advance(automatic: true) != nil)
+        #expect(nextCycle.session?.cycleNumber == 2)
+        #expect(Set(nextCycle.items.map(\.id)) == Set(saved.items.map(\.id)))
+        #expect(nextCycle.items != saved.items)
     }
 
     @Test func aFiniteCollectionKeepsEveryOccurrenceAcrossRepeatedCycles() throws {
@@ -77,7 +83,10 @@ struct QueueRestorationTests {
             queue.advance(automatic: true)
             queue.trimHistory(keeping: 100)
         }
-        #expect(queue.items == original)
+        #expect(Set(queue.items.map(\.id)) == Set(original.map(\.id)))
+        #expect(queue.items.count == original.count)
+        #expect(queue.items != original)
+        #expect(queue.session?.cycleNumber == 3)
         let restored = try JSONDecoder().decode(PlayQueue.self, from: JSONEncoder().encode(queue))
         #expect(restored == queue)
         queue.setShuffle(false)

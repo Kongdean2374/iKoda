@@ -91,6 +91,14 @@ public struct CloudPlaylistSnapshot: Codable, Equatable, Sendable {
         description = try values.decodeIfPresent(String.self, forKey: .description)
     }
 
+    public var playbackCheckpoint: PlaylistQueueLoader.Checkpoint {
+        let unavailable = unavailableRows.map {
+            UnavailablePlaylistOccurrence(videoID: $0.videoID, title: "", sourceOccurrenceID: $0.setVideoID)
+        }
+        return .init(firstPage: .init(songs: songs, continuation: nil, unavailable: unavailable,
+                                     sourceOccurrenceIDs: Set(occurrenceIDs), title: playlist.title))
+    }
+
     var occurrenceIDs: [String] { rows.compactMap(\.setVideoID) + unavailableRows.compactMap(\.setVideoID) }
     var knownVideoIDs: [String] { songs.map(\.id) + unavailableRows.compactMap(\.videoID) }
 

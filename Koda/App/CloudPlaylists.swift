@@ -50,6 +50,8 @@ final class CloudPlaylistCoordinator {
     private(set) var lastRefreshed: Date?
     private(set) var isFromCache = false
     private(set) var isCatalogComplete = false
+    private(set) var lastCatalogRead: CloudPlaylistCatalogResult?
+    private(set) var catalogFailedAt: Date?
     private(set) var operation: CloudPlaylistOperationState?
     private(set) var readProgress: [String: Int] = [:]
     private(set) var snapshotErrors: [String: String] = [:]
@@ -61,7 +63,6 @@ final class CloudPlaylistCoordinator {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored private var restoration: Task<Void, Never>?
     @ObservationIgnored private var catalogTask: Task<Void, Never>?
-    @ObservationIgnored private var catalogFailedAt: Date?
     @ObservationIgnored private var snapshotTasks: [String: (id: UUID, task: Task<CloudPlaylistSnapshot, Error>)] = [:]
     @ObservationIgnored private var snapshotFailedAt: [String: Date] = [:]
     @ObservationIgnored private var snapshotFailures: [String: Error] = [:]
@@ -182,7 +183,7 @@ final class CloudPlaylistCoordinator {
         authoritativeCatalogIDs = []; isCatalogComplete = false
         snapshotFailedAt = [:]; snapshotFailures = [:]; catalogFailedAt = nil
         checkpoint = nil; operation = nil; damagedReceipt = false
-        isRefreshing = false; refreshError = nil; lastRefreshed = nil; isFromCache = false
+        isRefreshing = false; refreshError = nil; lastRefreshed = nil; isFromCache = false; lastCatalogRead = nil
         #if DEBUG
         testingTransport = nil; testingCatalog = nil; testingLike = nil; testingDirectory = nil
         testingCatalogReader = nil; catalogRequestCount = 0; snapshotRequestCounts = [:]
@@ -245,11 +246,13 @@ final class CloudPlaylistCoordinator {
                     // Commit before releasing accountWork. Otherwise a newer save
                     // could be sent and removed from pending before this older
                     // catalog is merged into Library.
+                    self.lastCatalogRead = result
                     if result.isComplete {
                         self.applyCatalog(result.playlists, for: profileID)
                     } else {
                         self.catalog = result.mergingForDisplay(previous: self.catalog)
                         self.isCatalogComplete = false
+                        self.isFromCache = self.lastRefreshed != nil
                         self.catalogFailedAt = Date()
                         self.refreshError = result.displayMessage
                     }
@@ -259,6 +262,8 @@ final class CloudPlaylistCoordinator {
                 guard self.isCurrent(profileID, generation), self.catalogRevision == revision else { return }
                 if !(error is CancellationError) {
                     self.catalogFailedAt = Date()
+                    self.lastCatalogRead = nil
+                    self.isFromCache = self.lastRefreshed != nil
                     self.refreshError = Self.message(error)
                 }
             }

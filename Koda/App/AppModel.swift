@@ -119,7 +119,13 @@ final class AppModel {
     }
 
     init() {
-        let directory = URL.applicationSupportDirectory.appending(path: "Koda")
+        var directory = URL.applicationSupportDirectory.appending(path: "Koda")
+        #if DEBUG
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-KodaUITestQueueSession=") }),
+           let id = UUID(uuidString: String(argument.dropFirst("-KodaUITestQueueSession=".count))) {
+            directory = directory.appending(path: "UITest-" + id.uuidString)
+        }
+        #endif
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let keychain = AccountKeychain(directory: directory)
         self.keychain = keychain
@@ -261,6 +267,7 @@ final class AppModel {
             return !player.ownsAudioSession && !videos.ownsAudioSession && !VoiceSearch.ownsAudioSession
         }
         setArtworkSessionFinished(player.isPlaybackSessionFinished)
+        player.playbackProfileID = roster.activeID
         lyricsTranslation.setProfile(roster.folder(for: roster.activeID))
         lyricsPreparation.start()
         Task(priority: .utility) { [lyricsTranslation] in
@@ -310,6 +317,7 @@ final class AppModel {
         library.open(directory: roster.folder(for: id))
         home = HomeModel(profile: id)
         roster.setActive(id)
+        player.playbackProfileID = id
         lyricsTranslation.setProfile(roster.folder(for: id))
         moveSession(from: leaving, to: profile)
     }

@@ -11,25 +11,43 @@ public enum CloudPlaylistCatalogIssue: Codable, Equatable, Sendable {
     case pageRequestFailed
 }
 
+public struct CloudPlaylistCatalogDiagnostics: Sendable, Equatable {
+    public internal(set) var successfulPages = 0
+    public internal(set) var failedPages = 0
+    public internal(set) var retries = 0
+    public internal(set) var recognizedCards = 0
+    public internal(set) var podcastCards = 0
+    public internal(set) var systemCards = 0
+    public internal(set) var unknownCards = 0
+    public internal(set) var hasNextPage = false
+
+    public init() {}
+}
+
 /// A directory for browsing. Only a complete result may replace an authoritative
 /// cache; partial results may contribute known remote IDs without deleting old ones.
 public struct CloudPlaylistCatalogResult: Sendable, Equatable {
     public var playlists: [PlaylistSummary]
     public var issues: [CloudPlaylistCatalogIssue]
     public var fetchedAt: Date
+    public var diagnostics: CloudPlaylistCatalogDiagnostics
     public var isComplete: Bool { issues.isEmpty }
 
-    public init(playlists: [PlaylistSummary], issues: [CloudPlaylistCatalogIssue] = [], fetchedAt: Date = Date()) {
+    public init(playlists: [PlaylistSummary], issues: [CloudPlaylistCatalogIssue] = [], fetchedAt: Date = Date(),
+                diagnostics: CloudPlaylistCatalogDiagnostics = .init()) {
         self.playlists = playlists
         self.issues = issues
         self.fetchedAt = fetchedAt
+        self.diagnostics = diagnostics
     }
 
     public var displayMessage: String? {
         guard !isComplete else { return nil }
-        return NSLocalizedString("Some cloud playlists could not be loaded. Your existing playlists have been kept. Refresh to try again.",
-                                 bundle: KodaLocalization.bundle, comment: "")
+        return issues.first?.localizedDescription
     }
+
+    public var issueDescriptions: [String] { issues.map(\.localizedDescription) }
+
 
     /// Keeps stale-but-known cards on a partial refresh, while updating metadata for
     /// IDs successfully read this time. Callers must not treat this merge as synced.
@@ -44,6 +62,8 @@ struct CloudPlaylistCatalogPage: Sendable {
     var playlists: [PlaylistSummary]
     var continuation: String?
     var issues: [CloudPlaylistCatalogIssue] = []
+    var podcastCards = 0
+    var systemCards = 0
 }
 
 enum CloudPlaylistCatalogLoader {
@@ -61,38 +81,75 @@ enum CloudPlaylistCatalogLoader {
         var issues: [CloudPlaylistCatalogIssue] = []
         var cursor: String?
         var seenCursors = Set<String>()
+        var diagnostics = CloudPlaylistCatalogDiagnostics()
+        func result() -> CloudPlaylistCatalogResult {
+            .init(playlists: playlists, issues: issues, diagnostics: diagnostics)
+        }
         guard limits.maxPages > 0, limits.maxPlaylists > 0 else {
             return .init(playlists: [], issues: [.pageLimitReached])
         }
         for pageNumber in 0..<limits.maxPages {
             try Task.checkCancellation()
             let page: CloudPlaylistCatalogPage
-            do { page = try await fetch(cursor) }
+            do {
+                do { page = try await fetch(cursor) }
+                catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+                    try Task.checkCancellation()
+                    diagnostics.retries += 1
+                    try await Task.sleep(for: .milliseconds(350))
+                    page = try await fetch(cursor)
+                }
+            }
             catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
                 if let musicError = error as? MusicError, case .signedOut = musicError { throw error }
                 guard pageNumber > 0 else { throw error }
                 issues.append(.pageRequestFailed)
-                return .init(playlists: playlists, issues: issues)
+                diagnostics.failedPages += 1
+                return result()
             }
             try Task.checkCancellation()
             issues += page.issues
+            diagnostics.successfulPages += 1
+            diagnostics.recognizedCards += page.playlists.count
+            diagnostics.podcastCards += page.podcastCards
+            diagnostics.systemCards += page.systemCards
+            for issue in page.issues {
+                if case .unrecognizedEntries(let count) = issue { diagnostics.unknownCards += count }
+            }
+            diagnostics.hasNextPage = page.continuation != nil
             for playlist in page.playlists where knownIDs.insert(playlist.id).inserted {
                 guard playlists.count < limits.maxPlaylists else {
                     issues.append(.playlistLimitReached)
-                    return .init(playlists: playlists, issues: issues)
+                    return result()
                 }
                 playlists.append(playlist)
             }
-            guard let next = page.continuation else { return .init(playlists: playlists, issues: issues) }
+            guard let next = page.continuation else { return result() }
             guard next != cursor, seenCursors.insert(next).inserted else {
                 issues.append(.repeatedContinuation)
-                return .init(playlists: playlists, issues: issues)
+                return result()
             }
             cursor = next
         }
         issues.append(.pageLimitReached)
-        return .init(playlists: playlists, issues: issues)
+        return result()
+    }
+}
+
+
+extension CloudPlaylistCatalogIssue: LocalizedError {
+    public var errorDescription: String? {
+        let key: String
+        switch self {
+        case .unrecognizedPage: key = "YouTube returned an unrecognized cloud playlist page."
+        case .unrecognizedEntries: key = "Some cloud playlist entries could not be identified."
+        case .invalidContinuation: key = "The cloud playlist catalog returned invalid pagination."
+        case .repeatedContinuation: key = "The cloud playlist catalog repeated a page."
+        case .pageLimitReached, .playlistLimitReached: key = "The cloud playlist catalog exceeded its safe loading limit."
+        case .pageRequestFailed: key = "A cloud playlist page could not be retrieved."
+        }
+        return NSLocalizedString(key, bundle: KodaLocalization.bundle, comment: "")
     }
 }
