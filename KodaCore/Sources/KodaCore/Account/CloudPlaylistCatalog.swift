@@ -74,7 +74,7 @@ enum CloudPlaylistCatalogLoader {
 
     /// One traversal, even when an unfamiliar control/card is encountered. Known
     /// cursors are followed; a late failure returns what was read with partial status.
-    static func load(limits: Limits = .init(),
+    static func load(limits: Limits = .init(), retryNetworkError: Bool = false,
                      fetch: @Sendable (String?) async throws -> CloudPlaylistCatalogPage) async throws -> CloudPlaylistCatalogResult {
         var playlists: [PlaylistSummary] = []
         var knownIDs = Set<String>()
@@ -93,7 +93,7 @@ enum CloudPlaylistCatalogLoader {
             let page: CloudPlaylistCatalogPage
             do {
                 do { page = try await fetch(cursor) }
-                catch let error as URLError where [.timedOut, .networkConnectionLost].contains(error.code) {
+                catch where mayRetry(error, retryNetworkError: retryNetworkError) {
                     try Task.checkCancellation()
                     diagnostics.retries += 1
                     try await Task.sleep(for: .milliseconds(350))
@@ -136,8 +136,13 @@ enum CloudPlaylistCatalogLoader {
         issues.append(.pageLimitReached)
         return result()
     }
+    private static func mayRetry(_ error: Error, retryNetworkError: Bool) -> Bool {
+        if let network = error as? URLError { return [.timedOut, .networkConnectionLost].contains(network.code) }
+        guard retryNetworkError, let music = error as? MusicError else { return false }
+        if case .network = music { return true }
+        return false
+    }
 }
-
 
 extension CloudPlaylistCatalogIssue: LocalizedError {
     public var errorDescription: String? {

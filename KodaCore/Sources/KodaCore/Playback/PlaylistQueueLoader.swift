@@ -57,7 +57,7 @@ public enum PlaylistQueueLoader {
         /// successfully consumed continuation tokens when available so cycles into the browsed
         /// prefix and the full page budget are checked. Without that history, the prefix counts
         /// as one known batch; its entire song count is always checked against limits.
-        public init(firstPage: Page, completedTokens: Set<String> = []) {
+        public init(firstPage: Page, completedTokens: Set<String> = [], verifiedPageCount: Int? = nil) {
             songs = firstPage.songs
             unavailable = firstPage.unavailable
             expectedCount = firstPage.expectedCount
@@ -65,7 +65,7 @@ public enum PlaylistQueueLoader {
             sourceOccurrenceIDs = firstPage.sourceOccurrenceIDs
             continuation = firstPage.continuation?.isEmpty == true ? nil : firstPage.continuation
             self.completedTokens = completedTokens
-            pagesLoaded = 1 + completedTokens.count
+            pagesLoaded = max(1 + completedTokens.count, verifiedPageCount ?? 1)
             hasFirstPage = true
         }
 
@@ -218,7 +218,7 @@ public struct PlaylistLoadReport: Equatable, Sendable {
     public let pages: Int
     public let playable: Int
     public let unavailable: Int
-    public let expected: Int?
+    public private(set) var expected: Int?
     public let hasNextPage: Bool
     public let retries: Int
     public private(set) var failure: Failure?
@@ -240,7 +240,10 @@ public struct PlaylistLoadReport: Equatable, Sendable {
         case .unrecognizedPage: failure = .unrecognizedPage
         case .duplicateSourceOccurrence: failure = .occurrence
         case .repeatedContinuation: failure = .repeatedPage
-        case .sourceCountMismatch(_, let loaded): failure = .countMismatch; returnedCount = loaded
+        case .sourceCountMismatch(let wanted, let loaded):
+            failure = .countMismatch
+            expected = wanted
+            returnedCount = loaded
         case .pageLimitExceeded, .songLimitExceeded: failure = .limit
         case .invalidCheckpoint, .invalidLimits: failure = .invalidState
         case nil: failure = .request

@@ -448,7 +448,7 @@ public final class Player {
     // AutoMix
     private struct PlanKey: Equatable {
         var from: UUID
-        var to: UUID
+        var target: PlayQueue.NextTarget
         /// The rate the outgoing song plays at, which the plan's tempo match is made for.
         var outgoingRate: Double
     }
@@ -1476,7 +1476,7 @@ public final class Player {
         timeAnchor = TimeAnchor(position: position, date: Date(), rate: 0)
         updateNowPlaying()
         prepareCycleForPlayback()
-        persistQueue()
+        let snapshotWrite = persistQueue()
         if wantsToPlay && !interruption.isInterrupted && !activateAudioSession() {
             recordDiagnostic(.streamInitializationFailed, reason: .serviceUnavailable)
             applyRecovery(.stop(.serviceUnavailable), position: position)
@@ -1487,6 +1487,11 @@ public final class Player {
         loadTask?.cancel()
         loadTask = Task {
             do {
+                // Audio begins after the already submitted structural write settles.
+                // A storage error is reported and may still permit playback.
+                await snapshotWrite?.value
+                guard !Task.isCancelled, token == generation, queue.current?.id == item.id,
+                      !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
                 if refreshStream {
                     await music.invalidateStream(item.song.id)
                     guard !Task.isCancelled, token == generation, queue.current?.id == item.id,
@@ -1880,7 +1885,7 @@ public final class Player {
               let id = occurrences[ObjectIdentifier(item)], item.forwardPlaybackEndTime.isValid else { return }
         let end = item.forwardPlaybackEndTime.seconds
         if autoMix {
-            if let entry = autoMixPlan, entry.key.from == id, standby?.id == entry.key.to, entry.key.outgoingRate == heardRate,
+            if let entry = autoMixPlan, entry.key.from == id, entry.key.target == queue.nextTarget(automatic: true), entry.key.outgoingRate == heardRate,
                item.currentTime().seconds < entry.plan.cue - Self.autoMixLead {
                 let moment = max(0.1, entry.plan.cue - Self.autoMixLead)
                 let at = NSValue(time: CMTime(seconds: moment, preferredTimescale: 600))
@@ -1913,7 +1918,7 @@ public final class Player {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         guard usesStandby, wantsToPlay, !stopsAtEndOfSong,
               let item = avPlayer.currentItem, occurrences[ObjectIdentifier(item)] == id, queue.current?.id == id,
-              let standby, standby.id == queue.peekNext(automatic: true)?.id else { return }
+              let standby, preparedTarget(for: standby.item) != nil else { return }
         if autoMix { AutoMixLog.note("no plan in time for \(queue.current?.song.title ?? "?"): plain \(crossfadeDuration.s1) s crossfade") }
         let left = item.forwardPlaybackEndTime.seconds - item.currentTime().seconds
         let fade = min(crossfadeDuration, max(1, left))
@@ -2085,6 +2090,11 @@ public final class Player {
         return made
     }
 
+    private func preparedTarget(for item: AVPlayerItem) -> PlayQueue.NextTarget? {
+        guard let target = preloaded[ObjectIdentifier(item)], target == queue.nextTarget(automatic: true) else { return nil }
+        return target
+    }
+
     /// Measure the current song and the one on standby, then plan the handover between them
     /// and arm it. Until it's ready the plain crossfade stays armed.
     private func planAutoMix() {
@@ -2093,7 +2103,8 @@ public final class Player {
               let fromId = occurrences[ObjectIdentifier(item)], let from = queue.current, from.id == fromId,
               let next = standby, let to = queue.peekNext(automatic: true), to.id == next.id,
               let fromStream = currentStream, fromStream.videoId == from.song.id else { return }
-        let key = PlanKey(from: fromId, to: next.id, outgoingRate: heardRate)
+        guard let target = preparedTarget(for: next.item) else { return }
+        let key = PlanKey(from: fromId, target: target, outgoingRate: heardRate)
         if autoMixPlan?.key == key || planning == key { return }
         planning = key
         let analyzer = autoMixAnalyzer()
@@ -2108,7 +2119,8 @@ public final class Player {
             let (a, b) = await (outgoing, incoming)
             if planning == key { planning = nil }
             guard !Task.isCancelled, !isPlaybackSessionFinished, !evaluateSleepTimer(),
-                  autoMix, queue.current?.id == fromId, standby?.id == next.id else { return }
+                  autoMix, queue.current?.id == fromId, standby?.item === next.item,
+                  preparedTarget(for: next.item) == target else { return }
             guard let a, let b else {
                 AutoMixLog.note("plan \(from.song.title) → \(to.song.title): no measurements, plain crossfade")
                 return
@@ -2125,7 +2137,8 @@ public final class Player {
                 await player.seek(to: CMTime(seconds: plan.inStart, preferredTimescale: 48_000), toleranceBefore: .zero, toleranceAfter: .zero)
             }
             guard !Task.isCancelled, !isPlaybackSessionFinished, !evaluateSleepTimer(),
-                  autoMix, queue.current?.id == fromId, standby?.id == next.id else { return }
+                  autoMix, queue.current?.id == fromId, standby?.item === next.item,
+                  preparedTarget(for: next.item) == target else { return }
             if player.status == .readyToPlay, player.rate == 0 {
                 player.preroll(atRate: Float(plan.rate * key.outgoingRate)) { ready in
                     if !ready { AutoMixLog.note("preroll of \(to.song.title) didn't finish") }
@@ -2146,7 +2159,8 @@ public final class Player {
         guard autoMix, wantsToPlay, !stopsAtEndOfSong, let item = avPlayer.currentItem,
               occurrences[ObjectIdentifier(item)] == id, queue.current?.id == id,
               let next = standby, let to = queue.peekNext(automatic: true), next.id == to.id,
-              let entry = autoMixPlan, entry.key == PlanKey(from: id, to: next.id, outgoingRate: heardRate) else {
+              let target = preparedTarget(for: next.item), let entry = autoMixPlan,
+              entry.key == PlanKey(from: id, target: target, outgoingRate: heardRate) else {
             AutoMixLog.note("cue reached but the queue moved on; no transition")
             return
         }
@@ -2206,6 +2220,7 @@ public final class Player {
         currentItemChanged(ObjectIdentifier(next.item))
         // It starts at its entry point, not at zero.
         timeAnchor = TimeAnchor(position: plan.inStart, date: Date().addingTimeInterval(max(0, wait)), rate: playerRate)
+        persistPlaybackPosition(at: plan.inStart)
         updateNowPlaying()
         if plan.style != .gapless {
             let started = Date().addingTimeInterval(max(0, wait))
@@ -2535,6 +2550,12 @@ public final class Player {
             loadCurrent(at: position())
             return
         }
+        if let previous, ObjectIdentifier(previous) != item {
+            let finishedItem = ObjectIdentifier(previous)
+            occurrences[finishedItem] = nil
+            streamByItem[finishedItem] = nil
+            preloaded[finishedItem] = nil
+        }
         // Manual next already advances PlayQueue before AVQueuePlayer changes its item.
         // Metadata belongs to the actual AV item, not to whether that queue mutation was needed.
         if changedItem || startsFresh {
@@ -2600,7 +2621,8 @@ public final class Player {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         trace("itemEnded known=\(item.flatMap { occurrences[$0] } != nil) items=\(avPlayer.items().count)")
         guard phase == .ready, recovery.pending == nil, !recovery.waitingForNetwork,
-              let item, let id = occurrences[item], id == queue.current?.id else { return }
+              let item, let id = occurrences[item], id == queue.current?.id,
+              (avPlayer.currentItem ?? lastAVItem).map(ObjectIdentifier.init) == item else { return }
         if item == sleepEndItem, sleepTimerSongEnded(occurrenceID: id) { return }
         if sleepTimerState.plan != nil, stopsAtEndOfSong { return }
         if stopsAtEndOfSong {
@@ -2618,7 +2640,7 @@ public final class Player {
         }
         if avPlayer.items().contains(where: { ObjectIdentifier($0) != item && occurrences[ObjectIdentifier($0)] != nil }) { return }
         // Ended without a crossfade (seeked past it, or a short song): the standby song goes straight on.
-        if let standby, standby.id == queue.peekNext(automatic: true)?.id {
+        if let standby, preparedTarget(for: standby.item) != nil {
             occurrences[item] = nil
             switchToStandby(fading: 0)
             return
@@ -3259,13 +3281,14 @@ public final class Player {
 
     /// Structural commands submit immediately. Encoding, validation and normal writes
     /// run off the main actor. A new reservation supersedes previous queued work.
-    public func persistQueue() {
-        guard let queueFile, !unresolvedQueueFile || !queue.isEmpty else { return }
+    @discardableResult
+    public func persistQueue() -> Task<Void, Never>? {
+        guard let queueFile, !unresolvedQueueFile || !queue.isEmpty else { return nil }
         let version = queueSnapshotWriter.reserve()
         let saved = makeQueueSnapshot()
         let writer = queueSnapshotWriter
         let backup = queueBackupFile
-        Task.detached(priority: .utility) { [weak self] in
+        return Task.detached(priority: .utility) { [weak self] in
             let started = Date()
             let data: Data
             do { data = try JSONEncoder().encode(saved) }

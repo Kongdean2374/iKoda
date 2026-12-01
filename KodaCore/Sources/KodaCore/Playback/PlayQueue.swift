@@ -99,7 +99,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             // remain unretained. Songs already removed by an older build cannot be invented.
             retained = items.count <= Self.maximumRetainedCollectionCount ? available : []
         }
-        retainedCollectionOccurrenceIDs = retained.count <= Self.maximumRetainedCollectionCount ? retained : []
+        retainedCollectionOccurrenceIDs = hasSession || retained.count <= Self.maximumRetainedCollectionCount ? retained : []
         session = storedSession
         try validateSession()
     }
@@ -334,11 +334,11 @@ public struct PlayQueue: Codable, Sendable, Equatable {
 
     /// Reorder within the upcoming songs; offsets count from the first upcoming song, as a list of them does.
     public mutating func moveUpcoming(fromOffsets source: IndexSet, toOffset destination: Int) {
-        var upcoming = Array(upcoming)
+        var upcoming = Array(self.upcoming)
         let pending = Set(upcoming.map(\.id))
         let slots = items.indices.filter { pending.contains(items[$0].id) }
         let pivot = slots.firstIndex { $0 > (currentIndex ?? -1) } ?? 0
-        let orderedSlots = Array(slots[pivot...]) + slots[..<pivot]
+        let orderedSlots = Array(slots[pivot...]) + Array(slots[..<pivot])
         let valid = source.filter { upcoming.indices.contains($0) }
         guard !valid.isEmpty else { return }
         let moving = valid.map { upcoming[$0] }
@@ -395,7 +395,8 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     }
 
     public mutating func markCurrentFailed() {
-        session?.failedOccurrence = current?.id
+        let id = current?.id
+        session?.failedOccurrence = id
     }
 
     public mutating func clearCurrentFailure() {
@@ -414,6 +415,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         if automatic, repeatMode == .one { return currentIndex }
         if session != nil {
             if let pending = nextPendingIndex() { return pending }
+            if repeatMode == .one { return (currentIndex + 1) % items.count }
             if repeatMode == .all {
                 if let first = session?.nextCycle?.order.first { return items.firstIndex { $0.id == first } }
                 return items.firstIndex { retainedCollectionOccurrenceIDs.contains($0.id) }
@@ -498,8 +500,8 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             currentIndex = next
             return current
         }
-        if repeatMode == .one {
-            selectExplicitly(0)
+        if repeatMode == .one, let next = nextIndex(automatic: false) {
+            selectExplicitly(next)
             return current
         }
         guard repeatMode == .all else { return nil }

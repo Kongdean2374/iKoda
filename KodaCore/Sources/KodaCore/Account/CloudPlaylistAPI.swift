@@ -86,7 +86,7 @@ extension YouTubeMusic {
                 metadata = page
                 expectedCount = CloudPlaylistPages.expectedTrackCount(root)
             }
-            let parsed = try CloudPlaylistPages.rows(root, startingAt: rows.count)
+            let parsed = try CloudPlaylistPages.rows(root, startingAt: rows.count + unavailableRows.count)
             let pageRows = parsed.rows
             guard pageRows.count + parsed.unavailableRows.count <= 20_000 - rows.count - unavailableRows.count else {
                 throw PlaylistQueueLoader.LoadingError.songLimitExceeded(20_000)
@@ -108,6 +108,8 @@ extension YouTubeMusic {
                 snapshot.unavailableRows = unavailableRows
                 snapshot.unavailableCount = unavailableRows.count
                 snapshot.fetchedAt = Date()
+                snapshot.expectedTrackCount = expectedCount
+                snapshot.pageCount = pageNumber + 1
                 // A duplicate setVideoId would make occurrence-targeted removal ambiguous,
                 // including occurrences which became unplayable after selection.
                 guard Set(snapshot.occurrenceIDs).count == snapshot.occurrenceIDs.count else { throw CloudPlaylistError.incompleteResponse }
@@ -181,9 +183,10 @@ enum CloudPlaylistPages {
                         ?? row["navigationEndpoint"]["watchEndpoint"]["videoId"].nonEmpty
                         ?? row["flexColumns"].objects("watchEndpoint").compactMap { $0["videoId"].nonEmpty }.first
                         ?? removeAction?["removedVideoId"].nonEmpty
-                    unplayable.append(.init(videoID: videoID, title: Rows.columns(row).first?.text ?? "",
-                                            sourceOccurrenceID: setID, sourceIndex: offset + rows.count + unavailableRows.count))
-                    unavailableRows.append(.init(setVideoID: setID, videoID: videoID))
+                    let title = Rows.columns(row).first?.text ?? ""
+                    let sourceIndex = offset + rows.count + unavailableRows.count
+                    unplayable.append(.init(videoID: videoID, title: title, sourceOccurrenceID: setID, sourceIndex: sourceIndex))
+                    unavailableRows.append(.init(setVideoID: setID, videoID: videoID, title: title, sourceIndex: sourceIndex))
                     continue
                 }
                 guard let song = Rows.song(listRow: row) else { throw CloudPlaylistError.incompleteResponse }
