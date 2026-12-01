@@ -182,8 +182,9 @@ import Testing
         for await result in client.candidateResults(for: track, sources: [.lyricsOVH, .lrclib], customSources: []) {
             results.append(result)
         }
-        #expect(results.first?.source == LyricsSource.lrclib.rawValue)
-        #expect(results.first?.candidates.count == 2)
+        let firstAnswer = results.first(where: { !$0.candidates.isEmpty })
+        #expect(firstAnswer?.source == LyricsSource.lrclib.rawValue)
+        #expect(firstAnswer?.candidates.count == 2)
         #expect(results.last?.state == .rateLimited)
     }
 
@@ -197,6 +198,47 @@ import Testing
         for await result in client.candidateResults(for: track, sources: [.lyricsOVH], customSources: []) {
             results.append(result.state)
         }
-        #expect(results == [.timedOut])
+        #expect(results.first == .queued)
+        #expect(results.last == .budgetExhausted)
+        #expect(!results.contains(.empty) && !results.contains(.timedOut))
+    }
+
+    @Test func responseFailureTypesRemainDistinctFromAConfirmedEmptyResult() async {
+        let song = Song(id: "fixture", title: "Paper Lantern", artistLine: "Fixture Artist")
+        let responses: [(Int, String, LyricsSourceResult.State)] = [
+            (200, #"{"lyrics":""}"#, .empty),
+            (200, #"{"unexpected":true}"#, .invalid),
+            (404, "", .empty),
+            (403, "", .httpClient),
+            (503, "", .httpServer)
+        ]
+        for (status, body, expected) in responses {
+            let client = LyricsClient(transport: { request in
+                let url = try #require(request.url)
+                let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+                return (Data(body.utf8), response)
+            })
+            var terminal: LyricsSourceResult?
+            for await event in client.candidateResults(for: song, sources: [.lyricsOVH], customSources: []) { terminal = event }
+            #expect(terminal?.state == expected)
+            #expect(terminal?.diagnostics?.attempts == 1)
+            #expect(terminal?.diagnostics?.startedAt != nil)
+        }
+    }
+
+    @Test func candidateSurvivesALaterEndpointFailure() async {
+        let song = Song(id: "fixture", title: "Paper Lantern", artistLine: "Fixture Artist")
+        let client = LyricsClient(transport: { request in
+            let url = try #require(request.url)
+            let status = url.path == "/getLyrics" ? 200 : 503
+            let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            return (Data(#"{"lyrics":"[00:04]A paper lantern"}"#.utf8), response)
+        })
+        var terminal: LyricsSourceResult?
+        for await event in client.candidateResults(for: song, sources: [.betterLyrics], customSources: []) { terminal = event }
+        #expect(terminal?.state == .partial)
+        #expect(terminal?.candidates.count == 1)
+        #expect(terminal?.diagnostics?.lastFailure == .httpServer)
+        #expect(terminal?.retryAt != nil)
     }
 }

@@ -12,7 +12,7 @@ struct MacHomeView: View {
     @State private var width: CGFloat = 1000
     @State private var refreshing = false
     @State private var showsRecommendations = false
-    @State private var showsCreatePlaylist = false
+    @State private var cloudSheet: HomeCloudSheet?
     @State private var preferences = HomePlaylistPreferences()
     private var listeningSelection: HomeListeningSelection? { .make(library: library, model: model) }
     private var needsRecommendationPreview: Bool {
@@ -48,8 +48,11 @@ struct MacHomeView: View {
         .onChange(of: app.roster.activeID) { _, _ in showsRecommendations = false }
         .onAppear { model.recommendationsRequested = showsRecommendations || needsRecommendationPreview }
         .onDisappear { model.recommendationsRequested = false }
-        .sheet(isPresented: $showsCreatePlaylist) {
-            CloudPlaylistCreateView().appEnvironment(app)
+        .sheet(item: $cloudSheet) { sheet in
+            switch sheet {
+            case .create: CloudPlaylistCreateView().appEnvironment(app)
+            case .diagnostics: CloudCatalogIntegritySheet(coordinator: app.cloudPlaylists)
+            }
         }
     }
 
@@ -58,8 +61,9 @@ struct MacHomeView: View {
             HStack {
                 Text("My YouTube Music Playlists").font(.title2.bold())
                 Spacer()
+                Button("Cloud Playlist Diagnostics", systemImage: "list.bullet.clipboard") { cloudSheet = .diagnostics }
                 if app.cloudPlaylists.hasSession {
-                    Button("New Cloud Playlist", systemImage: "plus") { showsCreatePlaylist = true }
+                    Button("New Cloud Playlist", systemImage: "plus") { cloudSheet = .create }
                         .buttonStyle(.glass)
                 }
             }
@@ -83,7 +87,7 @@ struct MacHomeView: View {
                         Text("No Cloud Playlists Yet").font(.headline)
                         Text("Create a playlist in your YouTube Music account to see it here.")
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Button("Create Cloud Playlist") { showsCreatePlaylist = true }
+                        Button("Create Cloud Playlist") { cloudSheet = .create }
                             .buttonStyle(.glass)
                     }
                     .accessibilityIdentifier("home.cloud.empty")

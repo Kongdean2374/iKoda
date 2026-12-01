@@ -155,3 +155,7 @@
 "The cloud playlist catalog repeated a page." = "雲端播放清單目錄回傳了重複的頁面。";
 "The cloud playlist catalog exceeded its safe loading limit." = "雲端播放清單目錄超過安全載入上限。";
 "A cloud playlist page could not be retrieved." = "無法取得部分雲端播放清單頁面。";
+"Cloud playlist network request failed." = "雲端播放清單網路請求失敗。";
+"YouTube returned a cloud playlist HTTP error." = "YouTube 回傳了雲端播放清單 HTTP 錯誤。";
+"YouTube could not verify this cloud playlist session." = "YouTube 無法驗證這次雲端播放清單請求的登入狀態。";
+"YouTube is limiting cloud playlist requests." = "YouTube 正在限制雲端播放清單請求。";

@@ -16,7 +16,6 @@ struct ImmersiveListeningView: View {
     @State private var lock = ImmersiveInteractionLock()
     @State private var overlayTask: Task<Void, Never>?
     @State private var controlsVisible = true
-    @State private var measuredDockHeight: CGFloat?
     @State private var showSettings = false
     @State private var tool: Tool?
     @State private var pressure = false
@@ -29,6 +28,7 @@ struct ImmersiveListeningView: View {
     @State private var appeared = false
     @State private var scrubbing = false
     @State private var visualListener = UUID()
+    @State private var plainReadingRow: Int?
 
     private enum Tool: String, Identifiable {
         case queue, sleep, sources
@@ -126,6 +126,8 @@ struct ImmersiveListeningView: View {
             }
         }
         .interactiveDismissDisabled()
+        .onChange(of: player.current?.id) { _, _ in plainReadingRow = nil }
+        .onChange(of: app.lyricsTranslation.versions.current?.id) { _, _ in plainReadingRow = nil }
         .persistentSystemOverlays(controlsVisible && !lock.isLocked && !showSettings ? .visible : .hidden)
         .onAppear {
             appeared = true
@@ -378,9 +380,11 @@ struct ImmersiveListeningView: View {
     private func playerStage(wide: Bool) -> some View {
         let active = controlsVisible && !lock.isLocked
         return VStack(spacing: 4) {
-            header(wide: wide, interactive: active)
-                .frame(height: 44)
-                .clipped()
+            if active || profile.showsSong || preferences.last != .spectrum || profile.spectrumLayout != .full {
+                header(wide: wide, interactive: active)
+                    .frame(height: 44)
+                    .clipped()
+            }
             if profile.controlsOnTop { dock(visible: active) }
             GeometryReader { geometry in
                 content(size: geometry.size, wide: wide)
@@ -405,13 +409,13 @@ struct ImmersiveListeningView: View {
                             .frame(height: 38)
                             .clipped()
                     }
-                    if profile.controlsOnTop { ImmersivePassiveProgress() }
+                    if profile.passiveProgress && profile.controlsOnTop { ImmersivePassiveProgress() }
                     GeometryReader { geometry in
                         content(size: geometry.size, wide: geometry.size.width > geometry.size.height)
                             .frame(width: geometry.size.width, height: geometry.size.height)
                             .clipped()
                     }
-                    if !profile.controlsOnTop { ImmersivePassiveProgress() }
+                    if profile.passiveProgress && !profile.controlsOnTop { ImmersivePassiveProgress() }
                 }
                 .padding(8)
                 .allowsHitTesting(false)
@@ -428,19 +432,28 @@ struct ImmersiveListeningView: View {
     }
 
     private func content(size: CGSize, wide: Bool) -> some View {
-        let inBackground = profile.spectrumEnabled && profile.spectrumPlacement == .background
-        let aroundArtwork = profile.spectrumEnabled && profile.spectrum == .ring
-            && profile.spectrumPlacement == .aroundCover && profile.artwork
-        let separateSpectrum = profile.spectrumEnabled && !inBackground && !aroundArtwork
-        let horizontalSpectrum = wide && [.left, .right].contains(profile.spectrumPlacement)
-        let spectrumFirst = [.top, .left].contains(profile.spectrumPlacement)
         let mainStyle = preferences.last == .spectrum
+        let mode = mainStyle ? profile.spectrumLayout : .custom
+        let placement: ImmersivePlacement = switch mode {
+        case .separate, .full: .bottom
+        case .backdrop: .background
+        case .custom: profile.spectrumPlacement
+        }
+        let inBackground = profile.spectrumEnabled && placement == .background
+        let aroundArtwork = profile.spectrumEnabled && profile.spectrum == .ring
+            && placement == .aroundCover && profile.artwork
+        let separateSpectrum = profile.spectrumEnabled && !inBackground && !aroundArtwork
+        let horizontalSpectrum = wide && [.left, .right].contains(placement)
+        let spectrumFirst = [.top, .left].contains(placement)
         let hasLyrics = app.lyricsTranslation.versions.current?.songID == player.current?.id && player.current != nil
 
         return Group {
-            if separateSpectrum && (hasLyrics || !mainStyle || profile.artwork) {
+            if profile.spectrumEnabled && mode == .full {
+                spectrumRegion(width: size.width, height: size.height)
+            } else if separateSpectrum && (hasLyrics || !mainStyle || profile.artwork) {
                 let layout = horizontalSpectrum ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 4))
-                let primaryShare = showSettings ? 0.52 : 0.64
+                let plain: Bool = if case .plain? = app.lyricsTranslation.versions.current?.lyrics { true } else { false }
+                let primaryShare = plain ? 0.35 : showSettings ? 0.52 : 0.58
                 let spectrumWidth = horizontalSpectrum ? max(0, size.width * (mainStyle ? primaryShare : 0.21) - 4) : size.width
                 let proportion: Double = mainStyle ? primaryShare : profile.spectrum == .ring ? 0.42 : 0.23
                 let spectrumHeight = horizontalSpectrum ? size.height : max(0, size.height * proportion - 2)
@@ -459,7 +472,7 @@ struct ImmersiveListeningView: View {
         }
         .background {
             if inBackground {
-                spectrum.opacity(0.36).allowsHitTesting(false).accessibilityHidden(true)
+                spectrum.opacity(profile.backdropOpacity).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
@@ -512,7 +525,8 @@ struct ImmersiveListeningView: View {
     }
 
     private func lyricsRegion(width: CGFloat, height: CGFloat, wide: Bool) -> some View {
-        ImmersiveLyricDisplay(profile: profile, wide: wide, onControlsTap: toggleControls)
+        ImmersiveLyricDisplay(profile: profile, wide: wide, onControlsTap: toggleControls,
+                              plainReadingRow: showSettings ? .constant(plainReadingRow) : $plainReadingRow)
             .frame(width: width, height: height)
             .clipped()
             .accessibilityElement(children: .contain)
@@ -527,7 +541,8 @@ struct ImmersiveListeningView: View {
 
     private func cover(size: CGFloat) -> some View {
         ZStack {
-            if profile.spectrumEnabled && profile.spectrum == .ring && profile.spectrumPlacement == .aroundCover {
+            if profile.spectrumEnabled && profile.spectrum == .ring && profile.spectrumPlacement == .aroundCover
+                && (preferences.last != .spectrum || profile.spectrumLayout == .custom) {
                 spectrum.frame(width: size, height: size)
             }
             let coverSize = profile.spectrumEnabled && profile.spectrum == .ring && profile.spectrumPlacement == .aroundCover
@@ -655,19 +670,12 @@ struct ImmersiveListeningView: View {
                     if profile.volume { VolumeSlider().frame(height: 34) }
                 }
                 .padding(.horizontal, 6)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    if height > 0 { measuredDockHeight = height }
-                }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("immersive.region.transport")
                 .accessibilityLabel("Playback Controls")
                 .transition(.identity)
-            } else {
-                Color.clear
-                    .frame(height: measuredDockHeight ?? (profile.volume ? 138 : 104))
-                    .overlay(alignment: .bottom) { ImmersivePassiveProgress() }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+            } else if profile.passiveProgress {
+                ImmersivePassiveProgress()
             }
         }
     }

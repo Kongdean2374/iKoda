@@ -13,12 +13,20 @@ struct LyricsPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             if let candidate = versions.current, candidate.songID == player.current?.id {
-                switch candidate.lyrics {
-                case .plain(let text):
-                    PlainTranslatedLyricsView(text: text, openSources: { showsSources = true }).id(candidate.id)
-                case .synced(let lines):
-                    SyncedLyrics(lines: lines, openSources: { showsSources = true }).id(candidate.id)
+                if versions.selectionRejected {
+                    Button("Lyrics Match Disputed", systemImage: "exclamationmark.triangle") { showsSources = true }
+                        .font(.footnote)
+                        .padding(.horizontal)
                 }
+                Group {
+                    switch candidate.lyrics {
+                    case .plain(let text):
+                        PlainTranslatedLyricsView(text: text, openSources: { showsSources = true }).id(candidate.id)
+                    case .synced(let lines):
+                        SyncedLyrics(lines: lines, openSources: { showsSources = true }).id(candidate.id)
+                    }
+                }
+                .onAppear { versions.beginReading() }
             } else if let song = player.current, app.library.instrumentalSongs[song.id] != nil {
                 ContentUnavailableView {
                     Label("Instrumental", systemImage: "music.note")
@@ -33,11 +41,19 @@ struct LyricsPanel: View {
                 sourceFooter
             } else {
                 ContentUnavailableView {
-                    Label("No Lyrics", systemImage: "quote.bubble")
+                    if versions.candidates.isEmpty {
+                        Label("No Lyrics", systemImage: "quote.bubble")
+                    } else {
+                        Label("Lyrics Found, Match Unconfirmed", systemImage: "questionmark.bubble")
+                    }
                 } description: {
-                    if versions.results.contains(where: { $0.state == .rateLimited }) {
+                    if !versions.candidates.isEmpty {
+                        Text("Preview a version in Lyrics Sources before using it.")
+                    } else if versions.results.contains(where: { $0.state == .rateLimited }) {
                         Text("A lyrics source is cooling down. Other sources may still be available.")
-                    } else if versions.results.contains(where: { [.failed, .timedOut].contains($0.state) }) {
+                    } else if versions.results.contains(where: {
+                        [.failed, .timedOut, .budgetExhausted, .dns, .network, .httpClient, .httpServer, .invalid].contains($0.state)
+                    }) {
                         Text("Some lyrics sources could not be reached. You can try again or search manually.")
                     } else {
                         Text("No matching lyrics were found. Check your connection or try another lyrics source.")

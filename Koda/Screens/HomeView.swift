@@ -329,6 +329,11 @@ struct HomeListeningSelection {
     }
 }
 
+enum HomeCloudSheet: String, Identifiable {
+    case create, diagnostics
+    var id: Self { self }
+}
+
 struct HomeView: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
@@ -337,8 +342,7 @@ struct HomeView: View {
 
     @State private var preferences = HomePlaylistPreferences()
     @State private var showsRecommendations = false
-    @State private var showsCreatePlaylist = false
-    @State private var showsCatalogDiagnostics = false
+    @State private var cloudSheet: HomeCloudSheet?
 
     private var cloudPlaylists: [PlaylistSummary] { preferences.sorted(app.cloudPlaylists.catalog) }
     private var listeningSelection: HomeListeningSelection? { .make(library: library, model: model) }
@@ -398,8 +402,11 @@ struct HomeView: View {
         }
         .onAppear { model.recommendationsRequested = showsRecommendations || needsRecommendationPreview }
         .onDisappear { model.recommendationsRequested = false }
-        .sheet(isPresented: $showsCreatePlaylist) {
-            CloudPlaylistCreateView().appEnvironment(app)
+        .sheet(item: $cloudSheet) { sheet in
+            switch sheet {
+            case .create: CloudPlaylistCreateView().appEnvironment(app)
+            case .diagnostics: CloudCatalogIntegritySheet(coordinator: app.cloudPlaylists)
+            }
         }
     }
 
@@ -410,8 +417,13 @@ struct HomeView: View {
                 Text("My YouTube Music Playlists").font(.title2.bold())
                     .accessibilityIdentifier("home.cloud.title")
                 Spacer(minLength: 8)
+                Button { showCloudDiagnostics() } label: {
+                    Image(systemName: "list.bullet.clipboard").frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Cloud Playlist Diagnostics")
+                .accessibilityIdentifier("home.cloud.diagnostics.always")
                 if app.cloudPlaylists.hasSession {
-                    Button { showsCreatePlaylist = true } label: {
+                    Button { cloudSheet = .create } label: {
                         Image(systemName: "plus").frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("New Cloud Playlist")
@@ -419,7 +431,6 @@ struct HomeView: View {
                 }
             }
             CloudPlaylistSessionNotice()
-                .sheet(isPresented: $showsCatalogDiagnostics) { CloudCatalogIntegritySheet(coordinator: app.cloudPlaylists) }
             if app.cloudPlaylists.hasSession {
                 if app.cloudPlaylists.isRefreshing {
                     ProgressView("Refreshing Cloud Playlists…")
@@ -431,7 +442,8 @@ struct HomeView: View {
                     HStack {
                         Button("Try Again") { Task { await app.cloudPlaylists.refresh(force: true) } }
                             .accessibilityIdentifier("home.cloud.retry")
-                        Button("Cloud Playlist Diagnostics") { showsCatalogDiagnostics = true }
+                        Button("Cloud Playlist Diagnostics", action: showCloudDiagnostics)
+                            .accessibilityIdentifier("home.cloud.diagnostics")
                     }
                 }
                 if app.cloudPlaylists.isFromCache {
@@ -444,7 +456,7 @@ struct HomeView: View {
                         Text("No Cloud Playlists Yet").font(.headline)
                         Text("Create a playlist in your YouTube Music account to see it here.")
                             .font(.subheadline).foregroundStyle(.secondary)
-                        Button("Create Cloud Playlist") { showsCreatePlaylist = true }
+                        Button("Create Cloud Playlist") { cloudSheet = .create }
                             .buttonStyle(.glass)
                     }
                     .accessibilityIdentifier("home.cloud.empty")
@@ -468,6 +480,11 @@ struct HomeView: View {
             }
         }
         .padding(.horizontal, 20)
+    }
+
+    private func showCloudDiagnostics() {
+        guard cloudSheet == nil, !app.isProfilePresented else { return }
+        cloudSheet = .diagnostics
     }
 
     @ViewBuilder

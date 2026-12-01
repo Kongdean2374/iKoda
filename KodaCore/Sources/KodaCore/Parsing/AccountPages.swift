@@ -52,7 +52,7 @@ enum AccountPages {
     /// Where a library page and its continuations keep their items: a list shelf of rows
     /// or a grid of cards first, then the legacy and modern continuation shapes.
     private static let libraryContainerKeys = ["musicShelfRenderer", "gridRenderer", "musicShelfContinuation",
-                                               "gridContinuation", "appendContinuationItemsAction"]
+                                               "gridContinuation", "appendContinuationItemsAction", "reloadContinuationItemsCommand"]
 
     private static func libraryContainers(_ root: JSON) -> [JSON] {
         libraryContainerKeys.flatMap { root.objects($0) }
@@ -99,7 +99,8 @@ enum AccountPages {
         let entries = containers.flatMap { $0["contents"].array + $0["items"].array + $0["continuationItems"].array }
         var items: [MusicItem] = []
         for entry in entries {
-            if expectedKind == .playlist && isPodcastMediaCard(entry) { continue }
+            if expectedKind == .playlist && (isPodcastMediaCard(entry) || isSystemCatalogCard(entry)
+                || isLibraryShuffleControl(entry)) { continue }
             if let item = libraryItem(entry) {
                 if let expectedKind, !matches(item, expectedKind: expectedKind) { throw CloudPlaylistError.incompleteResponse }
                 items.append(item)
@@ -138,6 +139,16 @@ enum AccountPages {
         var podcastCards = 0
         var systemCards = 0
         var invalidContinuation = false
+        var unknownRendererTypes = Set<String>()
+        func noteUnknown(_ entry: JSON) {
+            unknownEntries += 1
+            guard let object = entry.raw as? [String: Any] else { return }
+            for key in object.keys.sorted() where unknownRendererTypes.count < 20 {
+                if key.range(of: #"^[A-Za-z][A-Za-z0-9]{0,61}Renderer$"#, options: .regularExpression) != nil {
+                    unknownRendererTypes.insert(key)
+                }
+            }
+        }
         if containers.isEmpty || hasMalformedLibraryContainer(root) { issues.append(.unrecognizedPage) }
         for scope in containers {
             if !hasValidLibraryContents(scope) {
@@ -153,29 +164,34 @@ enum AccountPages {
             }
             for entry in scope["contents"].array + scope["items"].array + scope["continuationItems"].array {
                 if isPodcastMediaCard(entry) { podcastCards += 1; continue }
-                if isNewPlaylistCard(entry) || isSystemCatalogCard(entry) { systemCards += 1; continue }
+                if isNewPlaylistCard(entry) || isSystemCatalogCard(entry) || isLibraryShuffleControl(entry) {
+                    systemCards += 1
+                    continue
+                }
                 if let item = libraryItem(entry) {
                     if case .playlist(let playlist) = item {
                         playlists.append(playlist)
                     } else {
                         // A response of the wrong collection type cannot prove
                         // that previously saved playlists disappeared.
-                        unknownEntries += 1
+                        noteUnknown(entry)
                     }
                 } else if entry["continuationItemRenderer"].exists {
                     if entry["continuationItemRenderer"].first("continuationCommand")["token"].nonEmpty == nil {
                         invalidContinuation = true
                     }
                 } else {
-                    unknownEntries += 1
+                    noteUnknown(entry)
                 }
             }
         }
-        do { _ = try completeLibraryContinuation(root) }
-        catch { invalidContinuation = true }
+        let continuation: String?
+        do { continuation = try completeLibraryContinuation(root) }
+        catch { invalidContinuation = true; continuation = nil }
         if unknownEntries > 0 { issues.append(.unrecognizedEntries(unknownEntries)) }
         if invalidContinuation { issues.append(.invalidContinuation) }
-        return .init(playlists: Pages.dedupe(playlists), continuation: libraryContinuation(root), issues: issues, podcastCards: podcastCards, systemCards: systemCards)
+        return .init(playlists: Pages.dedupe(playlists), continuation: continuation, issues: issues,
+                     podcastCards: podcastCards, systemCards: systemCards, unknownRendererTypes: unknownRendererTypes.sorted())
     }
 
     /// The service places navigation on either the card or its title runs. The

@@ -7,7 +7,12 @@ struct SettingsView: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
-    @State private var tuningTaste = false
+    @State private var sheet: Sheet?
+
+    private enum Sheet: String, Identifiable {
+        case taste, cloudDiagnostics
+        var id: Self { self }
+    }
 
     var body: some View {
         @Bindable var player = player
@@ -170,7 +175,7 @@ struct SettingsView: View {
 
                 Section {
                     Button {
-                        tuningTaste = true
+                        sheet = .taste
                     } label: {
                         SettingLabel("Your Taste", systemImage: "sparkles", tint: .pink)
                     }
@@ -207,6 +212,15 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button { sheet = .cloudDiagnostics } label: {
+                        SettingLabel("Cloud Playlist Diagnostics", systemImage: "list.bullet.clipboard", tint: .indigo)
+                    }
+                    .accessibilityIdentifier("settings.cloud.diagnostics")
+                } header: {
+                    Text("Diagnostic Tools")
+                }
+
+                Section {
                     LabeledContent(String(localized: "Version"), value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
                     Link(destination: URL(string: "https://github.com/Ivorisnoob/Koda-iOS")!) {
                         Label("Koda on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
@@ -222,8 +236,11 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             // Its own sheet: Settings is itself a sheet, which one from the root can't cover.
-            .sheet(isPresented: $tuningTaste) {
-                OnboardingView(start: .taste, music: app.music, library: library).appEnvironment(app)
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .taste: OnboardingView(start: .taste, music: app.music, library: library).appEnvironment(app)
+                case .cloudDiagnostics: CloudCatalogIntegritySheet(coordinator: app.cloudPlaylists)
+                }
             }
             .scrollEdgeEffectStyle(.soft, for: .all)
             .navigationBarTitleDisplayMode(.inline)

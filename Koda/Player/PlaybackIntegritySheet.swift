@@ -10,11 +10,26 @@ struct IntegrityReadout: View {
 
     let title: LocalizedStringKey
     let sections: [(LocalizedStringKey, [Row])]
+    var reportIdentifier = "integrity.report"
+    var refresh: (() -> Void)? = nil
+    var refreshing = false
     @Environment(\.dismiss) private var dismiss
+    @State private var copied = false
 
     var body: some View {
         NavigationStack {
             List {
+                if let refresh {
+                    Section {
+                        Button("Refresh Cloud Playlists", systemImage: "arrow.clockwise", action: refresh)
+                            .disabled(refreshing)
+                            .accessibilityIdentifier("integrity.cloud.refresh")
+                        if refreshing {
+                            ProgressView("Refreshing Cloud Playlists…")
+                                .accessibilityIdentifier("integrity.cloud.inProgress")
+                        }
+                    }
+                }
                 ForEach(sections.indices, id: \.self) { section in
                     Section(sections[section].0) {
                         let rows = sections[section].1
@@ -34,12 +49,21 @@ struct IntegrityReadout: View {
                 Button("Copy Diagnostics", systemImage: "doc.on.doc") {
                     UIPasteboard.general.string = sections.flatMap { $0.1 }.map { "\($0.label) — \($0.value)" }
                         .joined(separator: "\n")
+                    copied = true
+                }
+                .accessibilityIdentifier("integrity.copy")
+                if copied {
+                    Label("Diagnostics Copied", systemImage: "checkmark")
+                        .accessibilityIdentifier("integrity.copied")
                 }
             }
             .navigationTitle(title)
-            .accessibilityIdentifier("integrity.report")
+            .accessibilityIdentifier(reportIdentifier)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("integrity.done")
+                }
             }
         }
     }
@@ -199,25 +223,86 @@ struct CloudCatalogIntegritySheet: View {
     let coordinator: CloudPlaylistCoordinator
 
     var body: some View {
-        let result = coordinator.lastCatalogRead
-        let details = result?.diagnostics
-        let issues = result?.issueDescriptions ?? []
-        let error = issues.isEmpty ? coordinator.refreshError : issues.joined(separator: "\n")
+        let history = coordinator.catalogHistory
+        let latest = history.attempts.first
+        let failure = history.lastFailure
+        let details = coordinator.catalogProgress ?? latest?.diagnostics
         return IntegrityReadout(title: "Cloud Playlist Diagnostics", sections: [
             ("Cloud Playlists", [
-                .init(label: String(localized: "Pages Loaded"), value: IntegrityReadout.number(details?.successfulPages)),
-                .init(label: String(localized: "Failed Pages"), value: IntegrityReadout.number(details?.failedPages)),
-                .init(label: String(localized: "Recognized Entries"), value: IntegrityReadout.number(details?.recognizedCards)),
-                .init(label: String(localized: "Unrecognized Entries"), value: IntegrityReadout.number(details?.unknownCards)),
-                .init(label: String(localized: "Podcast Entries"), value: IntegrityReadout.number(details?.podcastCards)),
-                .init(label: String(localized: "System Entries"), value: IntegrityReadout.number(details?.systemCards)),
-                .init(label: String(localized: "Next Page Available"), value: details.map { IntegrityReadout.enabled($0.hasNextPage) } ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Retries"), value: IntegrityReadout.number(details?.retries)),
-                .init(label: String(localized: "Using Local Cache"), value: IntegrityReadout.enabled(coordinator.isFromCache)),
-                .init(label: String(localized: "Last Successful Sync"), value: IntegrityReadout.date(coordinator.lastRefreshed)),
-                .init(label: String(localized: "Last Failed Sync"), value: IntegrityReadout.date(coordinator.catalogFailedAt)),
-                .init(label: String(localized: "Last Error"), value: error ?? String(localized: "None"))
-            ])
-        ])
+                row(String(localized: "Account Status"), account(coordinator.catalogAccountStatus)),
+                row(String(localized: "Catalog Complete"), IntegrityReadout.enabled(coordinator.isCatalogComplete)),
+                row(String(localized: "Using Local Cache"), IntegrityReadout.enabled(coordinator.isFromCache)),
+                row(String(localized: "Last Successful Sync"), IntegrityReadout.date(coordinator.lastRefreshed)),
+                row(String(localized: "Last Partial Sync"), IntegrityReadout.date(history.lastPartial?.completedAt)),
+                row(String(localized: "Last Failed Sync"), IntegrityReadout.date(failure?.completedAt)),
+                row(String(localized: "Last Error"), errorText(failure), "integrity.cloud.lastError"),
+                row(String(localized: "Retry Available At"), IntegrityReadout.date(coordinator.catalogRetryAt)),
+                row(String(localized: "Diagnostics Saved"), IntegrityReadout.enabled(!coordinator.catalogHistorySaveFailed))
+            ]),
+            ("Last Catalog Attempt", attemptRows(coordinator.isRefreshing ? nil : latest, details: details)),
+            ("Last Failed Sync", attemptRows(failure, details: failure?.diagnostics, identifierPrefix: "failure")),
+            ("Last Successful Sync", attemptRows(history.lastSuccess, details: history.lastSuccess?.diagnostics,
+                                                identifierPrefix: "success")),
+            ("Sync History", history.attempts.map { attempt in
+                let outcome = outcomeName(attempt.outcome)
+                let error = attempt.outcome == .complete ? "" : " · " + errorText(attempt)
+                return row(IntegrityReadout.date(attempt.completedAt), outcome + error)
+            })
+        ], reportIdentifier: "integrity.cloud.report",
+           refresh: coordinator.hasSession ? { Task { await coordinator.refresh(force: true) } } : nil,
+           refreshing: coordinator.isRefreshing)
+    }
+
+    private func attemptRows(_ attempt: CloudPlaylistCatalogAttempt?, details: CloudPlaylistCatalogDiagnostics?,
+                             identifierPrefix: String = "attempt") -> [IntegrityReadout.Row] {
+        [
+            row(String(localized: "Started At"), IntegrityReadout.date(attempt?.startedAt)),
+            row(String(localized: "Account Status"), attempt.map { account($0.account) } ?? IntegrityReadout.unknown),
+            row(String(localized: "Using Local Cache"), attempt.map { IntegrityReadout.enabled($0.usedCache) } ?? IntegrityReadout.unknown),
+            row(String(localized: "Request Duration"),
+                attempt.map { $0.elapsedSeconds.formatted(.number.precision(.fractionLength(1))) + " s" } ?? IntegrityReadout.unknown),
+            row(String(localized: "Current Page"), IntegrityReadout.number(details?.currentPage)),
+            row(String(localized: "Pages Loaded"), IntegrityReadout.number(details?.successfulPages)),
+            row(String(localized: "Failed Pages"), IntegrityReadout.number(details?.failedPages)),
+            row(String(localized: "Failed Page Position"), IntegrityReadout.number(details?.failedPage),
+                "integrity.cloud.\(identifierPrefix).failedPage"),
+            row(String(localized: "HTTP Status"), IntegrityReadout.number(attempt?.failure?.httpStatus)),
+            row(String(localized: "Recognized Entries"), IntegrityReadout.number(details?.recognizedCards)),
+            row(String(localized: "Unrecognized Entries"), IntegrityReadout.number(details?.unknownCards)),
+            row(String(localized: "Unrecognized Renderer Types"),
+                details.map { $0.unknownRendererTypes.joined(separator: ", ") }.flatMap { $0.isEmpty ? nil : $0 }
+                    ?? IntegrityReadout.unknown),
+            row(String(localized: "Podcast Entries"), IntegrityReadout.number(details?.podcastCards)),
+            row(String(localized: "System Entries"), IntegrityReadout.number(details?.systemCards)),
+            row(String(localized: "Next Page Available"), details.map { IntegrityReadout.enabled($0.hasNextPage) } ?? IntegrityReadout.unknown),
+            row(String(localized: "Pagination Valid"), details?.cursorIsValid.map(IntegrityReadout.enabled) ?? IntegrityReadout.unknown),
+            row(String(localized: "Retries"), IntegrityReadout.number(details?.retries))
+        ]
+    }
+
+    private func row(_ label: String, _ value: String, _ identifier: String? = nil) -> IntegrityReadout.Row {
+        .init(label: label, value: value, identifier: identifier)
+    }
+
+    private func errorText(_ attempt: CloudPlaylistCatalogAttempt?) -> String {
+        guard let attempt else { return IntegrityReadout.unknown }
+        return ([attempt.failure?.localizedDescription].compactMap { $0 } + attempt.issues.map(\.localizedDescription))
+            .joined(separator: " · ")
+    }
+
+    private func account(_ value: CloudPlaylistCatalogAttempt.Account) -> String {
+        switch value {
+        case .signedIn: String(localized: "Signed In")
+        case .signedOut: String(localized: "Signed Out")
+        case .expired: String(localized: "Session Expired")
+        }
+    }
+
+    private func outcomeName(_ value: CloudPlaylistCatalogAttempt.Outcome) -> String {
+        switch value {
+        case .complete: String(localized: "Complete")
+        case .partial: String(localized: "Partially Loaded")
+        case .failed: String(localized: "Refresh Failed")
+        }
     }
 }

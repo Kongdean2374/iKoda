@@ -35,7 +35,7 @@ public struct LyricsClient: Sendable {
         self.session = session
         transport = nil
         cache = Self.sharedCache
-        deadline = .seconds(12)
+        deadline = .seconds(16)
         gate = Self.sharedGate
     }
 
@@ -426,29 +426,33 @@ extension LyricsClient {
     /// cancels the worker and its in-flight URLSession requests.
     public func candidateResults(for song: Song, search: LyricsSearch? = nil,
                                  sources: [LyricsSource], customSources: [CustomLyricsSource],
-                                 only sourceID: String? = nil) -> AsyncStream<LyricsSourceResult> {
+                                 only sourceID: String? = nil, prefetch: Bool = false) -> AsyncStream<LyricsSourceResult> {
         let lookup = search ?? LyricsSearch(song: song)
         let entries = sources.map { CandidateProvider.builtIn($0) }
             + customSources.filter(\.isEnabled).prefix(CustomLyricsSource.maximumCount).map(CandidateProvider.custom)
         var seen = Set<String>()
         let providers = entries.filter { (sourceID == nil || $0.id == sourceID) && seen.insert($0.id).inserted }
         return AsyncStream { continuation in
-            let worker = Task {
+            let worker = Task(priority: prefetch ? .utility : .userInitiated) {
                 defer { continuation.finish() }
                 guard !providers.isEmpty, !lookup.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                let progress = CandidateProgress()
+                let cutoff = ContinuousClock.now.advanced(by: deadline)
+                for provider in providers { continuation.yield(provider.result(.queued)) }
                 await withTaskGroup(of: LyricsSourceResult?.self) { group in
                     var pending = Set(providers.map(\.id))
                     let width = 4
                     for provider in providers.prefix(width) {
-                        group.addTask { await candidateResult(for: song, lookup: lookup, provider: provider) { _ = continuation.yield($0) } }
+                        group.addTask { await boundedCandidateResult(for: song, lookup: lookup, provider: provider,
+                            cutoff: cutoff, progress: progress, stream: continuation) }
                     }
                     var remaining = providers.dropFirst(width).makeIterator()
-                    group.addTask { try? await Task.sleep(for: deadline); return nil }
+                    group.addTask { try? await Task.sleep(until: cutoff, clock: .continuous); return nil }
                     while let result = await group.next() {
                         guard !Task.isCancelled else { break }
                         guard let result else {
                             for provider in providers where pending.contains(provider.id) {
-                                continuation.yield(provider.result(.timedOut))
+                                continuation.yield(await progress.exhausted(provider))
                             }
                             break
                         }
@@ -456,13 +460,56 @@ extension LyricsClient {
                         continuation.yield(result)
                         if pending.isEmpty { break }
                         if let next = remaining.next() {
-                            group.addTask { await candidateResult(for: song, lookup: lookup, provider: next) { _ = continuation.yield($0) } }
+                            group.addTask { await boundedCandidateResult(for: song, lookup: lookup, provider: next,
+                                cutoff: cutoff, progress: progress, stream: continuation) }
                         }
                     }
                     group.cancelAll()
                 }
             }
             continuation.onTermination = { _ in worker.cancel() }
+        }
+    }
+
+    private actor CandidateProgress {
+        private var latest: [String: LyricsSourceResult] = [:]
+        private var closed: Set<String> = []
+
+        func record(_ event: LyricsSourceResult, publish: Bool, stream: AsyncStream<LyricsSourceResult>.Continuation) {
+            guard !closed.contains(event.source) else { return }
+            latest[event.source] = event
+            if publish { stream.yield(event) }
+        }
+
+        func exhausted(_ provider: CandidateProvider) -> LyricsSourceResult {
+            closed.insert(provider.id)
+            guard var result = latest[provider.id] else { return provider.result(.budgetExhausted) }
+            result.state = result.candidates.isEmpty ? .budgetExhausted : .partial
+            result.diagnostics?.lastFailure = .budgetExhausted
+            result.diagnostics?.completedAt = Date()
+            return result
+        }
+    }
+
+    private func boundedCandidateResult(for song: Song, lookup: LyricsSearch, provider: CandidateProvider,
+                                        cutoff: ContinuousClock.Instant, progress: CandidateProgress,
+                                        stream: AsyncStream<LyricsSourceResult>.Continuation) async -> LyricsSourceResult {
+        let limit = min(cutoff, .now.advanced(by: .seconds(8)))
+        guard limit > .now else { return await progress.exhausted(provider) }
+        return await withTaskGroup(of: LyricsSourceResult.self) { group in
+            group.addTask {
+                await candidateResult(for: song, lookup: lookup, provider: provider, limit: limit) { event, publish in
+                    guard !Task.isCancelled else { return }
+                    await progress.record(event, publish: publish, stream: stream)
+                }
+            }
+            group.addTask {
+                try? await Task.sleep(until: limit, clock: .continuous)
+                return await progress.exhausted(provider)
+            }
+            let result = await group.next() ?? provider.result(.cancelled)
+            group.cancelAll()
+            return result
         }
     }
 
@@ -486,22 +533,38 @@ extension LyricsClient {
     }
 
     private enum CandidateFetchError: Error {
-        case empty, invalid, failed
+        case empty(Int), invalid, failed, http(Int)
     }
 
     private func candidateResult(for song: Song, lookup: LyricsSearch, provider: CandidateProvider,
-                                 emit: @escaping @Sendable (LyricsSourceResult) -> Void) async -> LyricsSourceResult {
+                                 limit: ContinuousClock.Instant,
+                                 emit: @escaping @Sendable (LyricsSourceResult, Bool) async -> Void) async -> LyricsSourceResult {
         let query = lookup.query
         let fallback = Self.fallbackQuery(query)
         let initial = Self.youLyParameters(query)
         var answers: [LyricsCandidate] = []
         var status: LyricsSourceResult.State = .empty
         var retryAt: Date?
+        var diagnostics = LyricsSourceResult.Diagnostics()
+        diagnostics.startedAt = Date()
+        func event(_ state: LyricsSourceResult.State) -> LyricsSourceResult {
+            .init(source: provider.id, name: provider.name, state: state, candidates: answers, retryAt: retryAt,
+                  diagnostics: diagnostics)
+        }
+        await emit(event(.searching), true)
         func read(_ base: String, _ parameters: [String: String] = [:], upstream: String? = nil,
+                  fallback: Bool = false,
                   decode: (Data) throws -> [CandidatePayload]) async {
             guard !Task.isCancelled, retryAt == nil else { return }
+            let remaining = ContinuousClock.now.duration(to: limit).components
+            let timeout = min(3.5, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+            guard timeout > 0.05 else { status = .budgetExhausted; return }
+            guard diagnostics.attempts < 6 else { return }
+            diagnostics.attempts += 1
+            if fallback { diagnostics.fallbackAttempts += 1 }
+            await emit(event(answers.isEmpty ? .searching : .found), false)
             do {
-                let raw = try await fetchCandidate(base, parameters, source: provider.id)
+                let raw = try await fetchCandidate(base, parameters, source: provider.id, timeout: timeout)
                 let payloads = try decode(raw)
                 let usable = payloads.filter { LyricsCandidate.areUsable($0.lyrics) }
                 guard payloads.isEmpty || !usable.isEmpty else { throw CandidateFetchError.invalid }
@@ -509,29 +572,40 @@ extension LyricsClient {
                 for value in usable.prefix(12) where answers.count < 24 {
                     let candidate = LyricsCandidate(song: song, source: provider.id, sourceName: provider.name,
                         upstream: value.upstream ?? upstream, version: value.version, metadata: value.metadata,
-                        lyrics: value.lyrics, original: value.raw, query: lookup, embeddedTranslations: value.translations)
+                        lyrics: value.lyrics, original: value.raw, embeddedTranslations: value.translations)
                     if let index = answers.firstIndex(where: { $0.id == candidate.id }) {
                         answers[index] = candidate.retainingTranslations(from: answers[index])
                     } else { answers.append(candidate) }
                 }
-                if !Task.isCancelled, answers.count > before { emit(provider.result(.found, candidates: answers)) }
+                if !Task.isCancelled, answers.count > before { await emit(event(.found), true) }
             } catch is CancellationError {
                 status = .cancelled
-            } catch CandidateFetchError.empty {
+            } catch CandidateFetchError.empty(let code) {
                 // A definitive empty result does not hide another endpoint's failure.
+                diagnostics.lastHTTPStatus = code
             } catch CandidateFetchError.invalid {
                 status = .invalid
             } catch LyricsRequestGate.Rejection.cooled(let until) {
                 status = .rateLimited
+                diagnostics.lastHTTPStatus = 429
                 retryAt = until
             } catch LyricsRequestGate.Rejection.unavailableUntil(let until) {
-                status = .failed
+                status = .httpServer
                 retryAt = until
-            } catch let error as URLError where error.code == .timedOut {
-                status = .timedOut
+            } catch CandidateFetchError.http(let code) {
+                diagnostics.lastHTTPStatus = code
+                status = (400..<500).contains(code) ? .httpClient : .httpServer
+            } catch let error as URLError {
+                switch error.code {
+                case .timedOut: status = .timedOut
+                case .cannotFindHost, .dnsLookupFailed: status = .dns
+                case .cancelled: status = .cancelled
+                default: status = .network
+                }
             } catch {
                 status = .failed
             }
+            if status != .empty { diagnostics.lastFailure = status }
         }
         switch provider {
         case .builtIn(.youLyPlus):
@@ -543,7 +617,7 @@ extension LyricsClient {
             if answers.isEmpty && status != .rateLimited {
                 await read(Self.youLyPlusMirrors[0] + "v1/ttml/get", initial) { try Self.singleCandidate($0, youLy: true) }
                 if answers.isEmpty {
-                    await read(Self.youLyPlusMirrors[3] + "v2/lyrics/get", Self.youLyParameters(fallback)) {
+                    await read(Self.youLyPlusMirrors[3] + "v2/lyrics/get", Self.youLyParameters(fallback), fallback: true) {
                         try Self.singleCandidate($0, youLy: true)
                     }
                 }
@@ -555,7 +629,9 @@ extension LyricsClient {
                     params["al"] = variant.album
                     params["d"] = Self.durationParameter(variant.duration)
                     let count = answers.count
-                    await read(endpoint, params, upstream: [nil, "QQ Music", "KuGou"][index]) { try Self.singleCandidate($0) }
+                    await read(endpoint, params, upstream: [nil, "QQ Music", "KuGou"][index], fallback: variant != query) {
+                        try Self.singleCandidate($0)
+                    }
                     if answers.count > count || status == .rateLimited { break }
                 }
             }
@@ -565,13 +641,14 @@ extension LyricsClient {
             exact["duration"] = Self.durationParameter(query.duration)
             await read("https://lrclib.net/api/get", exact) { try Self.catalogCandidates($0, lrcLib: true) }
             for variant in query.variants().prefix(3) {
-                await read("https://lrclib.net/api/search", ["track_name": variant.title, "artist_name": variant.artist]) {
+                if answers.contains(where: { LyricsVersionSelection.isTrusted($0, assessment: nil) }) { break }
+                await read("https://lrclib.net/api/search", ["track_name": variant.title, "artist_name": variant.artist], fallback: variant != query) {
                     try Self.catalogCandidates($0, lrcLib: true)
                 }
                 if answers.contains(where: { $0.match.confidence == .high }) || status == .rateLimited { break }
             }
             if !answers.contains(where: { [.high, .medium].contains($0.match.confidence) }) && status != .rateLimited {
-                await read("https://lrclib.net/api/search", ["q": fallback.title + " " + fallback.artist]) {
+                await read("https://lrclib.net/api/search", ["q": fallback.title + " " + fallback.artist], fallback: true) {
                     try Self.catalogCandidates($0, lrcLib: true)
                 }
             }
@@ -579,7 +656,7 @@ extension LyricsClient {
             for variant in query == fallback ? [query] : [query, fallback] {
                 var params = ["title": variant.title, "artist": variant.artist]
                 params["album"] = variant.album
-                await read("https://api.lrc.cx/jsonapi", params) { try Self.catalogCandidates($0, lrcLib: false) }
+                await read("https://api.lrc.cx/jsonapi", params, fallback: variant != query) { try Self.catalogCandidates($0, lrcLib: false) }
                 if answers.contains(where: { [.high, .medium].contains($0.match.confidence) }) || status == .rateLimited { break }
             }
         case .builtIn(.lyricsOVH):
@@ -588,7 +665,7 @@ extension LyricsClient {
             for variant in query == fallback ? [query] : [query, fallback] {
                 guard let a = variant.artist.addingPercentEncoding(withAllowedCharacters: path),
                       let t = variant.title.addingPercentEncoding(withAllowedCharacters: path), !a.isEmpty else { continue }
-                await read("https://api.lyrics.ovh/v1/" + a + "/" + t) { try Self.singleCandidate($0) }
+                await read("https://api.lyrics.ovh/v1/" + a + "/" + t, fallback: variant != query) { try Self.singleCandidate($0) }
                 if !answers.isEmpty || status == .rateLimited { break }
             }
         case .custom(let source):
@@ -596,9 +673,9 @@ extension LyricsClient {
                 await read(url.absoluteString) { try Self.singleCandidate($0, allowsPlain: true) }
             } else { status = .invalid }
         }
-        if Task.isCancelled { return provider.result(.cancelled) }
-        return .init(source: provider.id, name: provider.name,
-                     state: answers.isEmpty || retryAt != nil ? status : .found, candidates: answers, retryAt: retryAt)
+        diagnostics.completedAt = Date()
+        if Task.isCancelled { return event(.cancelled) }
+        return event(answers.isEmpty ? status : status == .empty ? .found : .partial)
     }
 
     private struct CandidatePayload {
@@ -641,7 +718,7 @@ extension LyricsClient {
                                     upstream: item["source"].nonEmpty,
                                     translations: (payload?.translations ?? []) + companionTranslations(item, to: lyrics))
         }
-        if payloads.isEmpty && items.contains(where: { $0["instrumental"].bool != true && $0["id"].raw != nil }) {
+        if payloads.isEmpty && items.contains(where: { $0["instrumental"].bool != true }) {
             throw CandidateFetchError.invalid
         }
         return payloads
@@ -689,7 +766,8 @@ extension LyricsClient {
         }
     }
 
-    private func fetchCandidate(_ base: String, _ parameters: [String: String], source: String) async throws -> Data {
+    private func fetchCandidate(_ base: String, _ parameters: [String: String], source: String,
+                                timeout: TimeInterval) async throws -> Data {
         try Task.checkCancellation()
         guard var components = URLComponents(string: base) else { throw CandidateFetchError.invalid }
         if !parameters.isEmpty {
@@ -697,14 +775,15 @@ extension LyricsClient {
         }
         guard let url = components.url else { throw CandidateFetchError.invalid }
         return try await gate.fetch(source: source, url: url) {
-            let result = try await requestLyrics(url, timeout: 4)
+            let result = try await requestLyrics(url, timeout: timeout)
             try Task.checkCancellation()
             guard let response = result.1 as? HTTPURLResponse else { throw CandidateFetchError.failed }
             switch response.statusCode {
-            case 204, 404: throw CandidateFetchError.empty
+            case 204, 404: throw CandidateFetchError.empty(response.statusCode)
             case 429: throw LyricsRequestGate.Rejection.limited(response.value(forHTTPHeaderField: "Retry-After"))
             case 502...504: throw LyricsRequestGate.Rejection.serverBusy(response.value(forHTTPHeaderField: "Retry-After"))
             case 200..<300: break
+            case 400..<600: throw CandidateFetchError.http(response.statusCode)
             default: throw CandidateFetchError.failed
             }
             guard !result.0.isEmpty, result.0.count <= 2_000_000 else { throw CandidateFetchError.invalid }

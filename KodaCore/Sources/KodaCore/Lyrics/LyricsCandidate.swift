@@ -21,7 +21,7 @@ public struct LyricsCandidate: Codable, Equatable, Identifiable, Sendable {
 
     public enum Format: String, Codable, Sendable { case word, line, plain }
 
-    public struct Metadata: Codable, Equatable, Sendable {
+    public struct Metadata: Codable, Hashable, Sendable {
         public var title: String?
         public var artist: String?
         public var album: String?
@@ -54,6 +54,12 @@ public struct LyricsCandidate: Codable, Equatable, Identifiable, Sendable {
     private var measuredTiming: LyricTimingQuality?
     public var timing: LyricTimingQuality { measuredTiming ?? .measure(lyrics, duration: metadata.duration) }
     public var format: Format { timing.grade >= .partialWords ? .word : timing.grade == .line ? .line : .plain }
+    public struct EvaluationIdentity: Hashable, Sendable {
+        let version: Identity
+        let metadata: Metadata
+        let match: LyricsMatch
+    }
+    public var evaluationIdentity: EvaluationIdentity { .init(version: id, metadata: metadata, match: match) }
     public var lineCount: Int {
         switch lyrics {
         case .synced(let lines): lines.count
@@ -76,7 +82,9 @@ public struct LyricsCandidate: Codable, Equatable, Identifiable, Sendable {
         let measurement = LyricTimingQuality.measure(lyrics, duration: song.duration ?? metadata.duration)
         measuredTiming = measurement
         let quality = measurement.grade >= .highCoverageWords ? 2 : measurement.grade == .plain ? 0 : 1
-        match = LyricsMatch.evaluate(query ?? LyricsSearch(song: song), metadata: metadata, quality: quality)
+        // Query variants are lookup inputs. They never replace the playing
+        // recording as the reference for a provider's returned metadata.
+        match = LyricsMatch.evaluate(LyricsSearch(song: song), metadata: metadata, quality: quality)
     }
 
     public static func imported(song: Song, sourceName: String, text: String) -> Self? {
@@ -168,10 +176,10 @@ public struct LyricsSearch: Codable, Hashable, Sendable {
     }
 }
 
-public struct LyricsMatch: Codable, Equatable, Sendable {
+public struct LyricsMatch: Codable, Hashable, Sendable {
     public enum Confidence: String, Codable, Sendable { case high, medium, low, conflict }
     public enum Evidence: String, Codable, Sendable {
-        case title, artist, duration, recording, album, differentTitle, differentArtist, differentDuration, differentRecording, missingMetadata
+        case title, artist, duration, recording, album, videoDurationRisk, differentTitle, differentArtist, differentDuration, differentRecording, missingMetadata
     }
     public let identityScore: Double
     public let evidenceWeight: Double
@@ -208,8 +216,14 @@ public struct LyricsMatch: Codable, Equatable, Sendable {
         if let duration = search.duration, duration > 0, let actual = metadata.duration {
             let delta = abs(duration - actual)
             let tolerance = min(12, max(3, duration * 0.035))
-            compare(25, agrees: delta <= tolerance, good: .duration, bad: .differentDuration,
-                    fraction: max(0.5, 1 - delta / (2 * tolerance)))
+            let videoLabel = (search.title + " " + (metadata.title ?? ""))
+                .range(of: #"(?i)official (?:music )?video|music video|\bmv\b|音樂錄影帶|音乐录像带"#, options: .regularExpression) != nil
+            if delta > tolerance, videoLabel, delta <= tolerance + 8 {
+                evidence.append(.videoDurationRisk)
+            } else {
+                compare(25, agrees: delta <= tolerance, good: .duration, bad: .differentDuration,
+                        fraction: max(0.5, 1 - delta / (2 * tolerance)))
+            }
         }
         if let wanted = search.album, let found = metadata.album, !wanted.isEmpty, !found.isEmpty {
             compare(5, agrees: LyricsQuery.identity(wanted) == LyricsQuery.identity(found), good: .album, bad: nil)
@@ -256,18 +270,37 @@ public struct LyricsMatch: Codable, Equatable, Sendable {
 }
 
 public struct LyricsSourceResult: Codable, Equatable, Sendable {
-    public enum State: String, Codable, Sendable { case found, empty, timedOut, invalid, rateLimited, failed, cancelled }
+    public enum State: String, Codable, Sendable {
+        case queued, searching, found, partial, empty, budgetExhausted, timedOut, invalid
+        case rateLimited, httpClient, httpServer, dns, network, failed, cancelled
+
+        public var isInProgress: Bool { self == .queued || self == .searching }
+    }
+
+    public struct Diagnostics: Codable, Equatable, Sendable {
+        public var startedAt: Date?
+        public var completedAt: Date?
+        public var attempts = 0
+        public var fallbackAttempts = 0
+        public var lastHTTPStatus: Int?
+        public var lastFailure: State?
+
+        public init() {}
+    }
     public var source: String
     public var name: String
     public var state: State
     public var candidates: [LyricsCandidate]
     public var retryAt: Date?
+    public var diagnostics: Diagnostics?
 
-    public init(source: String, name: String, state: State, candidates: [LyricsCandidate] = [], retryAt: Date? = nil) {
+    public init(source: String, name: String, state: State, candidates: [LyricsCandidate] = [], retryAt: Date? = nil,
+                diagnostics: Diagnostics? = nil) {
         self.source = source
         self.name = name
         self.state = state
         self.retryAt = retryAt
+        self.diagnostics = diagnostics
         var indices: [LyricsCandidate.Identity: Int] = [:]
         var unique: [LyricsCandidate] = []
         for candidate in candidates {
@@ -284,38 +317,51 @@ public struct LyricsSourceResult: Codable, Equatable, Sendable {
 
 /// Keeps an automatically presented version stable as later candidates arrive.
 public struct LyricsVersionSelection: Sendable {
+    public enum Phase: Equatable, Sendable { case provisional, stable, manual }
     public private(set) var current: LyricsCandidate?
     public private(set) var preferred: LyricsCandidate.Identity?
+    public private(set) var phase = Phase.provisional
+    public private(set) var rejected = false
+    private var reading = false
+    private var upgraded = false
 
     public init(preferred: LyricsCandidate? = nil) {
         current = preferred
         self.preferred = preferred?.id
+        if preferred != nil { phase = .manual }
     }
 
-    public static func recommended(_ candidates: [LyricsCandidate], allowLowConfidence: Bool,
+    public static func isTrusted(_ candidate: LyricsCandidate, assessment: LyricsCandidateAssessment?) -> Bool {
+        guard candidate.match.confidence != .conflict, candidate.timing.invalidTimes == 0,
+              assessment?.excludesAutomaticSelection != true else { return false }
+        if assessment?.content == .verified { return true }
+        let evidence = candidate.match.evidence
+        guard evidence.contains(.title), evidence.contains(.artist) else { return false }
+        if candidate.format == .plain, assessment?.content == .textAgrees { return true }
+        return evidence.contains(.duration) && !evidence.contains(.videoDurationRisk)
+    }
+
+    public static func recommended(_ candidates: [LyricsCandidate], allowLowConfidence: Bool = false,
                                    assessments: [LyricsCandidate.Identity: LyricsCandidateAssessment]? = nil) -> LyricsCandidate? {
         let assessments = assessments ?? LyricsCandidateEvaluator.evaluate(candidates)
         let eligible = candidates.filter { candidate in
-            candidate.match.confidence != .conflict && candidate.timing.invalidTimes == 0
+            assessments[candidate.id] != nil && candidate.match.confidence != .conflict && candidate.timing.invalidTimes == 0
                 && assessments[candidate.id]?.excludesAutomaticSelection != true
         }
-        let trusted = eligible.filter {
-            [.medium, .high].contains($0.match.confidence) || assessments[$0.id]?.content == .verified
-        }
+        let trusted = eligible.filter { isTrusted($0, assessment: assessments[$0.id]) }
         if !trusted.isEmpty {
-            // A name match can still refer to a different recording. Compare
-            // presentation quality among versions with compatible duration or
-            // independently corroborated timelines first.
-            let confirmedTiming = trusted.filter {
-                $0.match.evidence.contains(.duration) || assessments[$0.id]?.content == .verified
-            }
-            return (confirmedTiming.isEmpty ? trusted : confirmedTiming).max { left, right in
+            return trusted.max { left, right in
+                let leftContent = assessments[left.id]?.content
+                let rightContent = assessments[right.id]?.content
+                let leftAgrees = leftContent == .verified || leftContent == .textAgrees
+                let rightAgrees = rightContent == .verified || rightContent == .textAgrees
+                if leftAgrees != rightAgrees { return !leftAgrees }
+                if leftContent == .verified && rightContent != .verified { return false }
+                if rightContent == .verified && leftContent != .verified { return true }
                 if left.timing.grade != right.timing.grade { return left.timing.grade < right.timing.grade }
                 if left.timing.wordCoverage != right.timing.wordCoverage { return left.timing.wordCoverage < right.timing.wordCoverage }
-                let leftVerified = assessments[left.id]?.content == .verified
-                let rightVerified = assessments[right.id]?.content == .verified
-                if leftVerified != rightVerified { return !leftVerified }
-                return left.match.identityScore < right.match.identityScore
+                if left.match.identityScore != right.match.identityScore { return left.match.identityScore < right.match.identityScore }
+                return left.id.cacheNamespace > right.id.cacheNamespace
             }
         }
         guard allowLowConfidence else { return nil }
@@ -325,8 +371,35 @@ public struct LyricsVersionSelection: Sendable {
         }
     }
 
-    public mutating func offer(_ candidates: [LyricsCandidate], finished: Bool) {
-        guard current == nil else { return }
-        current = Self.recommended(candidates, allowLowConfidence: finished)
+    public mutating func beginReading() { if current != nil { reading = true; if phase == .provisional { phase = .stable } } }
+
+    public mutating func offer(_ candidates: [LyricsCandidate], finished: Bool,
+                               assessments: [LyricsCandidate.Identity: LyricsCandidateAssessment]? = nil) {
+        let assessments = assessments ?? LyricsCandidateEvaluator.evaluate(candidates)
+        let winner = Self.recommended(candidates, assessments: assessments)
+        if let current {
+            let latest = candidates.first(where: { $0.id == current.id }) ?? current
+            rejected = latest.match.confidence == .conflict || assessments[latest.id]?.excludesAutomaticSelection == true
+            guard preferred == nil else { return }
+            let upgradedEvidence = winner.map {
+                showedStrongerEvidence($0, than: current, assessments: assessments)
+            } ?? false
+            if !reading, !upgraded, phase == .provisional, let winner, winner.id != current.id,
+               rejected || upgradedEvidence {
+                self.current = winner
+                rejected = false
+                upgraded = true
+            }
+        } else {
+            current = winner
+            if winner != nil { phase = .provisional }
+        }
+        if finished, current != nil { phase = .stable }
+    }
+
+    private func showedStrongerEvidence(_ candidate: LyricsCandidate, than existing: LyricsCandidate,
+                                        assessments: [LyricsCandidate.Identity: LyricsCandidateAssessment]) -> Bool {
+        assessments[candidate.id]?.content == .verified && assessments[existing.id]?.content != .verified
+            && candidate.timing.grade > existing.timing.grade
     }
 }

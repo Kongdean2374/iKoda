@@ -7,6 +7,8 @@ struct LyricsVersionsView: View {
     @State private var resetAll = false
     @State private var filter = Filter.all
     @State private var showOther = false
+    @State private var showSourceHealth = false
+    @State private var showDiagnostics = false
 
     private enum Filter: CaseIterable, Hashable {
         case all, word, line, plain
@@ -47,12 +49,22 @@ struct LyricsVersionsView: View {
                 }
             }
             Section("Current Lyrics Version") {
-                if let current = versions.current { candidateLink(current, identifier: "lyrics.current.version", selected: true) }
-                else { Text("No Lyrics") }
+                if let current = versions.current {
+                    candidateLink(current, identifier: "lyrics.current.version", selected: true,
+                                  content: versions.assessments[current.id]?.content)
+                    if versions.selectionRejected {
+                        Label("Lyrics Match Disputed", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                } else if !versions.candidates.isEmpty {
+                    Text("Lyrics Found, Match Unconfirmed")
+                } else { Text("No Lyrics") }
                 if let recommendation = versions.recommendation {
                     LabeledContent("Auto Recommendation", value: recommendation.sourceName)
                     if recommendation.id != versions.current?.id {
-                        Text("A recommended version is available to switch to.").font(.footnote).foregroundStyle(.secondary)
+                        Button("Use Recommended Lyrics") {
+                            let scope = versions.profileScope
+                            Task { await versions.select(recommendation, expectedScope: scope) }
+                        }
                     }
                 }
                 if versions.preference.selected != nil {
@@ -82,18 +94,21 @@ struct LyricsVersionsView: View {
                 }
             }
             Section("Lyrics Source Status") {
-                let results = Dictionary(uniqueKeysWithValues: versions.results.map { ($0.source, $0) })
-                ForEach(versions.configuredSources, id: \.id) { source in
-                    if let result = results[source.id] {
-                        SourceStatusRow(result: result)
-                    } else {
-                        HStack {
-                            Text(source.name)
-                            Spacer()
-                            Text(versions.searching ? "Searching Lyrics…" : "Not Searched").foregroundStyle(.secondary)
+                DisclosureGroup("Source Connections", isExpanded: $showSourceHealth) {
+                    let results = Dictionary(versions.results.map { ($0.source, $0) }, uniquingKeysWith: { _, latest in latest })
+                    ForEach(versions.configuredSources, id: \.id) { source in
+                        if let result = results[source.id] {
+                            SourceStatusRow(result: result)
+                        } else {
+                            LabeledContent {
+                                Text(versions.isInstrumental ? "Instrumental" : "Not Searched").foregroundStyle(.secondary)
+                            } label: {
+                                Text(source.name)
+                            }
                         }
                     }
                 }
+                Button("Lyrics Diagnostics", systemImage: "list.bullet.clipboard") { showDiagnostics = true }
             }
             Section {
                 if let song = versions.song {
@@ -111,6 +126,7 @@ struct LyricsVersionsView: View {
             }
         }
         .navigationTitle("Lyrics Sources")
+        .sheet(isPresented: $showDiagnostics) { diagnosticsReport }
         .task {
             let returned = Set(versions.results.map(\.source))
             if !versions.searching, versions.configuredSources.contains(where: { !returned.contains($0.id) }) {
@@ -147,9 +163,7 @@ struct LyricsVersionsView: View {
     }
     private func isFlagged(_ candidate: LyricsCandidate) -> Bool {
         let assessment = versions.assessments[candidate.id]
-        return candidate.match.confidence == .conflict
-            || assessment?.content == .conflict || assessment?.content == .differentRecording
-            || (candidate.match.confidence == .low && assessment?.content != .verified)
+        return !LyricsVersionSelection.isTrusted(candidate, assessment: assessment) && candidate.id.source != "local"
     }
 
     private func candidateRow(_ candidate: LyricsCandidate) -> some View {
@@ -157,6 +171,52 @@ struct LyricsVersionsView: View {
                       selected: candidate.id == versions.current?.id, content: versions.assessments[candidate.id]?.content)
     }
 
+    private var diagnosticsReport: some View {
+        let song = versions.song
+        let candidate = versions.current
+        let assessment = candidate.flatMap { versions.assessments[$0.id] }
+        let timing = candidate?.timing
+        let recommendation = versions.recommendation
+        let unknown = IntegrityReadout.unknown
+        let phase: String = switch versions.selectionPhase {
+        case .provisional: String(localized: "Provisional Selection")
+        case .stable: String(localized: "Stable Selection")
+        case .manual: String(localized: "Manual Selection")
+        }
+        let identityRows: [IntegrityReadout.Row] = [
+            .init(label: String(localized: "Song"), value: song?.title ?? unknown),
+            .init(label: String(localized: "Artist"), value: song?.artistLine ?? unknown),
+            .init(label: String(localized: "Duration"), value: song?.duration?.formatted() ?? unknown),
+            .init(label: String(localized: "Candidates"), value: versions.candidates.count.formatted()),
+            .init(label: String(localized: "Selection"), value: candidate == nil ? unknown : phase),
+            .init(label: String(localized: "Current Lyrics Version"), value: candidate?.sourceName ?? unknown),
+            .init(label: String(localized: "Auto Recommendation"), value: recommendation?.sourceName ?? unknown),
+            .init(label: String(localized: "Identity Evidence"), value: candidate?.match.evidence.map(\.summary).joined(separator: " · ") ?? unknown),
+            .init(label: String(localized: "Content Agreement"), value: assessment?.content.summary ?? unknown),
+            .init(label: String(localized: "Independent Sources"), value: IntegrityReadout.number(assessment?.independentSources)),
+            .init(label: String(localized: "Word Coverage"), value: timing?.wordCoverage.formatted(.percent) ?? unknown),
+            .init(label: String(localized: "Timing Errors"), value: IntegrityReadout.number(timing?.invalidTimes)),
+            .init(label: String(localized: "Lookup Duration"), value: versions.originalLookupSeconds?.formatted() ?? unknown),
+            .init(label: String(localized: "Using Local Cache"), value: IntegrityReadout.enabled(versions.originalCacheUse == .hit))
+        ]
+        let sourceRows: [IntegrityReadout.Row] = versions.results.flatMap { report in
+            let detail = report.diagnostics
+            let counts = [detail?.attempts.formatted(), detail?.fallbackAttempts.formatted()].compactMap { $0 }.joined(separator: " / ")
+            return [
+                .init(label: report.name, value: report.state.summary),
+                .init(label: String(localized: "Started At"), value: IntegrityReadout.date(detail?.startedAt)),
+                .init(label: String(localized: "Completed At"), value: IntegrityReadout.date(detail?.completedAt)),
+                .init(label: String(localized: "Lookup Attempts / Fallbacks"), value: counts.isEmpty ? unknown : counts),
+                .init(label: String(localized: "HTTP Status"), value: IntegrityReadout.number(detail?.lastHTTPStatus)),
+                .init(label: String(localized: "Last Error"), value: detail?.lastFailure?.summary ?? unknown),
+                .init(label: String(localized: "Retry Available At"), value: IntegrityReadout.date(report.retryAt)),
+                .init(label: String(localized: "Candidates"), value: report.candidates.count.formatted())
+            ]
+        }
+        return IntegrityReadout(title: "Lyrics Diagnostics", sections: [
+            ("Current Lyrics Version", identityRows), ("Source Connections", sourceRows)
+        ])
+    }
 }
 
 private struct SourceStatusRow: View {
@@ -167,16 +227,20 @@ private struct SourceStatusRow: View {
         HStack {
             VStack(alignment: .leading) {
                 Text(result.name)
-                Text(result.state.title).font(.caption).foregroundStyle(.secondary)
+                Text(result.state.summary).font(.caption).foregroundStyle(.secondary)
+                if !result.candidates.isEmpty {
+                    Text("\(result.candidates.count) Candidates").font(.caption).foregroundStyle(.secondary)
+                }
                 if let until = result.retryAt, until > Date() {
                     Text(until, style: .time).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Spacer()
-            if result.state != .found && result.state != .empty {
+            if !result.state.isInProgress && result.state != .found && result.state != .empty {
                 Button("Retry") { app.lyricsTranslation.versions.search(source: result.source, userInitiated: true) }
                     .buttonStyle(.borderless)
-                    .disabled(!app.lyricsTranslation.versions.canSearch)
+                    .disabled(!app.lyricsTranslation.versions.canSearch || app.lyricsTranslation.versions.searching
+                              || (result.retryAt.map { $0 > Date() } ?? false))
             }
         }
     }
@@ -192,7 +256,7 @@ private struct ResultsList: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(result.name)
-                        Text(result.state.title).font(.caption).foregroundStyle(.secondary)
+                        Text(result.state.summary).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if showsRetry {
@@ -210,15 +274,23 @@ private struct ResultsList: View {
 }
 
 private extension LyricsSourceResult.State {
-    var title: LocalizedStringKey {
+    var summary: String {
         switch self {
-        case .found: "Lyrics Found"
-        case .empty: "No Lyrics"
-        case .timedOut: "Source Timed Out"
-        case .invalid: "Invalid Lyrics Response"
-        case .rateLimited: "Source Rate Limited"
-        case .failed: "Source Unavailable"
-        case .cancelled: "Search Cancelled"
+        case .queued: String(localized: "Queued")
+        case .searching: String(localized: "Searching Lyrics…")
+        case .found: String(localized: "Lyrics Found")
+        case .partial: String(localized: "Lyrics Found, Some Requests Failed")
+        case .empty: String(localized: "No Lyrics")
+        case .budgetExhausted: String(localized: "Search Time Budget Reached")
+        case .timedOut: String(localized: "Source Timed Out")
+        case .invalid: String(localized: "Invalid Lyrics Response")
+        case .rateLimited: String(localized: "Source Rate Limited")
+        case .httpClient: String(localized: "Source Rejected the Request")
+        case .httpServer: String(localized: "Source Server Error")
+        case .dns: String(localized: "Source Address Could Not Be Resolved")
+        case .network: String(localized: "Source Network Error")
+        case .failed: String(localized: "Source Unavailable")
+        case .cancelled: String(localized: "Search Cancelled")
         }
     }
 }
@@ -232,9 +304,11 @@ private extension LyricsSourceResult.State {
             VStack(alignment: .leading, spacing: 3) {
                 Text(candidate.sourceName).font(.headline)
                 Text(candidate.timing.grade.title).font(.subheadline).foregroundStyle(.secondary)
-                if candidate.match.confidence == .conflict || content == .differentRecording {
-                    Text([candidate.metadata.title, candidate.metadata.artist].compactMap { $0 }.joined(separator: " · "))
+                if let title = candidate.metadata.title {
+                    Text([title, candidate.metadata.artist].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if candidate.match.confidence == .conflict || content == .differentRecording {
                     Label("Recording May Not Match", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange)
                 } else if let content, content != .unconfirmed {
@@ -274,30 +348,34 @@ private extension LyricsMatch.Confidence {
 }
 
 private extension LyricsCandidateAssessment.Content {
-    var title: LocalizedStringKey {
+    var title: String { summary }
+    var summary: String {
         switch self {
-        case .unconfirmed: "Original Text Not Yet Verified"
-        case .textAgrees: "Original Text Agrees · Timing Unconfirmed"
-        case .verified: "Original Text and Timing Cross-Verified"
-        case .differentRecording: "Original Text Agrees · Recording May Differ"
-        case .conflict: "Original Text Conflicts"
+        case .unconfirmed: String(localized: "Original Text Not Yet Verified")
+        case .textAgrees: String(localized: "Original Text Agrees · Timing Unconfirmed")
+        case .verified: String(localized: "Independent Lyrics and Timelines Agree")
+        case .differentRecording: String(localized: "Original Text Agrees · Recording May Differ")
+        case .conflict: String(localized: "Original Text Conflicts")
+        case .disputed: String(localized: "Credible Lyrics Sources Disagree")
         }
     }
 }
 
 private extension LyricsMatch.Evidence {
-    var title: LocalizedStringKey {
+    var title: String { summary }
+    var summary: String {
         switch self {
-        case .title: "Matching Title"
-        case .artist: "Matching Artist"
-        case .duration: "Matching Duration"
-        case .recording: "Matching Recording Version"
-        case .album: "Matching Album"
-        case .differentTitle: "Different Title"
-        case .differentArtist: "Different Artist"
-        case .differentDuration: "Different Duration"
-        case .differentRecording: "Different Recording Version"
-        case .missingMetadata: "Some Source Details Are Missing"
+        case .title: String(localized: "Matching Title")
+        case .artist: String(localized: "Matching Artist")
+        case .duration: String(localized: "Matching Duration")
+        case .recording: String(localized: "Matching Recording Version")
+        case .album: String(localized: "Matching Album")
+        case .videoDurationRisk: String(localized: "Music Video Duration Differs")
+        case .differentTitle: String(localized: "Different Title")
+        case .differentArtist: String(localized: "Different Artist")
+        case .differentDuration: String(localized: "Different Duration")
+        case .differentRecording: String(localized: "Different Recording Version")
+        case .missingMetadata: String(localized: "Some Source Details Are Missing")
         }
     }
 }
