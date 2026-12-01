@@ -67,6 +67,8 @@ struct PlaybackIntegritySheet: View {
                 .init(label: String(localized: "Unavailable Entries"), value: IntegrityReadout.number(source?.unavailable.count)),
                 .init(label: String(localized: "Duplicate Video IDs"), value: IntegrityReadout.number(videos.count - Set(videos).count)),
                 .init(label: String(localized: "Cycle"), value: IntegrityReadout.number(session?.cycleNumber)),
+                .init(label: String(localized: "Source Entry IDs"), value: IntegrityReadout.number(session?.serverOccurrenceIDs?.count)),
+                .init(label: String(localized: "Cycle Membership Verified"), value: session == nil ? IntegrityReadout.unknown : IntegrityReadout.enabled(queue.isSessionOrderValid)),
                 .init(label: String(localized: "Cycle Tracks"), value: IntegrityReadout.number(queue.items.count)),
                 .init(label: String(localized: "Current Position"), value: IntegrityReadout.number(queue.currentIndex.map { $0 + 1 })),
                 .init(label: String(localized: "Finished Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .finished }))),

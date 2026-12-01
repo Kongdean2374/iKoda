@@ -196,6 +196,11 @@ public struct PlayQueue: Codable, Sendable, Equatable {
               session.failedOccurrence.map({ $0 == current?.id }) ?? true else {
             throw IntegrityError.invalidOccurrences
         }
+        if let serverIDs = session.serverOccurrenceIDs {
+            guard Set(serverIDs.keys).isSubset(of: source), Set(serverIDs.values).count == serverIDs.count else {
+                throw IntegrityError.invalidOccurrences
+            }
+        }
         guard session.cycleNumber > 0, session.manualReplays >= 0 else { throw IntegrityError.invalidCycle }
         if let planned = session.nextCycle {
             let plannedIDs = Set(planned.order)
@@ -204,6 +209,8 @@ public struct PlayQueue: Codable, Sendable, Equatable {
                   nextPendingIndex() == nil else { throw IntegrityError.invalidCycle }
         }
     }
+
+    public var isSessionOrderValid: Bool { (try? validateSession()) != nil }
 
     private var repeatPool: Set<UUID> { retainedCollectionOccurrenceIDs }
 
@@ -295,6 +302,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         protectedUpcoming.remove(id)
         retainedCollectionOccurrenceIDs.remove(id)
         session?.sourceOrder.removeAll { $0 == id }
+        session?.serverOccurrenceIDs?[id] = nil
         session?.outcomes[id] = nil
         changedOrdering(.queueEdited)
         if let currentIndex, index < currentIndex { self.currentIndex = currentIndex - 1 }
@@ -312,6 +320,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         items.removeAll { dropped.contains($0.id) }
         self.currentIndex = items.firstIndex { $0.id == active }
         session?.sourceOrder.removeAll { dropped.contains($0) }
+        for id in dropped { session?.serverOccurrenceIDs?[id] = nil }
         changedOrdering(.queueEdited)
         unshuffledOrder.removeAll { dropped.contains($0) }
         protectedUpcoming.subtract(dropped)

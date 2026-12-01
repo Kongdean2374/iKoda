@@ -249,7 +249,7 @@ enum CloudPlaylistPages {
             return .init(songs: page.rows.map(\.song), continuation: page.continuation,
                          unavailable: page.unplayable, sourceOccurrenceIDs: Set(page.rows.compactMap(\.setVideoID)
                             + page.unavailableRows.compactMap(\.setVideoID)),
-                         expectedCount: expectedTrackCount(root), title: title)
+                         playableSourceIDs: page.rows.map(\.setVideoID), expectedCount: expectedTrackCount(root), title: title)
         } catch { throw PlaylistQueueLoader.LoadingError.unrecognizedPage }
     }
 }

@@ -72,6 +72,48 @@ struct QueueRestorationTests {
         #expect(nextCycle.items != saved.items)
     }
 
+    @Test func aCorruptPrimaryRestoresTheLastValidatedQueueAndItsOwnClock() throws {
+        let suite = "koda.backup-restoration." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let primary = directory.appending(path: "queue.json")
+        let backup = directory.appending(path: "queue.backup.json")
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        var queue = PlayQueue()
+        var rng = SeededGenerator(state: 12)
+        queue.replace(with: songs(529), startAt: 0, shuffled: true, using: &rng)
+        queue.retainCurrentCollection()
+        let backupQueue = queue
+        let writer = QueueSnapshotWriter()
+        let saved = PlaybackQueueSnapshot(queue: queue, position: 42, smartHistory: .init(),
+                                          wasPlaying: false, revision: UUID(), savedAt: Date())
+        #expect(try writer.write(JSONEncoder().encode(saved), version: writer.reserve(), to: primary,
+                                 backup: backup, validate: PlaybackQueueSnapshot.validate))
+        queue.advance(automatic: true)
+        let changed = PlaybackQueueSnapshot(queue: queue, position: 12, smartHistory: .init(),
+                                             wasPlaying: false, revision: UUID(), savedAt: Date())
+        #expect(try writer.write(JSONEncoder().encode(changed), version: writer.reserve(), to: primary,
+                                 backup: backup, validate: PlaybackQueueSnapshot.validate))
+        let changedID = try #require(queue.current?.id)
+        let position = PlaybackPositionCheckpoint(revision: try #require(changed.revision), sessionID: queue.session?.id,
+            cycleID: queue.session?.cycleID, occurrenceID: changedID, seconds: 13, wasPlaying: true, savedAt: Date())
+        try JSONEncoder().encode(position).write(to: directory.appending(path: "queue.position.json"))
+        try Data("interrupted".utf8).write(to: primary)
+        let restored = Player(music: YouTubeMusic(defaultsSuite: suite), storageDirectory: directory, defaults: defaults)
+        defer { restored.stop() }
+        #expect(restored.playbackStorage.recoveryUsedBackup)
+        #expect(restored.playbackStorage.restore == .backup)
+        #expect(restored.queue == backupQueue)
+        #expect(restored.queue.items.count == 529)
+        #expect(restored.position() == 42)
+        #expect(!restored.wantsToPlay)
+        #expect(restored.loadedItemCount == 0)
+    }
+
     @Test func aFiniteCollectionKeepsEveryOccurrenceAcrossRepeatedCycles() throws {
         var queue = PlayQueue()
         var random = SeededGenerator(state: 42)

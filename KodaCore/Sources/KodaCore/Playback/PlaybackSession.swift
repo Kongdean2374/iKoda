@@ -9,6 +9,7 @@ public struct PlaybackSession: Codable, Sendable, Equatable {
         public var expectedCount: Int?
         public var pageCount: Int
         public var profileID: UUID?
+        var sourceRows: [String?]?
         public var unavailable: [UnavailablePlaylistOccurrence]
 
         public init(playlistID: String? = nil, title: String? = nil, expectedCount: Int? = nil,
@@ -37,6 +38,7 @@ public struct PlaybackSession: Codable, Sendable, Equatable {
     public let id: UUID
     public let source: Source
     public internal(set) var sourceOrder: [UUID]
+    public internal(set) var serverOccurrenceIDs: [UUID: String]?
     public internal(set) var cycleID = UUID()
     public internal(set) var cycleNumber = 1
     public internal(set) var outcomes: [UUID: Outcome]
@@ -49,8 +51,15 @@ public struct PlaybackSession: Codable, Sendable, Equatable {
 
     init(source: Source, order: [UUID], inferred: [UUID] = [], migrated: Bool = false) {
         id = UUID()
-        self.source = source
+        var metadata = source
+        metadata.sourceRows = nil
+        self.source = metadata
         sourceOrder = order
+        if let rows = source.sourceRows, rows.count == order.count {
+            serverOccurrenceIDs = Dictionary(uniqueKeysWithValues: zip(order, rows).compactMap { occurrence, serverID in
+                serverID.map { (occurrence, $0) }
+            })
+        }
         outcomes = Dictionary(uniqueKeysWithValues: inferred.map { ($0, .inferred) })
         orderingReason = migrated ? .legacyRestore : .sourceSelected
         startedAt = Date()

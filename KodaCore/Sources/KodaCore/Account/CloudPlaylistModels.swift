@@ -106,7 +106,8 @@ public struct CloudPlaylistSnapshot: Codable, Equatable, Sendable {
                                           sourceOccurrenceID: $0.setVideoID, sourceIndex: $0.sourceIndex)
         }
         return .init(firstPage: .init(songs: songs, continuation: nil, unavailable: unavailable,
-                                     sourceOccurrenceIDs: Set(occurrenceIDs), expectedCount: expectedTrackCount,
+                                     sourceOccurrenceIDs: Set(occurrenceIDs), playableSourceIDs: rows.map(\.setVideoID),
+                                     expectedCount: expectedTrackCount,
                                      title: playlist.title), verifiedPageCount: pageCount)
     }
 

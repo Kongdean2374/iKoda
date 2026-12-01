@@ -9,19 +9,28 @@ public enum PlaylistQueueLoader {
         public var continuation: String?
         public var unavailable: [UnavailablePlaylistOccurrence]
         public var sourceOccurrenceIDs: Set<String>
+        public var playableSourceIDs: [String?]?
         public var expectedCount: Int?
         public var title: String?
         public var occurrenceCount: Int { songs.count + unavailable.count }
 
         public init(songs: [Song], continuation: String?, unavailable: [UnavailablePlaylistOccurrence] = [],
-                    sourceOccurrenceIDs: Set<String> = [], expectedCount: Int? = nil, title: String? = nil) {
+                    sourceOccurrenceIDs: Set<String> = [], playableSourceIDs: [String?]? = nil,
+                    expectedCount: Int? = nil, title: String? = nil) {
             self.songs = songs
             self.continuation = continuation?.isEmpty == true ? nil : continuation
             self.unavailable = unavailable
             self.sourceOccurrenceIDs = sourceOccurrenceIDs
+            self.playableSourceIDs = playableSourceIDs
             self.expectedCount = expectedCount
             self.title = title
         }
+
+        fileprivate var alignedSourceIDs: [String?] {
+            if let playableSourceIDs, playableSourceIDs.count == songs.count { return playableSourceIDs }
+            return Array(repeating: nil, count: songs.count)
+        }
+
     }
 
     public struct Limits: Sendable {
@@ -48,6 +57,7 @@ public enum PlaylistQueueLoader {
         public fileprivate(set) var expectedCount: Int?
         public fileprivate(set) var title: String?
         public fileprivate(set) var sourceOccurrenceIDs: Set<String> = []
+        fileprivate var playableSourceIDs: [String?] = []
         fileprivate var completedTokens: Set<String> = []
 
         public init() {}
@@ -63,6 +73,7 @@ public enum PlaylistQueueLoader {
             expectedCount = firstPage.expectedCount
             title = firstPage.title
             sourceOccurrenceIDs = firstPage.sourceOccurrenceIDs
+            playableSourceIDs = firstPage.alignedSourceIDs
             continuation = firstPage.continuation?.isEmpty == true ? nil : firstPage.continuation
             self.completedTokens = completedTokens
             pagesLoaded = max(1 + completedTokens.count, verifiedPageCount ?? 1)
@@ -75,8 +86,10 @@ public enum PlaylistQueueLoader {
         }
 
         public func source(playlistID: String?) -> PlaybackSession.Source {
-            .init(playlistID: playlistID, title: title, expectedCount: expectedCount,
-                  pageCount: pagesLoaded, unavailable: unavailable)
+            var source = PlaybackSession.Source(playlistID: playlistID, title: title, expectedCount: expectedCount,
+                                                pageCount: pagesLoaded, unavailable: unavailable)
+            source.sourceRows = playableSourceIDs
+            return source
         }
 
         public mutating func append(_ page: Page, requestedToken: String, limits: Limits = .init()) throws {
@@ -106,6 +119,7 @@ public enum PlaylistQueueLoader {
                       sourceIndex: $0.sourceIndex.map { $0 + offset })
             }
             songs += page.songs
+            playableSourceIDs += page.alignedSourceIDs
             sourceOccurrenceIDs.formUnion(page.sourceOccurrenceIDs)
             expectedCount = expected
             title = title ?? page.title

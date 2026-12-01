@@ -181,4 +181,36 @@ import Testing
                                                fetchMore: { _ in throw CancellationError() })
         }
     }
+
+    @Test func duplicateVideoIDsKeepDistinctServerOccurrencesAcrossPages() async throws {
+        func row(_ sourceID: String, available: Bool = true) -> [String: Any] {
+            ["musicResponsiveListItemRenderer": [
+                "playlistItemData": ["videoId": "samevideo", "playlistSetVideoId": sourceID],
+                "flexColumns": [["musicResponsiveListItemFlexColumnRenderer": ["text": ["runs": [["text": "Track"]]]]]],
+                "isAvailable": available
+            ]]
+        }
+        let first = try CloudPlaylistPages.playback(JSON(["musicPlaylistShelfRenderer": [
+            "contents": [row("a")], "continuations": [["nextContinuationData": ["continuation": "b"]]]
+        ]]))
+        let later = try CloudPlaylistPages.playback(JSON(["appendContinuationItemsAction": [
+            "continuationItems": [row("b"), row("c", available: false)]
+        ]]))
+        let data = try await PlaylistQueueLoader.load(fetchFirst: { first }, fetchMore: { _ in later })
+        var rng = SeededGenerator(state: 83)
+        var queue = PlayQueue()
+        queue.replace(with: data.songs, startAt: 1, shuffled: true, using: &rng)
+        queue.retainCurrentCollection(source: data.source(playlistID: "fixture"))
+        let original = try #require(queue.session?.sourceOrder)
+        #expect(queue.session?.serverOccurrenceIDs?[original[0]] == "a")
+        #expect(queue.session?.serverOccurrenceIDs?[original[1]] == "b")
+        #expect(queue.session?.source.unavailable.first?.sourceOccurrenceID == "c")
+        #expect(queue.items.count == 2)
+        #expect(queue.items[0].song.id == queue.items[1].song.id)
+        await #expect(throws: PlaylistQueueLoader.LoadingError.duplicateSourceOccurrence) {
+            let duplicate = PlaylistQueueLoader.Page(songs: first.songs, continuation: nil, sourceOccurrenceIDs: ["a"])
+            return try await PlaylistQueueLoader.load(fetchFirst: { first }, fetchMore: { _ in duplicate })
+        }
+    }
+
 }
