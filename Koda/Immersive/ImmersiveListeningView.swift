@@ -90,6 +90,25 @@ struct ImmersiveListeningView: View {
     }
 
     var body: some View {
+        observedSurface
+        .sheet(item: $tool, onDismiss: scheduleHide) { tool in
+            NavigationStack {
+                Group {
+                    switch tool {
+                    case .queue: QueuePanel().padding()
+                    case .sleep: SleepTimerSettingsView(startsWithCustomDuration: false)
+                    case .sources: LyricsVersionsView()
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { self.tool = nil } }
+                }
+            }
+            .appEnvironment(app)
+        }
+    }
+
+    private var playerSurface: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width > geometry.size.height
             ZStack {
@@ -128,6 +147,10 @@ struct ImmersiveListeningView: View {
         .interactiveDismissDisabled()
         .onChange(of: app.lyricsTranslation.versions.current?.id) { _, _ in plainReadingRow = nil }
         .persistentSystemOverlays(controlsVisible && !lock.isLocked && !showSettings ? .visible : .hidden)
+    }
+
+    private var playerLifecycle: some View {
+        playerSurface
         .onAppear {
             appeared = true
             updateSystemLimits()
@@ -160,6 +183,10 @@ struct ImmersiveListeningView: View {
         .onChange(of: player.sleepTimerState.completion) { _, completion in
             if completion != nil { overlayTask?.cancel(); close() }
         }
+    }
+
+    private var observedSurface: some View {
+        playerLifecycle
         .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in updateSystemLimits() }
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in updateSystemLimits() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
@@ -178,31 +205,18 @@ struct ImmersiveListeningView: View {
         .onChange(of: profile.bands) { _, _ in updateDiagnostics() }
         .onChange(of: profile.spectrumEnabled) { _, _ in updateDiagnostics() }
         .onChange(of: maximumFPS) { _, _ in updateDiagnostics() }
-        .task(id: showSettings && awake) {
-            guard showSettings && awake else { return }
-            while !Task.isCancelled {
-                diagnostics.publish(at: ProcessInfo.processInfo.systemUptime)
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
-        }
+        .task(id: showSettings && awake) { await publishVisibleDiagnostics() }
         .task(id: Work(active: drawing, track: player.current?.id, seek: player.audioVisualizationSeek,
                        route: player.audioOutputRoute, fps: analysisFPS)) {
             await sampleAudio()
         }
-        .sheet(item: $tool, onDismiss: scheduleHide) { tool in
-            NavigationStack {
-                Group {
-                    switch tool {
-                    case .queue: QueuePanel().padding()
-                    case .sleep: SleepTimerSettingsView(startsWithCustomDuration: false)
-                    case .sources: LyricsVersionsView()
-                    }
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("Done") { self.tool = nil } }
-                }
-            }
-            .appEnvironment(app)
+    }
+
+    private func publishVisibleDiagnostics() async {
+        guard showSettings && awake else { return }
+        while !Task.isCancelled {
+            diagnostics.publish(at: ProcessInfo.processInfo.systemUptime)
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
         }
     }
 
