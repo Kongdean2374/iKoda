@@ -378,6 +378,7 @@ private struct ImmersivePlainLyrics: View {
         let step = pitch
         let fade = profile.plainFade
         let edge = Double((profile.plainVisibleLines - 1) / 2)
+        let viewportCoordinates = "immersive.plain.viewport"
         return ScrollView {
             LazyVStack(alignment: profile.alignment.horizontal, spacing: spacing) {
                 ForEach(rows) { row in
@@ -398,7 +399,8 @@ private struct ImmersivePlainLyrics: View {
                         if row.id == rows.last?.id { lastHeight = height }
                     }
                     .visualEffect { content, geometry in
-                        let distance = Double(abs(geometry.frame(in: .scrollView(axis: .vertical)).midY - center) / step)
+                        let rowCenter = geometry.frame(in: .named(viewportCoordinates)).midY
+                        let distance = Double(abs(rowCenter - center) / step)
                         let core = 1 - 0.15 * min(1, distance)
                         let falloff = max(0, distance - 1) / max(1, edge - 1)
                         return content.opacity(fade ? max(0.08, core - 0.60 * falloff) : 1)
@@ -422,6 +424,8 @@ private struct ImmersivePlainLyrics: View {
         .contentShape(Rectangle())
         .onTapGesture { if phase == .idle { onControlsTap() } }
         .accessibilityIdentifier("immersive.plain.transcript")
+        // Anchor the focus to the visible viewport, outside the scrolling content margins.
+        .coordinateSpace(name: viewportCoordinates)
     }
 }
 

@@ -20,6 +20,7 @@ IMMERSIVE_TESTS = (
     "testImmersiveRegionsAndSettingsInLandscape",
     "testImmersiveLyricTapsDoNotSeekWithoutAnExplicitGesture",
     "testImmersivePlainLyricsScrollWithoutSeekingAndReclaimDockSpace",
+    "testImmersivePlainReadingSupportsShortAndLongTranscripts",
     "testImmersiveVisualizationGalleryUsesThePlaybackTap",
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
     "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",

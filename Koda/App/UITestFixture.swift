@@ -277,14 +277,16 @@ struct KodaUITestFixture: View {
             app.settings.immersive[.spectrum].bands = 0
             demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true, wideband: true) }.value
         }
-        if ProcessInfo.processInfo.arguments.contains("-KodaUITestPlainReading") {
+        let plainReadingArgument = "-KodaUITestPlainReading="
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(plainReadingArgument) }),
+           let lineCount = Int(argument.dropFirst(plainReadingArgument.count)), (1...100).contains(lineCount) {
             app.settings.immersive.last = .spectrum
             app.settings.immersive[.spectrum].autoHide = 0
             app.settings.immersive[.spectrum].originalSize = 24
             app.settings.immersive[.spectrum].manualScroll = false
             app.settings.immersive[.spectrum].lyricsInteraction = .singleTap
             app.settings.immersive[.spectrum].artwork = false
-            app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, plainLines: 20)
+            app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, plainLines: lineCount)
         }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveLock") {
             // Exercise the lock's five-second timer independently of the

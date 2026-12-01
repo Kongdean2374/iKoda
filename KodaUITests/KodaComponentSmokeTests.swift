@@ -1134,20 +1134,9 @@ final class KodaComponentSmokeTests: XCTestCase {
 
     @MainActor
     func testImmersivePlainLyricsScrollWithoutSeekingAndReclaimDockSpace() {
-        XCUIDevice.shared.orientation = .portrait
-        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix",
-                                          "-KodaUITestPlainReading", "-KodaUITestLyricGestures"])
         defer { XCUIDevice.shared.orientation = .portrait }
-        let demo = app.buttons["fixture.lyrics.player"]
-        reveal(demo, in: app)
-        demo.tap()
-        let more = app.buttons["player.more"]
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
-        more.tap()
-        app.buttons["Immersive Listening"].tap()
-        XCUIDevice.shared.orientation = .landscapeLeft
+        let app = openPlainReading(lineCount: 20)
         let settings = app.buttons["immersive.settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
         let counter = app.staticTexts["immersive.test.seekCount"]
         XCTAssertTrue(counter.waitForExistence(timeout: 5))
         let initialSeek = counter.label
@@ -1161,13 +1150,64 @@ final class KodaComponentSmokeTests: XCTestCase {
         transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
         XCTAssertGreaterThan(lyrics.frame.height + spectrum.frame.height, visibleContentHeight + 44)
+        let last = control("immersive.plain.row.19", in: app)
         for _ in 0..<16 {
-            if control("immersive.plain.row.19", in: app).isHittable { break }
+            if last.isHittable { break }
             transcript.swipeUp(velocity: .fast)
         }
-        XCTAssertTrue(control("immersive.plain.row.19", in: app).isHittable)
+        XCTAssertTrue(last.isHittable)
         XCTAssertEqual(counter.label, initialSeek, "Scrolling and snapping plain lyrics never seek")
         captureLandscape("immersive-plain-reading-end")
+        last.doubleTap()
+        last.press(forDuration: 0.65)
+        XCTAssertEqual(counter.label, initialSeek, "Double taps and long presses on plain lyrics never seek")
+    }
+
+    @MainActor
+    func testImmersivePlainReadingSupportsShortAndLongTranscripts() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for lineCount in [1, 2, 5, 100] {
+            let app = openPlainReading(lineCount: lineCount)
+            let transcript = app.scrollViews["immersive.region.lyrics"]
+            XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+            let first = control("immersive.plain.row.0", in: app)
+            XCTAssertTrue(first.isHittable, "The first row of a \(lineCount)-line transcript is readable")
+            let counter = app.staticTexts["immersive.test.seekCount"]
+            XCTAssertTrue(counter.waitForExistence(timeout: 5))
+            let initialSeek = counter.label
+            let last = control("immersive.plain.row.\(lineCount - 1)", in: app)
+            for _ in 0..<(lineCount == 100 ? 40 : 5) {
+                if last.isHittable { break }
+                transcript.swipeUp(velocity: .fast)
+            }
+            XCTAssertTrue(last.isHittable, "The last row of a \(lineCount)-line transcript is readable")
+            captureLandscape("immersive-plain-reading-\(lineCount)-lines")
+            if lineCount == 100 {
+                for _ in 0..<40 {
+                    if first.isHittable { break }
+                    transcript.swipeDown(velocity: .fast)
+                }
+                XCTAssertTrue(first.isHittable, "A long transcript can scroll back to its opening row")
+            }
+            XCTAssertEqual(counter.label, initialSeek, "Reading never seeks, irrespective of transcript length")
+        }
+    }
+
+    @MainActor
+    private func openPlainReading(lineCount: Int) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix",
+                                          "-KodaUITestPlainReading=\(lineCount)", "-KodaUITestLyricGestures"])
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["immersive.settings"].waitForExistence(timeout: 10))
+        return app
     }
 
     @MainActor
