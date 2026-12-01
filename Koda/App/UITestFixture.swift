@@ -15,6 +15,7 @@ struct KodaUITestFixture: View {
     @State private var songs: [Song] = []
     @State private var sheet: FixtureSheet?
     @State private var showsPlayer = false
+    @State private var showsPlaybackIntegrity = false
     @State private var demoAudio: URL?
     @State private var accountSync: UITestAccountSyncBoundary?
 
@@ -377,8 +378,11 @@ struct KodaUITestFixture: View {
                 }
             }
             .accessibilityIdentifier("fixture.session.jump")
+            Button("Playback Integrity") { showsPlaybackIntegrity = true }
+                .accessibilityIdentifier("fixture.session.report")
         }
-        .navigationTitle("Playback Integrity")
+        .navigationTitle("Queue restoration")
+        .sheet(isPresented: $showsPlaybackIntegrity) { PlaybackIntegritySheet().environment(player) }
     }
 
     private nonisolated static func makeUITestWave(tone: Bool = false, wideband: Bool = false) throws -> URL {

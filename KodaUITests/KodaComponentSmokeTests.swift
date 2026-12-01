@@ -916,6 +916,11 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture.session.index"].label, "450")
         XCTAssertEqual(app.staticTexts["fixture.session.cycle"].label, "1")
         XCTAssertEqual(app.staticTexts["fixture.session.position"].label, "42")
+        let report = app.buttons["fixture.session.report"]
+        reveal(report, in: app)
+        report.tap()
+        XCTAssertTrue(app.navigationBars["Playback Integrity"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Reported Entries"].waitForExistence(timeout: 5))
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "playback-integrity-restoration"
         screenshot.lifetime = .keepAlways

@@ -245,7 +245,10 @@ struct QueueRestorationTests {
         #expect(queue.current?.id == current)
         #expect(Array(queue.items.prefix(600)) == source)
         #expect(queue.history.filter { $0.song.id.hasPrefix("radio-") }.count == 100)
-        #expect(queue.upcoming.count == 149)
+        let pending = queue.upcoming
+        #expect(pending.prefix(149).allSatisfy { $0.song.id.hasPrefix("radio-") })
+        #expect(Set(pending.dropFirst(149).map(\.id)) == Set(source.dropFirst().map(\.id)))
+        #expect(pending.count == 149 + 599)
         #expect(queue.items.count == 850)
         #expect(queue.peekNext(automatic: true)?.song.id == "radio-851")
     }

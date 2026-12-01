@@ -112,7 +112,9 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         guard let currentIndex else { return items[...] }
         guard let session else { return items[(currentIndex + 1)...] }
         let tail = items[(currentIndex + 1)...].filter { session.outcomes[$0.id] == nil }
-        return (tail + items[..<currentIndex].filter { session.outcomes[$0.id] == nil })[...]
+        return (tail + items[..<currentIndex].filter {
+            retainedCollectionOccurrenceIDs.contains($0.id) && session.outcomes[$0.id] == nil
+        })[...]
     }
 
     /// What already played, oldest first.
@@ -156,7 +158,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         replace(with: songs)
         flowContext = FlowContext(sourceID: sourceID, previousRepeatMode: repeatMode)
         repeatMode = .off
-        retainCurrentCollection()
+        retainCurrentCollection(source: .init(playlistID: sourceID, kind: .flow))
         return true
     }
 
@@ -213,6 +215,12 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     public var isSessionOrderValid: Bool { (try? validateSession()) != nil }
 
     private var repeatPool: Set<UUID> { retainedCollectionOccurrenceIDs }
+
+    private mutating func retainExplicitOccurrences(_ added: [QueueItem]) {
+        guard session != nil else { return }
+        let space = max(0, Self.maximumRetainedCollectionCount - retainedCollectionOccurrenceIDs.count)
+        retainedCollectionOccurrenceIDs.formUnion(added.prefix(space).map(\.id))
+    }
 
     private mutating func changedOrdering(_ reason: PlaybackSession.OrderingReason) {
         session?.nextCycle = nil
@@ -272,7 +280,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         }
         items.insert(contentsOf: added, at: currentIndex + 1)
         protectedUpcoming.formUnion(added.map(\.id))
-        if session != nil { retainedCollectionOccurrenceIDs.formUnion(added.map(\.id)) }
+        retainExplicitOccurrences(added)
         changedOrdering(.queueEdited)
         if isShuffled, let anchor = unshuffledOrder.firstIndex(of: items[currentIndex].id) {
             unshuffledOrder.insert(contentsOf: added.map(\.id), at: anchor + 1)
@@ -286,7 +294,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         items += added
         if protectingOrder {
             protectedUpcoming.formUnion(added.map(\.id))
-            if session != nil { retainedCollectionOccurrenceIDs.formUnion(added.map(\.id)) }
+            retainExplicitOccurrences(added)
             changedOrdering(.queueEdited)
         } else { session?.nextCycle = nil }
         if isShuffled { unshuffledOrder += added.map(\.id) }
@@ -415,7 +423,10 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     private func nextPendingIndex() -> Int? {
         guard let currentIndex, let session else { return nil }
         return items.indices.dropFirst(currentIndex + 1).first { session.outcomes[items[$0].id] == nil }
-            ?? items.indices.prefix(currentIndex).first { session.outcomes[items[$0].id] == nil }
+            ?? items.indices.prefix(currentIndex).first {
+                let id = items[$0].id
+                return retainedCollectionOccurrenceIDs.contains(id) && session.outcomes[id] == nil
+            }
     }
 
     /// The index in the current array of the planned next occurrence.
@@ -427,6 +438,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             if repeatMode == .one { return (currentIndex + 1) % items.count }
             if repeatMode == .all {
                 if let first = session?.nextCycle?.order.first { return items.firstIndex { $0.id == first } }
+                if isShuffled { return nil }
                 return items.firstIndex { retainedCollectionOccurrenceIDs.contains($0.id) }
             }
         } else if currentIndex + 1 < items.count {
@@ -662,8 +674,9 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     private func shuffleSlots(startingAt base: Int) -> [Int] {
         guard let session else { return (base..<items.count).filter { !protectedUpcoming.contains(items[$0].id) } }
         return items.indices.filter { index in
-            index != currentIndex && session.outcomes[items[index].id] == nil
-                && !protectedUpcoming.contains(items[index].id)
+            let id = items[index].id
+            return index != currentIndex && session.outcomes[id] == nil && !protectedUpcoming.contains(id)
+                && (index >= base || retainedCollectionOccurrenceIDs.contains(id))
         }
     }
 

@@ -57,47 +57,60 @@ struct PlaybackIntegritySheet: View {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
         let outcomes = session?.outcomes.values.map { $0 } ?? []
         let videos = queue.items.map(\.song.id)
+        let sessionRows: [IntegrityReadout.Row] = [
+            .init(label: String(localized: "App Version"), value: [version, build].compactMap { $0 }.joined(separator: " · ")),
+            .init(label: String(localized: "Session"), value: session.map { String($0.id.uuidString.prefix(8)) } ?? IntegrityReadout.unknown),
+            .init(label: String(localized: "Playlist"), value: source?.title ?? source?.playlistID ?? IntegrityReadout.unknown),
+            .init(label: String(localized: "Source Type"), value: sourceDescription(source?.kind)),
+            .init(label: String(localized: "Reported Entries"), value: IntegrityReadout.number(source?.expectedCount)),
+            .init(label: String(localized: "Source Tracks"), value: IntegrityReadout.number(session?.sourceOrder.count)),
+            .init(label: String(localized: "Unavailable Entries"), value: IntegrityReadout.number(source?.unavailable.count)),
+            .init(label: String(localized: "Duplicate Video IDs"), value: IntegrityReadout.number(videos.count - Set(videos).count)),
+            .init(label: String(localized: "Cycle"), value: IntegrityReadout.number(session?.cycleNumber)),
+            .init(label: String(localized: "Source Entry IDs"), value: IntegrityReadout.number(session?.serverOccurrenceIDs?.count)),
+            .init(label: String(localized: "Cycle Membership Verified"), value: session == nil ? IntegrityReadout.unknown : IntegrityReadout.enabled(queue.isSessionOrderValid)),
+            .init(label: String(localized: "Cycle Tracks"), value: IntegrityReadout.number(queue.items.count)),
+            .init(label: String(localized: "Current Position"), value: IntegrityReadout.number(queue.currentIndex.map { $0 + 1 })),
+            .init(label: String(localized: "Finished Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .finished }))),
+            .init(label: String(localized: "Skipped Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .skipped }))),
+            .init(label: String(localized: "Failed Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .failed }) + (session?.failedOccurrence == nil ? 0 : 1))),
+            .init(label: String(localized: "Inferred History"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .inferred }))),
+            .init(label: String(localized: "Explicit Replays"), value: IntegrityReadout.number(session?.manualReplays)),
+            .init(label: String(localized: "Upcoming Tracks"), value: IntegrityReadout.number(player.upcoming.count)),
+            .init(label: String(localized: "Next Cycle Prepared"), value: IntegrityReadout.enabled(session?.nextCycle != nil)),
+            .init(label: String(localized: "Last Ordering Change"), value: orderReason(session?.orderingReason)),
+            .init(label: String(localized: "Shuffle"), value: queue.isSmartShuffled ? String(localized: "Smart Shuffle") : IntegrityReadout.enabled(queue.isShuffled)),
+            .init(label: String(localized: "Repeat"), value: repeatDescription(queue.repeatMode)),
+        ]
+        let snapshotRows: [IntegrityReadout.Row] = [
+            .init(label: String(localized: "Snapshot Schema"), value: status.schemaVersion.formatted()),
+            .init(label: String(localized: "Snapshot Revision"), value: status.revision.map { String($0.uuidString.prefix(8)) } ?? IntegrityReadout.unknown),
+            .init(label: String(localized: "Saving"), value: IntegrityReadout.enabled(status.pending)),
+            .init(label: String(localized: "Last Structure Save"), value: IntegrityReadout.date(status.structureSavedAt)),
+            .init(label: String(localized: "Last Position Save"), value: IntegrityReadout.date(status.positionSavedAt)),
+            .init(label: String(localized: "Snapshot Size"), value: status.bytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? IntegrityReadout.unknown),
+            .init(label: String(localized: "Save Duration"), value: status.milliseconds.map { "\($0.formatted(.number.precision(.fractionLength(1)))) ms" } ?? IntegrityReadout.unknown),
+            .init(label: String(localized: "Backup Available"), value: IntegrityReadout.enabled(status.backupAvailable)),
+            .init(label: String(localized: "Last Save Error"), value: saveFailure(status.failure)),
+            .init(label: String(localized: "Restoration Source"), value: restoreDescription(status.restore)),
+            .init(label: String(localized: "Restored Tracks"), value: IntegrityReadout.number(status.restoredCount)),
+            .init(label: String(localized: "Restored Order Fingerprint"), value: status.restoredFingerprint ?? IntegrityReadout.unknown),
+            .init(label: String(localized: "Current Order Fingerprint"), value: queue.orderFingerprint)
+        ]
         return IntegrityReadout(title: "Playback Integrity", sections: [
-            ("Playback Session", [
-                .init(label: String(localized: "App Version"), value: [version, build].compactMap { $0 }.joined(separator: " · ")),
-                .init(label: String(localized: "Session"), value: session.map { String($0.id.uuidString.prefix(8)) } ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Playlist"), value: source?.title ?? source?.playlistID ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Reported Entries"), value: IntegrityReadout.number(source?.expectedCount)),
-                .init(label: String(localized: "Source Tracks"), value: IntegrityReadout.number(session?.sourceOrder.count)),
-                .init(label: String(localized: "Unavailable Entries"), value: IntegrityReadout.number(source?.unavailable.count)),
-                .init(label: String(localized: "Duplicate Video IDs"), value: IntegrityReadout.number(videos.count - Set(videos).count)),
-                .init(label: String(localized: "Cycle"), value: IntegrityReadout.number(session?.cycleNumber)),
-                .init(label: String(localized: "Source Entry IDs"), value: IntegrityReadout.number(session?.serverOccurrenceIDs?.count)),
-                .init(label: String(localized: "Cycle Membership Verified"), value: session == nil ? IntegrityReadout.unknown : IntegrityReadout.enabled(queue.isSessionOrderValid)),
-                .init(label: String(localized: "Cycle Tracks"), value: IntegrityReadout.number(queue.items.count)),
-                .init(label: String(localized: "Current Position"), value: IntegrityReadout.number(queue.currentIndex.map { $0 + 1 })),
-                .init(label: String(localized: "Finished Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .finished }))),
-                .init(label: String(localized: "Skipped Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .skipped }))),
-                .init(label: String(localized: "Failed Tracks"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .failed }) + (session?.failedOccurrence == nil ? 0 : 1))),
-                .init(label: String(localized: "Inferred History"), value: IntegrityReadout.number(outcomes.count(where: { $0 == .inferred }))),
-                .init(label: String(localized: "Explicit Replays"), value: IntegrityReadout.number(session?.manualReplays)),
-                .init(label: String(localized: "Upcoming Tracks"), value: IntegrityReadout.number(player.upcoming.count)),
-                .init(label: String(localized: "Next Cycle Prepared"), value: IntegrityReadout.enabled(session?.nextCycle != nil)),
-                .init(label: String(localized: "Last Ordering Change"), value: orderReason(session?.orderingReason)),
-                .init(label: String(localized: "Shuffle"), value: queue.isSmartShuffled ? String(localized: "Smart Shuffle") : IntegrityReadout.enabled(queue.isShuffled)),
-                .init(label: String(localized: "Repeat"), value: repeatDescription(queue.repeatMode)),
-            ]),
-            ("Local Snapshot", [
-                .init(label: String(localized: "Snapshot Schema"), value: status.schemaVersion.formatted()),
-                .init(label: String(localized: "Snapshot Revision"), value: status.revision.map { String($0.uuidString.prefix(8)) } ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Saving"), value: IntegrityReadout.enabled(status.pending)),
-                .init(label: String(localized: "Last Structure Save"), value: IntegrityReadout.date(status.structureSavedAt)),
-                .init(label: String(localized: "Last Position Save"), value: IntegrityReadout.date(status.positionSavedAt)),
-                .init(label: String(localized: "Snapshot Size"), value: status.bytes.map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) } ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Save Duration"), value: status.milliseconds.map { "\($0.formatted(.number.precision(.fractionLength(1)))) ms" } ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Backup Available"), value: IntegrityReadout.enabled(status.backupAvailable)),
-                .init(label: String(localized: "Last Save Error"), value: saveFailure(status.failure)),
-                .init(label: String(localized: "Restoration Source"), value: restoreDescription(status.restore)),
-                .init(label: String(localized: "Restored Tracks"), value: IntegrityReadout.number(status.restoredCount)),
-                .init(label: String(localized: "Restored Order Fingerprint"), value: status.restoredFingerprint ?? IntegrityReadout.unknown),
-                .init(label: String(localized: "Current Order Fingerprint"), value: queue.orderFingerprint)
-            ])
+            ("Playback Session", sessionRows),
+            ("Local Snapshot", snapshotRows)
         ])
+    }
+
+    private func sourceDescription(_ kind: PlaybackSession.Source.Kind?) -> String {
+        switch kind {
+        case .collection: String(localized: "Collection")
+        case .cloudPlaylist: String(localized: "Cloud Playlist")
+        case .localPlaylist: String(localized: "Legacy On-Device Playlist")
+        case .flow: String(localized: "Koda Flow")
+        case nil: IntegrityReadout.unknown
+        }
     }
 
     private func orderReason(_ reason: PlaybackSession.OrderingReason?) -> String {

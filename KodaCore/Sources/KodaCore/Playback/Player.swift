@@ -832,6 +832,12 @@ public final class Player {
         replacePlaybackQueue(songs, startAt: index, shuffled: shuffled, flowSourceID: nil)
     }
 
+    public func playLocalPlaylist(_ songs: [Song], id: UUID, title: String, startAt: Int) {
+        replacePlaybackQueue(songs, startAt: startAt, shuffled: false, flowSourceID: nil,
+                             source: .init(playlistID: id.uuidString, title: title,
+                                           expectedCount: songs.count, kind: .localPlaylist))
+    }
+
     /// Flow is an explicitly prepared queue, never a history-weighted shuffle or radio.
     /// A preparation token is rejected if transport, queue edits or a sleep deadline won.
     @discardableResult
@@ -866,7 +872,7 @@ public final class Player {
             queue.retainCurrentCollection(source: source)
         }
         wantsToPlay = true
-        loadCurrent(at: 0, fadeIn: fadeOutForSkip())
+        loadCurrent(at: 0, fadeIn: fadeOutForSkip(), awaitInitialSnapshot: true)
     }
 
     /// Prepare the complete ordered source before replacing or shuffling the queue. `songs`
@@ -1435,7 +1441,8 @@ public final class Player {
 
     /// Make the queue's current song the one AVFoundation plays, from `position`, fading it
     /// in over `fadeIn` seconds when a skip faded the last one out.
-    private func loadCurrent(at position: TimeInterval, fadeIn: TimeInterval = 0, refreshStream: Bool = false) {
+    private func loadCurrent(at position: TimeInterval, fadeIn: TimeInterval = 0, refreshStream: Bool = false,
+                             awaitInitialSnapshot: Bool = false) {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         loadTask?.cancel()
         preloadTask?.cancel()
@@ -1489,7 +1496,7 @@ public final class Player {
             do {
                 // Audio begins after the already submitted structural write settles.
                 // A storage error is reported and may still permit playback.
-                await snapshotWrite?.value
+                if awaitInitialSnapshot { await snapshotWrite?.value }
                 guard !Task.isCancelled, token == generation, queue.current?.id == item.id,
                       !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
                 if refreshStream {

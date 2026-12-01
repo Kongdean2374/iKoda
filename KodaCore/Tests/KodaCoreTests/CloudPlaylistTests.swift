@@ -451,7 +451,10 @@ private actor CloudValidationGate {
         let value = try root(#"{"musicPlaylistShelfContinuation":{"contents":[{"musicResponsiveListItemRenderer":{"isAvailable":false,"playlistItemData":{"videoId":"a","playlistSetVideoId":"set-a"}}},{"musicResponsiveListItemRenderer":{"musicItemRendererDisplayPolicy":"MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT","playlistItemData":{"setVideoId":"set-b"}}}]}}"#)
         let result = try CloudPlaylistPages.rows(value, startingAt: 0)
         #expect(result.rows.isEmpty)
-        #expect(result.unavailableRows == [.init(setVideoID: "set-a", videoID: "a"), .init(setVideoID: "set-b")])
+        #expect(result.unavailableRows == [
+            .init(setVideoID: "set-a", videoID: "a", title: "", sourceIndex: 0),
+            .init(setVideoID: "set-b", title: "", sourceIndex: 1)
+        ])
     }
 
     @Test func completeSnapshotPageRetainsOriginalHeaderMetadata() throws {

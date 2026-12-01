@@ -47,7 +47,9 @@ struct PlayerEnhancementTests {
         #expect(player.loadedItemCount == 0)
         player.persistQueueNow()
         let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: directory.appending(path: "queue.json"))) as? [String: Any])
-        #expect(saved["schemaVersion"] as? Int == 2)
+        #expect(saved["schemaVersion"] as? Int == PlaybackQueueSnapshot.currentSchema)
+        #expect(saved["currentOccurrenceID"] as? String == original.current?.id.uuidString)
+        #expect(saved["orderFingerprint"] as? String == player.queue.orderFingerprint)
         #expect(saved["wasPlaying"] as? Bool == false)
         #expect(saved["smartHistory"] != nil)
     }

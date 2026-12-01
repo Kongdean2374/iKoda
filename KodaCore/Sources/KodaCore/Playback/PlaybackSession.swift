@@ -4,6 +4,8 @@ import Foundation
 /// playable song metadata. The source and prepared cycle refer to those items by ID.
 public struct PlaybackSession: Codable, Sendable, Equatable {
     public struct Source: Codable, Sendable, Equatable {
+        public enum Kind: String, Codable, Sendable { case collection, cloudPlaylist, localPlaylist, flow }
+        public var kind: Kind?
         public var playlistID: String?
         public var title: String?
         public var expectedCount: Int?
@@ -13,7 +15,8 @@ public struct PlaybackSession: Codable, Sendable, Equatable {
         public var unavailable: [UnavailablePlaylistOccurrence]
 
         public init(playlistID: String? = nil, title: String? = nil, expectedCount: Int? = nil,
-                    pageCount: Int = 0, unavailable: [UnavailablePlaylistOccurrence] = []) {
+                    pageCount: Int = 0, unavailable: [UnavailablePlaylistOccurrence] = [], kind: Kind? = nil) {
+            self.kind = kind ?? (playlistID == nil ? .collection : .cloudPlaylist)
             self.playlistID = playlistID
             self.title = title
             self.expectedCount = expectedCount
