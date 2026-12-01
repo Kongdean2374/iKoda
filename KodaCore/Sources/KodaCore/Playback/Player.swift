@@ -96,6 +96,8 @@ public final class Player {
     public private(set) var playlistLoadingError: String?
     public private(set) var playlistLoadCanRetry = false
     public private(set) var playlistLoadingSourceID: String?
+    public private(set) var playlistLoadReport: PlaylistLoadReport?
+    @ObservationIgnored public var playbackProfileID: UUID?
     private enum PlaylistOperation: Sendable { case replace, next, append }
     private struct PlaylistRequest: Sendable {
         var checkpoint: PlaylistQueueLoader.Checkpoint
@@ -360,7 +362,7 @@ public final class Player {
     /// The occurrence each loaded AVPlayerItem plays.
     private var occurrences: [ObjectIdentifier: UUID] = [:]
     /// Items put behind the current one; becoming current means a song changed at its start.
-    private var preloaded: Set<ObjectIdentifier> = []
+    private var preloaded: [ObjectIdentifier: PlayQueue.NextTarget] = [:]
     /// The item AVFoundation played last, to tell a song that finished from one it dropped.
     private var lastAVItem: AVPlayerItem?
     private var itemStatusObservation: NSKeyValueObservation?
@@ -446,7 +448,7 @@ public final class Player {
     // AutoMix
     private struct PlanKey: Equatable {
         var from: UUID
-        var to: UUID
+        var target: PlayQueue.NextTarget
         /// The rate the outgoing song plays at, which the plan's tempo match is made for.
         var outgoingRate: Double
     }
@@ -830,6 +832,12 @@ public final class Player {
         replacePlaybackQueue(songs, startAt: index, shuffled: shuffled, flowSourceID: nil)
     }
 
+    public func playLocalPlaylist(_ songs: [Song], id: UUID, title: String, startAt: Int) {
+        replacePlaybackQueue(songs, startAt: startAt, shuffled: false, flowSourceID: nil,
+                             source: .init(playlistID: id.uuidString, title: title,
+                                           expectedCount: songs.count, kind: .localPlaylist))
+    }
+
     /// Flow is an explicitly prepared queue, never a history-weighted shuffle or radio.
     /// A preparation token is rejected if transport, queue edits or a sleep deadline won.
     @discardableResult
@@ -844,7 +852,8 @@ public final class Player {
         return true
     }
 
-    private func replacePlaybackQueue(_ songs: [Song], startAt index: Int, shuffled: Bool, flowSourceID: String?) {
+    private func replacePlaybackQueue(_ songs: [Song], startAt index: Int, shuffled: Bool, flowSourceID: String?,
+                                      source: PlaybackSession.Source = .init()) {
         cancelPlaylistLoading()
         guard !songs.isEmpty else { return }
         acceptExplicitPlayback()
@@ -857,9 +866,13 @@ public final class Player {
         if let flowSourceID { queue.replaceFlow(with: songs, sourceID: flowSourceID) }
         else if smart { queue.replaceSmart(with: songs, startAt: index, settings: smartShuffleSettings, context: shuffleContext()) }
         else { queue.replace(with: songs, startAt: index, shuffled: shuffled) }
-        queue.retainCurrentCollection()
+        if flowSourceID == nil {
+            var source = source
+            source.profileID = playbackProfileID
+            queue.retainCurrentCollection(source: source)
+        }
         wantsToPlay = true
-        loadCurrent(at: 0, fadeIn: fadeOutForSkip())
+        loadCurrent(at: 0, fadeIn: fadeOutForSkip(), awaitInitialSnapshot: true)
     }
 
     /// Prepare the complete ordered source before replacing or shuffling the queue. `songs`
@@ -869,15 +882,18 @@ public final class Player {
     @discardableResult
     public func playPlaylist(_ songs: [Song], continuation: String?, startAt: Int? = nil,
                              shuffled: Bool = false, sourceID: String? = nil,
-                             completedPageTokens: Set<String> = []) -> Task<Bool, Never> {
+                             completedPageTokens: Set<String> = [],
+                             checkpoint evidence: PlaylistQueueLoader.Checkpoint? = nil) -> Task<Bool, Never> {
         acceptExplicitPlayback()
         cancelPlaylistLoading()
-        let checkpoint = PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: songs, continuation: continuation),
-                                                        completedTokens: completedPageTokens)
+        let checkpoint = evidence ?? PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: songs, continuation: continuation),
+                                                                    completedTokens: completedPageTokens)
         let limits = PlaylistQueueLoader.Limits()
-        if checkpoint.isComplete, songs.count <= limits.maxSongs, checkpoint.pagesLoaded <= limits.maxPages {
-            guard !songs.isEmpty else { return Task { false } }
-            play(songs, startAt: playlistStartIndex(count: songs.count, requested: startAt, shuffled: shuffled), shuffled: shuffled)
+        if checkpoint.isComplete, checkpoint.occurrenceCount <= limits.maxSongs, checkpoint.pagesLoaded <= limits.maxPages {
+            guard !checkpoint.songs.isEmpty else { return Task { false } }
+            let index = playlistStartIndex(count: checkpoint.songs.count, requested: startAt, shuffled: shuffled)
+            replacePlaybackQueue(checkpoint.songs, startAt: index, shuffled: shuffled, flowSourceID: nil,
+                                 source: checkpoint.source(playlistID: sourceID))
             return Task { true }
         }
         playlistRequest = PlaylistRequest(checkpoint: checkpoint, sourceID: sourceID, startAt: startAt, shuffled: shuffled, operation: .replace)
@@ -899,14 +915,15 @@ public final class Player {
     /// play-next/append rules and deliberate duplicate occurrences in the source playlist.
     @discardableResult
     public func enqueuePlaylist(_ songs: [Song], continuation: String?, playNext: Bool,
-                                sourceID: String? = nil, completedPageTokens: Set<String> = []) -> Task<Bool, Never> {
+                                sourceID: String? = nil, completedPageTokens: Set<String> = [],
+                                checkpoint evidence: PlaylistQueueLoader.Checkpoint? = nil) -> Task<Bool, Never> {
         cancelPlaylistLoading()
-        let checkpoint = PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: songs, continuation: continuation),
-                                                        completedTokens: completedPageTokens)
+        let checkpoint = evidence ?? PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: songs, continuation: continuation),
+                                                                    completedTokens: completedPageTokens)
         let limits = PlaylistQueueLoader.Limits()
-        if checkpoint.isComplete, songs.count <= limits.maxSongs, checkpoint.pagesLoaded <= limits.maxPages {
-            guard !songs.isEmpty else { return Task { false } }
-            if playNext { self.playNext(songs) } else { addToQueue(songs) }
+        if checkpoint.isComplete, checkpoint.occurrenceCount <= limits.maxSongs, checkpoint.pagesLoaded <= limits.maxPages {
+            guard !checkpoint.songs.isEmpty else { return Task { false } }
+            if playNext { self.playNext(checkpoint.songs) } else { addToQueue(checkpoint.songs) }
             return Task { true }
         }
         playlistRequest = PlaylistRequest(checkpoint: checkpoint, sourceID: sourceID, startAt: nil, shuffled: false,
@@ -972,6 +989,7 @@ public final class Player {
         let recoveryRevision = playlistRecoveryRevision
         playlistLoadingCount = request.checkpoint.songs.count
         playlistLoadingSourceID = request.sourceID
+        playlistLoadReport = .init(checkpoint: request.checkpoint, id: request.sourceID, retries: playlistAutomaticRetries)
         playlistLoadingError = nil
         playlistLoadCanRetry = false
         playlistAutomaticRetryEligible = false
@@ -994,7 +1012,7 @@ public final class Player {
                         if let firstLoader { result = try await firstLoader(id) }
                         else {
                             let page = try await music.playlistFreshForPlayback(id)
-                            result = .init(songs: page.songs, continuation: page.continuation)
+                            result = page.trackPage ?? .init(songs: page.songs, continuation: page.continuation)
                         }
                         try await Self.requirePlaylistAccountScope(scope, music: music)
                         return result
@@ -1003,8 +1021,7 @@ public final class Player {
                         let result: PlaylistQueueLoader.Page
                         if let moreLoader { result = try await moreLoader(cursor) }
                         else {
-                            let page = try await music.playlistMoreForPlayback(cursor)
-                            result = .init(songs: page.songs, continuation: page.continuation)
+                            result = try await music.playlistMoreForPlayback(cursor)
                         }
                         try await Self.requirePlaylistAccountScope(scope, music: music)
                         return result
@@ -1025,7 +1042,8 @@ public final class Player {
                 switch request.operation {
                 case .replace:
                     let index = self.playlistStartIndex(count: completed.songs.count, requested: request.startAt, shuffled: request.shuffled)
-                    self.play(completed.songs, startAt: index, shuffled: request.shuffled)
+                    self.replacePlaybackQueue(completed.songs, startAt: index, shuffled: request.shuffled, flowSourceID: nil,
+                                              source: completed.source(playlistID: request.sourceID))
                     if let mode = request.requestedRepeat { self.setRepeat(mode) }
                 case .next: self.playNext(completed.songs)
                 case .append: self.addToQueue(completed.songs)
@@ -1039,6 +1057,7 @@ public final class Player {
                 } else {
                     // Only fixed local messages are displayed. Response bodies, cursors, account
                     // details and arbitrary server errors must not reach the UI or diagnostics.
+                    self.playlistLoadReport?.record(error)
                     self.playlistLoadingError = (error as? PlaylistQueueLoader.LoadingError)?.errorDescription
                         ?? NSLocalizedString("The complete playlist could not be loaded. Your current queue was kept. Retry to continue loading.", bundle: KodaLocalization.bundle, comment: "")
                     self.playlistLoadCanRetry = !(error is PlaylistQueueLoader.LoadingError)
@@ -1091,6 +1110,7 @@ public final class Player {
         guard playlistRequestGeneration == token, playlistRequest != nil else { return }
         playlistRequest?.checkpoint = checkpoint
         playlistLoadingCount = checkpoint.songs.count
+        playlistLoadReport = .init(checkpoint: checkpoint, id: playlistRequest?.sourceID, retries: playlistAutomaticRetries)
     }
 
     /// Play `song` and follow it with its radio.
@@ -1190,7 +1210,10 @@ public final class Player {
         wantsToPlay = true
         if savesSmartShuffleHistory { smartHistory.recordSkip(item.song) }
         cancelRecovery()
+        prepareCycleForPlayback()
         if queue.peekNext(automatic: false) == nil {
+            queue.advance(automatic: false)
+            persistQueue()
             extendWithRadio(thenAdvance: true)
             return
         }
@@ -1255,8 +1278,9 @@ public final class Player {
             finishTail()
         }
         timeAnchor = TimeAnchor(position: target, date: Date(), rate: timeAnchor.rate)
+        persistPlaybackPosition(at: target)
         if isPlaybackSessionFinished { persistQueue(); return }
-        if (wasRecovering || phase == .loading), wantsToPlay {
+        if phase == .loading || (wasRecovering && wantsToPlay) {
             loadCurrent(at: target)
             return
         }
@@ -1386,12 +1410,28 @@ public final class Player {
     public func stop() {
         finishPlaybackSession()
         queue.clear()
+        unresolvedQueueFile = false
         duration = 0
         timeAnchor = TimeAnchor(position: 0, date: Date(), rate: 0)
         persistQueueNow()
     }
 
+    public func reshuffleRemaining() {
+        cancelPlaylistLoading()
+        cancelRadioLoading()
+        queue.reshuffleRemaining(settings: smartShuffleSettings, context: shuffleContext())
+        queueChanged()
+    }
+
+    private func prepareCycleForPlayback() {
+        guard queue.session?.nextCycle == nil, queue.session != nil,
+              queue.repeatMode == .all, queue.upcoming.isEmpty else { return }
+        let context = queue.isSmartShuffled ? shuffleContext() : .init()
+        if queue.prepareNextCycle(settings: smartShuffleSettings, context: context) { persistQueue() }
+    }
+
     private func queueChanged() {
+        prepareCycleForPlayback()
         persistQueue()
         prepareNext()
         updateRemoteCommandState()
@@ -1401,7 +1441,8 @@ public final class Player {
 
     /// Make the queue's current song the one AVFoundation plays, from `position`, fading it
     /// in over `fadeIn` seconds when a skip faded the last one out.
-    private func loadCurrent(at position: TimeInterval, fadeIn: TimeInterval = 0, refreshStream: Bool = false) {
+    private func loadCurrent(at position: TimeInterval, fadeIn: TimeInterval = 0, refreshStream: Bool = false,
+                             awaitInitialSnapshot: Bool = false) {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         loadTask?.cancel()
         preloadTask?.cancel()
@@ -1421,7 +1462,7 @@ public final class Player {
         heardRate = 1
         avPlayer.removeAllItems()
         occurrences = [:]
-        preloaded = []
+        preloaded = [:]
         streamByItem = [:]
         currentStream = nil
         soundProcessingAvailable = nil
@@ -1441,7 +1482,8 @@ public final class Player {
         duration = item.song.duration ?? 0
         timeAnchor = TimeAnchor(position: position, date: Date(), rate: 0)
         updateNowPlaying()
-        persistQueue()
+        prepareCycleForPlayback()
+        let snapshotWrite = persistQueue()
         if wantsToPlay && !interruption.isInterrupted && !activateAudioSession() {
             recordDiagnostic(.streamInitializationFailed, reason: .serviceUnavailable)
             applyRecovery(.stop(.serviceUnavailable), position: position)
@@ -1452,6 +1494,11 @@ public final class Player {
         loadTask?.cancel()
         loadTask = Task {
             do {
+                // Audio begins after the already submitted structural write settles.
+                // A storage error is reported and may still permit playback.
+                if awaitInitialSnapshot { await snapshotWrite?.value }
+                guard !Task.isCancelled, token == generation, queue.current?.id == item.id,
+                      !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
                 if refreshStream {
                     await music.invalidateStream(item.song.id)
                     guard !Task.isCancelled, token == generation, queue.current?.id == item.id,
@@ -1526,14 +1573,16 @@ public final class Player {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         guard phase == .ready, let currentItem = avPlayer.currentItem,
               let currentId = occurrences[ObjectIdentifier(currentItem)], currentId == queue.current?.id else { return }
+        prepareCycleForPlayback()
         let wanted = queue.peekNext(automatic: true)
+        let target = queue.nextTarget(automatic: true)
         let queued = avPlayer.items().dropFirst()
         if usesStandby {
             removeFromQueuePlayer(queued)
-            if let wanted, standby?.id == wanted.id { return }
+            if let target, let standby, preloaded[ObjectIdentifier(standby.item)] == target { return }
         } else {
             discardStandby()
-            if let wanted, queued.count == 1, let loaded = queued.first, occurrences[ObjectIdentifier(loaded)] == wanted.id {
+            if let target, queued.count == 1, let loaded = queued.first, preloaded[ObjectIdentifier(loaded)] == target {
                 return
             }
             removeFromQueuePlayer(queued)
@@ -1541,7 +1590,7 @@ public final class Player {
         discardStandby()
         nextGeneration += 1
         let token = nextGeneration
-        guard let wanted else {
+        guard let wanted, let target else {
             if autoplay, queue.upcoming.isEmpty, queue.repeatMode == .off { extendWithRadio(thenAdvance: false) }
             return
         }
@@ -1559,12 +1608,12 @@ public final class Player {
             if withChannel || usesChannels { _ = await TransitionDSP.attach(to: item, label: wanted.song.title) }
             guard !Task.isCancelled, !isPlaybackSessionFinished, !evaluateSleepTimer(),
                   token == nextGeneration, queue.current?.id == currentId,
-                  queue.peekNext(automatic: true)?.id == wanted.id,
+                  queue.nextTarget(automatic: true) == target,
                   let playing = avPlayer.currentItem, occurrences[ObjectIdentifier(playing)] == currentId,
                   avPlayer.items().count == 1, standby == nil, usesStandby == onStandby, autoMix == withMix else { return }
             occurrences[ObjectIdentifier(item)] = wanted.id
             streamByItem[ObjectIdentifier(item)] = stream
-            preloaded.insert(ObjectIdentifier(item))
+            preloaded[ObjectIdentifier(item)] = target
             trace("preloaded \(wanted.song.title)\(onStandby ? " on standby" : "")")
             if onStandby {
                 // Paused, it still buffers, so it can start the moment the fade does.
@@ -1603,7 +1652,7 @@ public final class Player {
         for stale in items {
             occurrences[ObjectIdentifier(stale)] = nil
             streamByItem[ObjectIdentifier(stale)] = nil
-            preloaded.remove(ObjectIdentifier(stale))
+            preloaded[ObjectIdentifier(stale)] = nil
             avPlayer.remove(stale)
         }
     }
@@ -1612,7 +1661,7 @@ public final class Player {
         guard let standby else { return }
         occurrences[ObjectIdentifier(standby.item)] = nil
         streamByItem[ObjectIdentifier(standby.item)] = nil
-        preloaded.remove(ObjectIdentifier(standby.item))
+        preloaded[ObjectIdentifier(standby.item)] = nil
         standby.player.removeAllItems()
         self.standby = nil
         applyOutputBudget()
@@ -1843,7 +1892,7 @@ public final class Player {
               let id = occurrences[ObjectIdentifier(item)], item.forwardPlaybackEndTime.isValid else { return }
         let end = item.forwardPlaybackEndTime.seconds
         if autoMix {
-            if let entry = autoMixPlan, entry.key.from == id, standby?.id == entry.key.to, entry.key.outgoingRate == heardRate,
+            if let entry = autoMixPlan, entry.key.from == id, entry.key.target == queue.nextTarget(automatic: true), entry.key.outgoingRate == heardRate,
                item.currentTime().seconds < entry.plan.cue - Self.autoMixLead {
                 let moment = max(0.1, entry.plan.cue - Self.autoMixLead)
                 let at = NSValue(time: CMTime(seconds: moment, preferredTimescale: 600))
@@ -1876,7 +1925,7 @@ public final class Player {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         guard usesStandby, wantsToPlay, !stopsAtEndOfSong,
               let item = avPlayer.currentItem, occurrences[ObjectIdentifier(item)] == id, queue.current?.id == id,
-              let standby, standby.id == queue.peekNext(automatic: true)?.id else { return }
+              let standby, preparedTarget(for: standby.item) != nil else { return }
         if autoMix { AutoMixLog.note("no plan in time for \(queue.current?.song.title ?? "?"): plain \(crossfadeDuration.s1) s crossfade") }
         let left = item.forwardPlaybackEndTime.seconds - item.currentTime().seconds
         let fade = min(crossfadeDuration, max(1, left))
@@ -1924,7 +1973,7 @@ public final class Player {
         for item in old.items() {
             occurrences[ObjectIdentifier(item)] = nil
             streamByItem[ObjectIdentifier(item)] = nil
-            preloaded.remove(ObjectIdentifier(item))
+            preloaded[ObjectIdentifier(item)] = nil
         }
         lastAVItem = nil
         itemStatusObservation = nil
@@ -2048,6 +2097,11 @@ public final class Player {
         return made
     }
 
+    private func preparedTarget(for item: AVPlayerItem) -> PlayQueue.NextTarget? {
+        guard let target = preloaded[ObjectIdentifier(item)], target == queue.nextTarget(automatic: true) else { return nil }
+        return target
+    }
+
     /// Measure the current song and the one on standby, then plan the handover between them
     /// and arm it. Until it's ready the plain crossfade stays armed.
     private func planAutoMix() {
@@ -2056,7 +2110,8 @@ public final class Player {
               let fromId = occurrences[ObjectIdentifier(item)], let from = queue.current, from.id == fromId,
               let next = standby, let to = queue.peekNext(automatic: true), to.id == next.id,
               let fromStream = currentStream, fromStream.videoId == from.song.id else { return }
-        let key = PlanKey(from: fromId, to: next.id, outgoingRate: heardRate)
+        guard let target = preparedTarget(for: next.item) else { return }
+        let key = PlanKey(from: fromId, target: target, outgoingRate: heardRate)
         if autoMixPlan?.key == key || planning == key { return }
         planning = key
         let analyzer = autoMixAnalyzer()
@@ -2071,7 +2126,8 @@ public final class Player {
             let (a, b) = await (outgoing, incoming)
             if planning == key { planning = nil }
             guard !Task.isCancelled, !isPlaybackSessionFinished, !evaluateSleepTimer(),
-                  autoMix, queue.current?.id == fromId, standby?.id == next.id else { return }
+                  autoMix, queue.current?.id == fromId, standby?.item === next.item,
+                  preparedTarget(for: next.item) == target else { return }
             guard let a, let b else {
                 AutoMixLog.note("plan \(from.song.title) → \(to.song.title): no measurements, plain crossfade")
                 return
@@ -2088,7 +2144,8 @@ public final class Player {
                 await player.seek(to: CMTime(seconds: plan.inStart, preferredTimescale: 48_000), toleranceBefore: .zero, toleranceAfter: .zero)
             }
             guard !Task.isCancelled, !isPlaybackSessionFinished, !evaluateSleepTimer(),
-                  autoMix, queue.current?.id == fromId, standby?.id == next.id else { return }
+                  autoMix, queue.current?.id == fromId, standby?.item === next.item,
+                  preparedTarget(for: next.item) == target else { return }
             if player.status == .readyToPlay, player.rate == 0 {
                 player.preroll(atRate: Float(plan.rate * key.outgoingRate)) { ready in
                     if !ready { AutoMixLog.note("preroll of \(to.song.title) didn't finish") }
@@ -2109,7 +2166,8 @@ public final class Player {
         guard autoMix, wantsToPlay, !stopsAtEndOfSong, let item = avPlayer.currentItem,
               occurrences[ObjectIdentifier(item)] == id, queue.current?.id == id,
               let next = standby, let to = queue.peekNext(automatic: true), next.id == to.id,
-              let entry = autoMixPlan, entry.key == PlanKey(from: id, to: next.id, outgoingRate: heardRate) else {
+              let target = preparedTarget(for: next.item), let entry = autoMixPlan,
+              entry.key == PlanKey(from: id, target: target, outgoingRate: heardRate) else {
             AutoMixLog.note("cue reached but the queue moved on; no transition")
             return
         }
@@ -2169,6 +2227,7 @@ public final class Player {
         currentItemChanged(ObjectIdentifier(next.item))
         // It starts at its entry point, not at zero.
         timeAnchor = TimeAnchor(position: plan.inStart, date: Date().addingTimeInterval(max(0, wait)), rate: playerRate)
+        persistPlaybackPosition(at: plan.inStart)
         updateNowPlaying()
         if plan.style != .gapless {
             let started = Date().addingTimeInterval(max(0, wait))
@@ -2273,6 +2332,8 @@ public final class Player {
     private func move(to item: QueueItem?) {
         guard let item else { return }
         wantsToPlay = true
+        timeAnchor = TimeAnchor(position: 0, date: Date(), rate: 0)
+        persistQueue()
         let queued = avPlayer.items()
         if phase == .ready, let standby, standby.id == item.id {
             // AutoMix may have parked the standby at a later musical entry point. A manual
@@ -2453,7 +2514,8 @@ public final class Player {
            ObjectIdentifier(previous) == sleepEndItem, !stoppedEarly(previous),
            let target = queue.current?.id, sleepTimerSongEnded(occurrenceID: target) { return }
         // Its first time reading can still be the previous item's, so a preloaded song starts its clock at zero.
-        let startsFresh = preloaded.remove(item) != nil
+        let prepared = preloaded.removeValue(forKey: item)
+        let startsFresh = prepared != nil
         // A preloaded copy of the song already current is repeat one coming round again:
         // a new play for history, stats and Last.fm, though the queue stays where it is.
         let loops = startsFresh && queue.current?.id == id && startedReported == id
@@ -2482,17 +2544,24 @@ public final class Player {
             recover(droppedId, at: at.isFinite ? at : position(), error: previous.error)
             return
         }
-        if queue.current?.id != id {
+        if let prepared, prepared == queue.nextTarget(automatic: true) {
             if let currentID = queue.current?.id, stopsAtEndOfSong,
                previous.map(ObjectIdentifier.init) == sleepEndItem,
                sleepTimerSongEnded(occurrenceID: currentID) { return }
-            if queue.peekNext(automatic: true)?.id == id {
-                queue.advance(automatic: true)
-            } else if !queue.jump(to: id) {
-                return
-            }
+            queue.advance(automatic: true)
             cancelRecovery()
             recovery.begin(for: id)
+        } else if queue.current?.id != id || prepared.map({ !queue.isCurrent($0) }) == true {
+            // An AVFoundation callback for a superseded order cannot select a
+            // different occurrence. Reattach the still-authoritative current song.
+            loadCurrent(at: position())
+            return
+        }
+        if let previous, ObjectIdentifier(previous) != item {
+            let finishedItem = ObjectIdentifier(previous)
+            occurrences[finishedItem] = nil
+            streamByItem[finishedItem] = nil
+            preloaded[finishedItem] = nil
         }
         // Manual next already advances PlayQueue before AVQueuePlayer changes its item.
         // Metadata belongs to the actual AV item, not to whether that queue mutation was needed.
@@ -2521,7 +2590,11 @@ public final class Player {
         }
         // The saved occurrence, duration and position must describe the same AV item.
         // Persisting before the fresh clock reset saved the outgoing song's position.
-        if changedItem || startsFresh { persistQueue() }
+        if changedItem || startsFresh {
+            queue.clearCurrentFailure()
+            prepareCycleForPlayback()
+            persistQueue()
+        }
         updateNowPlaying()
         prepareNext()
         armCrossfade()
@@ -2544,7 +2617,7 @@ public final class Player {
         }
         lastListenedTick = playing ? now : nil
         // iOS can end the app in the background without warning; keep the saved position recent.
-        if playing, now.timeIntervalSince(lastPersisted) > 20 { persistQueue() }
+        if playing, now.timeIntervalSince(lastPersisted) > 4 { persistPlaybackPosition() }
         refreshAudioInformation()
     }
 
@@ -2555,7 +2628,8 @@ public final class Player {
         guard !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
         trace("itemEnded known=\(item.flatMap { occurrences[$0] } != nil) items=\(avPlayer.items().count)")
         guard phase == .ready, recovery.pending == nil, !recovery.waitingForNetwork,
-              let item, let id = occurrences[item], id == queue.current?.id else { return }
+              let item, let id = occurrences[item], id == queue.current?.id,
+              (avPlayer.currentItem ?? lastAVItem).map(ObjectIdentifier.init) == item else { return }
         if item == sleepEndItem, sleepTimerSongEnded(occurrenceID: id) { return }
         if sleepTimerState.plan != nil, stopsAtEndOfSong { return }
         if stopsAtEndOfSong {
@@ -2573,7 +2647,7 @@ public final class Player {
         }
         if avPlayer.items().contains(where: { ObjectIdentifier($0) != item && occurrences[ObjectIdentifier($0)] != nil }) { return }
         // Ended without a crossfade (seeked past it, or a short song): the standby song goes straight on.
-        if let standby, standby.id == queue.peekNext(automatic: true)?.id {
+        if let standby, preparedTarget(for: standby.item) != nil {
             occurrences[item] = nil
             switchToStandby(fading: 0)
             return
@@ -2582,6 +2656,7 @@ public final class Player {
         if queue.advance(automatic: true) != nil {
             loadCurrent(at: 0)
         } else {
+            persistQueue()
             extendWithRadio(thenAdvance: true)
         }
     }
@@ -2731,9 +2806,11 @@ public final class Player {
         switch decision {
         case .ignore: break
         case .waitForNetwork:
+            queue.markCurrentFailed()
             isBuffering = true
             recordDiagnostic(.waitingForNetwork, reason: recovery.lastFailure, attempt: recovery.attempts)
         case .stop(let reason):
+            queue.markCurrentFailed()
             cancelRecovery()
             phase = .failed(reason.message)
             isBuffering = false
@@ -2989,7 +3066,7 @@ public final class Player {
         avPlayer.pause()
         avPlayer.removeAllItems()
         occurrences = [:]
-        preloaded = []
+        preloaded = [:]
         streamByItem = [:]
         attachingChannels = []
         lastAVItem = nil
@@ -3187,63 +3264,120 @@ public final class Player {
 
     // MARK: - Persistence
 
-    private struct Saved: Codable, Sendable {
-        var queue: PlayQueue
-        var position: TimeInterval
-        var smartHistory: SmartShuffleHistory
-        var wasPlaying: Bool
-        var schemaVersion = 2
-
-        init(queue: PlayQueue, position: TimeInterval, smartHistory: SmartShuffleHistory, wasPlaying: Bool) {
-            self.queue = queue
-            self.position = position.isFinite ? max(0, position) : 0
-            self.smartHistory = smartHistory
-            self.wasPlaying = wasPlaying
-        }
-
-        private enum CodingKeys: String, CodingKey { case queue, position, smartHistory, wasPlaying, schemaVersion }
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            queue = try c.decode(PlayQueue.self, forKey: .queue)
-            let storedPosition = try c.decodeIfPresent(TimeInterval.self, forKey: .position) ?? 0
-            position = storedPosition.isFinite ? max(0, storedPosition) : 0
-            smartHistory = try c.decodeIfPresent(SmartShuffleHistory.self, forKey: .smartHistory) ?? SmartShuffleHistory()
-            wasPlaying = try c.decodeIfPresent(Bool.self, forKey: .wasPlaying) ?? false
-            schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
-        }
-    }
-
+    public private(set) var playbackStorage = PlaybackStorageDiagnostics()
+    @ObservationIgnored private var queueRevision: UUID?
+    @ObservationIgnored private var positionRevision = UUID()
+    @ObservationIgnored private var unresolvedQueueFile = false
     private var queueFile: URL? { storage?.appending(path: "queue.json") }
+    private var queueBackupFile: URL? { storage?.appending(path: "queue.backup.json") }
+    private var positionFile: URL? { storage?.appending(path: "queue.position.json") }
     private let queueSnapshotWriter = QueueSnapshotWriter()
+    private let positionWriter = QueueSnapshotWriter()
 
-    /// Recent radio/history additions kept for going back; finite collection occurrences
-    /// are retained separately so repeat-all and restored shuffle keep the complete source.
+    /// History trimming applies to rolling radio, while the finite source remains available.
     static let historyLimit = 100
 
-    /// Save the queue so the app reopens where it was. Encoding and writing happen off the
-    /// main thread, a moment later, and only for the newest state: a run of taps on shuffle
-    /// or repeat writes once and never holds up the screen.
-    public func persistQueue() {
+    private func makeQueueSnapshot() -> PlaybackQueueSnapshot {
+        let revision = UUID()
+        queueRevision = revision
+        playbackStorage.pending = true
         lastPersisted = Date()
-        guard let queueFile else { return }
+        return PlaybackQueueSnapshot(queue: queue, position: position(), smartHistory: smartHistory,
+                                     wasPlaying: wantsToPlay, revision: revision, savedAt: lastPersisted)
+    }
+
+    /// Structural commands submit immediately. Encoding, validation and normal writes
+    /// run off the main actor. A new reservation supersedes previous queued work.
+    @discardableResult
+    public func persistQueue() -> Task<Void, Never>? {
+        guard let queueFile, !unresolvedQueueFile || !queue.isEmpty else { return nil }
         let version = queueSnapshotWriter.reserve()
-        let saved = Saved(queue: queue, position: position(), smartHistory: smartHistory, wasPlaying: wantsToPlay)
+        let saved = makeQueueSnapshot()
         let writer = queueSnapshotWriter
-        Task.detached(priority: .utility) {
-            try? await Task.sleep(for: .milliseconds(300))
-            guard writer.isCurrent(version), let data = try? JSONEncoder().encode(saved) else { return }
-            _ = try? writer.write(data, version: version, to: queueFile)
+        let backup = queueBackupFile
+        return Task.detached(priority: .utility) { [weak self] in
+            let started = Date()
+            let data: Data
+            do { data = try JSONEncoder().encode(saved) }
+            catch {
+                await self?.queueSaveFinished(saved, failure: .encoding)
+                return
+            }
+            for attempt in 0..<3 {
+                do {
+                    guard try writer.write(data, version: version, to: queueFile, backup: backup,
+                                           validate: PlaybackQueueSnapshot.validate) else { return }
+                    let hasBackup = PlaybackQueueSnapshot.read(backup) != nil
+                    await self?.queueSaveFinished(saved, bytes: data.count,
+                        milliseconds: Date().timeIntervalSince(started) * 1_000, hasBackup: hasBackup)
+                    return
+                } catch {
+                    if attempt == 2 { await self?.queueSaveFinished(saved, failure: .write) }
+                    else { try? await Task.sleep(for: .milliseconds(200 * (attempt + 1))) }
+                }
+            }
         }
     }
 
-    /// Save right now, on this thread: for when the app is leaving the screen and may be suspended.
+    /// The app lifecycle flush waits for the last structural commit before suspension.
     public func persistQueueNow() {
-        lastPersisted = Date()
-        guard let queueFile else { return }
+        guard let queueFile, !unresolvedQueueFile || !queue.isEmpty else { return }
         let version = queueSnapshotWriter.reserve()
-        if let data = try? JSONEncoder().encode(Saved(queue: queue, position: position(), smartHistory: smartHistory, wasPlaying: wantsToPlay)) {
-            _ = try? queueSnapshotWriter.write(data, version: version, to: queueFile)
+        let saved = makeQueueSnapshot()
+        let data: Data
+        do { data = try JSONEncoder().encode(saved) }
+        catch { queueSaveFinished(saved, failure: .encoding); return }
+        do {
+            if try queueSnapshotWriter.write(data, version: version, to: queueFile, backup: queueBackupFile,
+                                             validate: PlaybackQueueSnapshot.validate) {
+                queueSaveFinished(saved, bytes: data.count,
+                    milliseconds: Date().timeIntervalSince(saved.savedAt ?? Date()) * 1_000,
+                    hasBackup: PlaybackQueueSnapshot.read(queueBackupFile) != nil)
+            }
+        } catch { queueSaveFinished(saved, failure: .write) }
+    }
+
+    private func queueSaveFinished(_ saved: PlaybackQueueSnapshot, bytes: Int? = nil,
+                                   milliseconds: Double? = nil, hasBackup: Bool = false,
+                                   failure: PlaybackStorageDiagnostics.Failure? = nil) {
+        guard saved.revision == queueRevision else { return }
+        playbackStorage.pending = false
+        playbackStorage.failure = failure
+        if failure == nil {
+            unresolvedQueueFile = false
+            playbackStorage.revision = saved.revision
+            playbackStorage.structureSavedAt = saved.savedAt
+            playbackStorage.bytes = bytes
+            playbackStorage.milliseconds = milliseconds
+            playbackStorage.backupAvailable = hasBackup
         }
+    }
+
+    private func persistPlaybackPosition(at seconds: TimeInterval? = nil) {
+        lastPersisted = Date()
+        guard let positionFile, let queueRevision, let current = queue.current else { return }
+        let state = PlaybackPositionCheckpoint(revision: queueRevision, sessionID: queue.session?.id,
+            cycleID: queue.session?.cycleID, occurrenceID: current.id, seconds: seconds ?? position(),
+            wasPlaying: wantsToPlay, savedAt: lastPersisted)
+        let token = UUID()
+        positionRevision = token
+        let writer = positionWriter
+        let version = writer.reserve()
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                let data = try JSONEncoder().encode(state)
+                guard try writer.write(data, version: version, to: positionFile) else { return }
+                await self?.positionSaved(token, snapshot: state, success: true)
+            } catch { await self?.positionSaved(token, snapshot: state, success: false) }
+        }
+    }
+
+    private func positionSaved(_ token: UUID, snapshot: PlaybackPositionCheckpoint, success: Bool) {
+        guard token == positionRevision, snapshot.revision == queueRevision else { return }
+        if success {
+            playbackStorage.positionSavedAt = snapshot.savedAt
+            if playbackStorage.failure == .positionWrite { playbackStorage.failure = nil }
+        } else if playbackStorage.failure == nil { playbackStorage.failure = .positionWrite }
     }
 
     private func persistSettings() {
@@ -3288,17 +3422,39 @@ public final class Player {
         if let savedCaching { cachesWhileStreaming = savedCaching }
         if let savedCrossfade { crossfades = savedCrossfade }
         if let savedCrossfadeDuration { crossfadeDuration = min(12, max(1, savedCrossfadeDuration)) }
-        guard let queueFile, let data = try? Data(contentsOf: queueFile),
-              let saved = try? JSONDecoder().decode(Saved.self, from: data), saved.queue.current != nil else { return }
+        guard let queueFile else { return }
+        let primary = PlaybackQueueSnapshot.read(queueFile)
+        let backup = PlaybackQueueSnapshot.read(queueBackupFile)
+        playbackStorage.backupAvailable = backup != nil
+        guard let saved = primary ?? backup else {
+            unresolvedQueueFile = FileManager.default.fileExists(atPath: queueFile.path)
+                || queueBackupFile.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            if unresolvedQueueFile { playbackStorage.restore = .unreadable }
+            return
+        }
+        playbackStorage.recoveryUsedBackup = primary == nil
+        playbackStorage.restore = primary == nil ? .backup
+            : saved.schemaVersion < PlaybackQueueSnapshot.currentSchema ? .migrated : .primary
+        playbackStorage.structureSavedAt = saved.savedAt
+        playbackStorage.revision = saved.revision
+        queueRevision = saved.revision
         queue = saved.queue
+        if saved.schemaVersion < PlaybackQueueSnapshot.currentSchema { queue.migrateSession() }
         smartHistory = saved.smartHistory
-        restoredPlaybackWasActive = saved.wasPlaying && !sleepTimerPolicy.suppressesAutomaticResume
-        // Old history stays bounded; retained finite collections keep all source occurrences.
+        let checkpoint = positionFile.flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode(PlaybackPositionCheckpoint.self, from: $0) }
+            .flatMap { $0.matches(saved) ? $0 : nil }
+        playbackStorage.positionSavedAt = checkpoint?.savedAt
+        playbackStorage.restoredFingerprint = queue.orderFingerprint
         queue.trimHistory(keeping: Self.historyLimit)
+        playbackStorage.restoredCount = queue.items.count
+        restoredPlaybackWasActive = (checkpoint?.wasPlaying ?? saved.wasPlaying) && !sleepTimerPolicy.suppressesAutomaticResume
         duration = queue.current?.song.duration ?? 0
-        let restoredPosition = duration > 0 ? min(saved.position, max(0, duration - 0.5)) : saved.position
+        let seconds = checkpoint?.seconds ?? saved.position
+        let restoredPosition = duration > 0 ? min(seconds, max(0, duration - 0.5)) : seconds
         timeAnchor = TimeAnchor(position: restoredPosition, date: Date(), rate: 0)
         phase = .idle
+        if saved.schemaVersion < PlaybackQueueSnapshot.currentSchema || primary == nil { persistQueue() }
         updateNowPlaying()
     }
 }

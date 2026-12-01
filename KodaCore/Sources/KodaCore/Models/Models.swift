@@ -295,6 +295,7 @@ public struct PlaylistPage: Sendable {
     public var description: String?
     public var songs: [Song]
     public var continuation: String?
+    public var trackPage: PlaylistQueueLoader.Page? = nil
 }
 
 public struct SearchResults: Sendable {

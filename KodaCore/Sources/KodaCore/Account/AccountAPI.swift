@@ -89,7 +89,7 @@ extension YouTubeMusic {
     /// page failure prevents a complete directory. This is never used for writes,
     /// read-back, or authoritative account synchronization.
     public func libraryPlaylistCatalog() async throws -> CloudPlaylistCatalogResult {
-        try await CloudPlaylistCatalogLoader.load { continuation in
+        try await CloudPlaylistCatalogLoader.load(retryNetworkError: true) { continuation in
             let payload: [String: Any] = if let continuation { ["continuation": continuation] }
                 else { ["browseId": "FEmusic_liked_playlists"] }
             let root = try await api.music("browse", payload, signing: .required)

@@ -33,10 +33,14 @@ public struct CloudPlaylistCapabilities: Codable, Equatable, Sendable {
 public struct CloudPlaylistUnavailableRow: Codable, Equatable, Sendable {
     public var setVideoID: String?
     public var videoID: String?
+    public var title: String?
+    public var sourceIndex: Int?
 
-    public init(setVideoID: String? = nil, videoID: String? = nil) {
+    public init(setVideoID: String? = nil, videoID: String? = nil, title: String? = nil, sourceIndex: Int? = nil) {
         self.setVideoID = setVideoID
         self.videoID = videoID
+        self.title = title
+        self.sourceIndex = sourceIndex
     }
 }
 
@@ -50,6 +54,8 @@ public struct CloudPlaylistSnapshot: Codable, Equatable, Sendable {
     public var unavailableRows: [CloudPlaylistUnavailableRow]
     public var author: String?
     public var detailLine: String?
+    public var expectedTrackCount: Int?
+    public var pageCount: Int?
     public var description: String?
     public var songs: [Song] { rows.map(\.song) }
     public var id: String { playlist.id }
@@ -76,6 +82,7 @@ public struct CloudPlaylistSnapshot: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case playlist, rows, capabilities, fetchedAt, unavailableCount, unavailableRows, author, detailLine, description
+        case expectedTrackCount, pageCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -89,6 +96,19 @@ public struct CloudPlaylistSnapshot: Codable, Equatable, Sendable {
         author = try values.decodeIfPresent(String.self, forKey: .author)
         detailLine = try values.decodeIfPresent(String.self, forKey: .detailLine)
         description = try values.decodeIfPresent(String.self, forKey: .description)
+        expectedTrackCount = try values.decodeIfPresent(Int.self, forKey: .expectedTrackCount)
+        pageCount = try values.decodeIfPresent(Int.self, forKey: .pageCount)
+    }
+
+    public var playbackCheckpoint: PlaylistQueueLoader.Checkpoint {
+        let unavailable = unavailableRows.map {
+            UnavailablePlaylistOccurrence(videoID: $0.videoID, title: $0.title ?? "",
+                                          sourceOccurrenceID: $0.setVideoID, sourceIndex: $0.sourceIndex)
+        }
+        return .init(firstPage: .init(songs: songs, continuation: nil, unavailable: unavailable,
+                                     sourceOccurrenceIDs: Set(occurrenceIDs), playableSourceIDs: rows.map(\.setVideoID),
+                                     expectedCount: expectedTrackCount,
+                                     title: playlist.title), verifiedPageCount: pageCount)
     }
 
     var occurrenceIDs: [String] { rows.compactMap(\.setVideoID) + unavailableRows.compactMap(\.setVideoID) }

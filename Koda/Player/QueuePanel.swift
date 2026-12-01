@@ -10,6 +10,7 @@ struct QueuePanel: View {
     @State private var undo: Undo?
     @State private var removals = 0
     @State private var showsSmartShuffleSettings = false
+    @State private var showsIntegrity = false
 
     private enum Undo: Equatable {
         case cleared([Song])
@@ -28,6 +29,13 @@ struct QueuePanel: View {
         VStack(spacing: 12) {
             modeToggles
             PlaylistQueueLoadingView()
+            if let session = player.queue.session {
+                let total = player.queue.items.count
+                let position = (player.queue.currentIndex ?? 0) + 1
+                Text("Cycle \(session.cycleNumber) · \(position) / \(total) · \(player.upcoming.count) up next")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("queue.cycleSummary")
+            }
             // Above the list rather than a sticky section header: iOS draws those on a band
             // of their own, which showed as an outline over the songs scrolling under it.
             HStack {
@@ -43,6 +51,16 @@ struct QueuePanel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Smart Shuffle Settings")
+                Menu {
+                    Button("Playback Integrity", systemImage: "checklist") { showsIntegrity = true }
+                        .accessibilityIdentifier("queue.integrity")
+                    if player.isShuffled {
+                        Button("Reshuffle Remaining Tracks", systemImage: "shuffle") { player.reshuffleRemaining() }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("Queue Options")
                 if let undo {
                     Button(undo.label) { perform(undo) }
                         .font(.subheadline.weight(.semibold))
@@ -94,6 +112,7 @@ struct QueuePanel: View {
                                          .init(color: .black, location: 0.94), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
         }
+        .sheet(isPresented: $showsIntegrity) { PlaybackIntegritySheet().environment(player) }
         .sheet(isPresented: $showsSmartShuffleSettings) {
             NavigationStack {
                 SmartShuffleSettingsView()

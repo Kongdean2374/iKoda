@@ -872,6 +872,64 @@ final class KodaComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination() {
+        let arguments = ["-KodaUITestQueueSession=\(UUID().uuidString)"]
+        func open(_ app: XCUIApplication) {
+            let button = app.buttons["fixture.session.open"]
+            XCTAssertTrue(button.waitForExistence(timeout: 10))
+            button.tap()
+        }
+        var app = launch(extraArguments: arguments)
+        open(app)
+        reveal(app.buttons["fixture.session.start"], in: app)
+        app.buttons["fixture.session.start"].tap()
+        let count = app.staticTexts["fixture.session.count"]
+        reveal(count, in: app, towardTop: true)
+        expectState(count, matching: NSPredicate(format: "label == %@", "529"))
+        expectState(app.staticTexts["fixture.session.disk"], matching: NSPredicate(format: "label == %@", "saved"))
+        let order = app.staticTexts["fixture.session.order"].label
+        let first = app.staticTexts["fixture.session.current"].label
+        XCTAssertNotEqual(first, "none")
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+
+        app = launch(extraArguments: arguments)
+        open(app)
+        XCTAssertEqual(app.staticTexts["fixture.session.count"].label, "529")
+        XCTAssertEqual(app.staticTexts["fixture.session.order"].label, order)
+        XCTAssertEqual(app.staticTexts["fixture.session.current"].label, first)
+        reveal(app.buttons["fixture.session.jump"], in: app)
+        app.buttons["fixture.session.jump"].tap()
+        reveal(app.staticTexts["fixture.session.count"], in: app, towardTop: true)
+        expectState(app.staticTexts["fixture.session.disk"], matching: NSPredicate(format: "label == %@", "saved"))
+        expectState(app.staticTexts["fixture.session.index"], matching: NSPredicate(format: "label == %@", "450"))
+        let occurrence = app.staticTexts["fixture.session.current"].label
+        XCTAssertNotEqual(occurrence, first)
+        app.terminate()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
+
+        app = launch(extraArguments: arguments)
+        open(app)
+        XCTAssertEqual(app.staticTexts["fixture.session.count"].label, "529")
+        XCTAssertEqual(app.staticTexts["fixture.session.order"].label, order)
+        XCTAssertEqual(app.staticTexts["fixture.session.current"].label, occurrence)
+        XCTAssertEqual(app.staticTexts["fixture.session.index"].label, "450")
+        XCTAssertEqual(app.staticTexts["fixture.session.cycle"].label, "1")
+        XCTAssertEqual(app.staticTexts["fixture.session.position"].label, "42")
+        let report = app.buttons["fixture.session.report"]
+        reveal(report, in: app)
+        report.tap()
+        XCTAssertTrue(app.navigationBars["Playback Integrity"].waitForExistence(timeout: 10))
+        let reportedCount = app.descendants(matching: .any)["integrity.playback.expectedCount"].firstMatch
+        XCTAssertTrue(reportedCount.waitForExistence(timeout: 5))
+        expectState(reportedCount, matching: NSPredicate(format: "value == %@", "529"))
+        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        screenshot.name = "playback-integrity-restoration"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+    }
+
+    @MainActor
     func testImmersiveRegionsAndSettingsInLandscape() {
         XCUIDevice.shared.orientation = .portrait
         let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix"])

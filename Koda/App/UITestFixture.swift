@@ -15,6 +15,7 @@ struct KodaUITestFixture: View {
     @State private var songs: [Song] = []
     @State private var sheet: FixtureSheet?
     @State private var showsPlayer = false
+    @State private var showsPlaybackIntegrity = false
     @State private var demoAudio: URL?
     @State private var accountSync: UITestAccountSyncBoundary?
 
@@ -41,6 +42,10 @@ struct KodaUITestFixture: View {
                     Text(verbatim: "Translation control")
                 }
                 .accessibilityIdentifier("fixture.translation")
+                if testsQueueRestoration {
+                    NavigationLink { queueRestorationFixture } label: { Text(verbatim: "Queue restoration") }
+                        .accessibilityIdentifier("fixture.session.open")
+                }
                 if let demoAudio, let song = songs.first {
                     Button {
                         app.player.useUITestAudio(at: demoAudio, duration: 180)
@@ -214,7 +219,7 @@ struct KodaUITestFixture: View {
             app.signOut(app.roster.activeID)
             await app.accountWork?.value
         }
-        if !app.player.queue.isEmpty { app.player.stop() }
+        if !testsQueueRestoration, !app.player.queue.isEmpty { app.player.stop() }
         app.onboarding = nil
         // KodaApp applies this setting at the window, above the fixture. Set the
         // real preference so dark-mode screenshots cannot silently remain light.
@@ -232,6 +237,12 @@ struct KodaUITestFixture: View {
         let second = Song(id: "ui-smoke-b", title: "Second Song", artistLine: "Fixture Artist", duration: 210)
         let third = Song(id: "ui-smoke-c", title: "Third Song (Live)", artistLine: "Fixture Artist", duration: 240)
         songs = [first, second, third]
+        if testsQueueRestoration {
+            app.player.resumePlaybackOnLaunch = false
+            if let file = try? await Task.detached(priority: .utility, operation: { try Self.makeUITestWave() }).value {
+                app.player.useUITestAudio(at: file, duration: 180)
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestCompactLyrics") {
             app.settings.compactBilingualPlayer = true
             app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true)
@@ -330,6 +341,50 @@ struct KodaUITestFixture: View {
             catalogReader: catalogFailure ? unavailableCatalog : nil)
         if catalogFailure { await app.cloudPlaylists.refresh(force: true) }
         prepared = true
+    }
+
+    private var testsQueueRestoration: Bool {
+        ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-KodaUITestQueueSession=") }
+    }
+
+    private var queueRestorationFixture: some View {
+        let player = app.player
+        let queue = player.queue
+        let ready = player.playbackStorage.structureSavedAt != nil
+        return List {
+            Text(verbatim: "\(queue.items.count)").accessibilityIdentifier("fixture.session.count")
+            Text(verbatim: queue.orderFingerprint).accessibilityIdentifier("fixture.session.order")
+            Text(verbatim: queue.current?.id.uuidString ?? "none").accessibilityIdentifier("fixture.session.current")
+            Text(verbatim: "\(queue.currentIndex ?? -1)").accessibilityIdentifier("fixture.session.index")
+            Text(verbatim: "\(queue.session?.cycleNumber ?? 0)").accessibilityIdentifier("fixture.session.cycle")
+            Text(verbatim: queue.session?.nextCycle == nil ? "no" : "yes")
+                .accessibilityIdentifier("fixture.session.next")
+            Text(verbatim: player.playbackStorage.pending ? "pending" : ready ? "saved" : "empty")
+                .accessibilityIdentifier("fixture.session.disk")
+            Text(verbatim: "\(Int(player.position()))").accessibilityIdentifier("fixture.session.position")
+            Button("Start 529 Tracks") {
+                let tracks = (0..<529).map { Song(id: "session-\($0)", title: "Session \($0)", artistLine: "Fixture", duration: 180) }
+                player.autoplay = false
+                let checkpoint = PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: tracks, continuation: nil,
+                    expectedCount: 529, title: "529 Track Fixture"))
+                player.playPlaylist(tracks, continuation: nil, shuffled: true, sourceID: "test-fixture", checkpoint: checkpoint)
+                player.setRepeat(.all)
+                player.pause()
+            }
+            .accessibilityIdentifier("fixture.session.start")
+            Button("Select Track 450") {
+                if player.queue.items.indices.contains(450) {
+                    player.jump(to: player.queue.items[450].id)
+                    player.pause()
+                    player.seek(to: 42)
+                }
+            }
+            .accessibilityIdentifier("fixture.session.jump")
+            Button("Playback Integrity") { showsPlaybackIntegrity = true }
+                .accessibilityIdentifier("fixture.session.report")
+        }
+        .navigationTitle("Queue restoration")
+        .sheet(isPresented: $showsPlaybackIntegrity) { PlaybackIntegritySheet().environment(player) }
     }
 
     private nonisolated static func makeUITestWave(tone: Bool = false, wideband: Bool = false) throws -> URL {

@@ -223,8 +223,7 @@ struct PlaylistToolboxView: View {
                             let page = try await music.playlist(summary.id)
                             return .init(songs: page.songs, continuation: page.continuation)
                         }, fetchMore: { token in
-                            let page = try await music.playlistMoreForPlayback(token)
-                            return .init(songs: page.songs, continuation: page.continuation)
+                            try await music.playlistMoreForPlayback(token)
                         }, didLoadPage: { page in
                             await MainActor.run {
                                 guard !Task.isCancelled, expectedProfile == app.roster.activeID else { return }

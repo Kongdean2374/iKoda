@@ -7,11 +7,30 @@ public enum PlaylistQueueLoader {
     public struct Page: Sendable {
         public var songs: [Song]
         public var continuation: String?
+        public var unavailable: [UnavailablePlaylistOccurrence]
+        public var sourceOccurrenceIDs: Set<String>
+        public var playableSourceIDs: [String?]?
+        public var expectedCount: Int?
+        public var title: String?
+        public var occurrenceCount: Int { songs.count + unavailable.count }
 
-        public init(songs: [Song], continuation: String?) {
+        public init(songs: [Song], continuation: String?, unavailable: [UnavailablePlaylistOccurrence] = [],
+                    sourceOccurrenceIDs: Set<String> = [], playableSourceIDs: [String?]? = nil,
+                    expectedCount: Int? = nil, title: String? = nil) {
             self.songs = songs
             self.continuation = continuation?.isEmpty == true ? nil : continuation
+            self.unavailable = unavailable
+            self.sourceOccurrenceIDs = sourceOccurrenceIDs
+            self.playableSourceIDs = playableSourceIDs
+            self.expectedCount = expectedCount
+            self.title = title
         }
+
+        fileprivate var alignedSourceIDs: [String?] {
+            if let playableSourceIDs, playableSourceIDs.count == songs.count { return playableSourceIDs }
+            return Array(repeating: nil, count: songs.count)
+        }
+
     }
 
     public struct Limits: Sendable {
@@ -34,6 +53,11 @@ public enum PlaylistQueueLoader {
         public fileprivate(set) var continuation: String?
         public fileprivate(set) var pagesLoaded = 0
         public fileprivate(set) var hasFirstPage = false
+        public fileprivate(set) var unavailable: [UnavailablePlaylistOccurrence] = []
+        public fileprivate(set) var expectedCount: Int?
+        public fileprivate(set) var title: String?
+        public fileprivate(set) var sourceOccurrenceIDs: Set<String> = []
+        fileprivate var playableSourceIDs: [String?] = []
         fileprivate var completedTokens: Set<String> = []
 
         public init() {}
@@ -43,15 +67,67 @@ public enum PlaylistQueueLoader {
         /// successfully consumed continuation tokens when available so cycles into the browsed
         /// prefix and the full page budget are checked. Without that history, the prefix counts
         /// as one known batch; its entire song count is always checked against limits.
-        public init(firstPage: Page, completedTokens: Set<String> = []) {
+        public init(firstPage: Page, completedTokens: Set<String> = [], verifiedPageCount: Int? = nil) {
             songs = firstPage.songs
+            unavailable = firstPage.unavailable
+            expectedCount = firstPage.expectedCount
+            title = firstPage.title
+            sourceOccurrenceIDs = firstPage.sourceOccurrenceIDs
+            playableSourceIDs = firstPage.alignedSourceIDs
             continuation = firstPage.continuation?.isEmpty == true ? nil : firstPage.continuation
             self.completedTokens = completedTokens
-            pagesLoaded = 1 + completedTokens.count
+            pagesLoaded = max(1 + completedTokens.count, verifiedPageCount ?? 1)
             hasFirstPage = true
         }
 
-        public var isComplete: Bool { hasFirstPage && continuation == nil }
+        public var occurrenceCount: Int { songs.count + unavailable.count }
+        public var isComplete: Bool {
+            hasFirstPage && continuation == nil && (expectedCount.map { $0 == occurrenceCount } ?? true)
+        }
+
+        public func source(playlistID: String?) -> PlaybackSession.Source {
+            var source = PlaybackSession.Source(playlistID: playlistID, title: title, expectedCount: expectedCount,
+                                                pageCount: pagesLoaded, unavailable: unavailable)
+            source.sourceRows = playableSourceIDs
+            return source
+        }
+
+        public mutating func append(_ page: Page, requestedToken: String, limits: Limits = .init()) throws {
+            guard hasFirstPage, continuation == requestedToken else { throw LoadingError.invalidCheckpoint }
+            guard pagesLoaded < limits.maxPages else { throw LoadingError.pageLimitExceeded(limits.maxPages) }
+            try accept(page, requestedToken: requestedToken, limits: limits)
+        }
+
+        fileprivate mutating func accept(_ page: Page, requestedToken: String?, limits: Limits) throws {
+            if let next = page.continuation, next == requestedToken || completedTokens.contains(next) {
+                throw LoadingError.repeatedContinuation
+            }
+            guard page.occurrenceCount <= limits.maxSongs - occurrenceCount else {
+                throw LoadingError.songLimitExceeded(limits.maxSongs)
+            }
+            guard sourceOccurrenceIDs.isDisjoint(with: page.sourceOccurrenceIDs) else {
+                throw LoadingError.duplicateSourceOccurrence
+            }
+            let expected = expectedCount ?? page.expectedCount
+            let loaded = occurrenceCount + page.occurrenceCount
+            if let expected, page.continuation == nil, expected != loaded {
+                throw LoadingError.sourceCountMismatch(expected: expected, loaded: loaded)
+            }
+            let offset = occurrenceCount
+            unavailable += page.unavailable.map {
+                .init(videoID: $0.videoID, title: $0.title, sourceOccurrenceID: $0.sourceOccurrenceID,
+                      sourceIndex: $0.sourceIndex.map { $0 + offset })
+            }
+            songs += page.songs
+            playableSourceIDs += page.alignedSourceIDs
+            sourceOccurrenceIDs.formUnion(page.sourceOccurrenceIDs)
+            expectedCount = expected
+            title = title ?? page.title
+            continuation = page.continuation
+            pagesLoaded += 1
+            hasFirstPage = true
+            if let requestedToken { completedTokens.insert(requestedToken) }
+        }
         /// A browser that adopts this successful prefix must also adopt its cycle history.
         public var completedPageTokens: Set<String> { completedTokens }
     }
@@ -62,6 +138,9 @@ public enum PlaylistQueueLoader {
         case songLimitExceeded(Int)
         case invalidCheckpoint
         case invalidLimits
+        case unrecognizedPage
+        case duplicateSourceOccurrence
+        case sourceCountMismatch(expected: Int, loaded: Int)
 
         public var errorDescription: String? {
             switch self {
@@ -71,6 +150,13 @@ public enum PlaylistQueueLoader {
                 String(format: NSLocalizedString("This playlist exceeds the safe limit of %lld pages. No partial queue was started.", bundle: KodaLocalization.bundle, comment: ""), Int64(limit))
             case .songLimitExceeded(let limit):
                 String(format: NSLocalizedString("This playlist exceeds the safe limit of %lld songs. No partial queue was started.", bundle: KodaLocalization.bundle, comment: ""), Int64(limit))
+            case .unrecognizedPage:
+                NSLocalizedString("YouTube returned an unrecognized playlist page.", bundle: KodaLocalization.bundle, comment: "")
+            case .duplicateSourceOccurrence:
+                NSLocalizedString("YouTube repeated a playlist entry across pages.", bundle: KodaLocalization.bundle, comment: "")
+            case .sourceCountMismatch(let expected, let loaded):
+                String(format: NSLocalizedString("The playlist reports %lld entries, but %lld were returned.", bundle: KodaLocalization.bundle, comment: ""),
+                       Int64(expected), Int64(loaded))
             case .invalidCheckpoint, .invalidLimits:
                 NSLocalizedString("The playlist preparation state is invalid. Start loading the playlist again.", bundle: KodaLocalization.bundle, comment: "")
             }
@@ -111,20 +197,8 @@ public enum PlaylistQueueLoader {
                 throw error
             }
             try Task.checkCancellation()
-            let next = page.continuation?.isEmpty == true ? nil : page.continuation
-            if let next, next == requestedToken || state.completedTokens.contains(next) {
-                throw LoadingError.repeatedContinuation
-            }
-            // Subtraction avoids an overflow from a malformed, unexpectedly large response.
-            guard page.songs.count <= limits.maxSongs - state.songs.count else {
-                throw LoadingError.songLimitExceeded(limits.maxSongs)
-            }
-            // Append only after validation; a retry cannot duplicate a partially accepted page.
-            state.songs.append(contentsOf: page.songs)
-            state.continuation = next
-            state.pagesLoaded += 1
-            state.hasFirstPage = true
-            if let requestedToken { state.completedTokens.insert(requestedToken) }
+            // Accept the entire page only after validating the cursor and source rows.
+            try state.accept(page, requestedToken: requestedToken, limits: limits)
             await didLoadPage(state)
             try Task.checkCancellation()
         }
@@ -137,9 +211,56 @@ public enum PlaylistQueueLoader {
               checkpoint.hasFirstPage || (checkpoint.songs.isEmpty && checkpoint.continuation == nil && checkpoint.completedTokens.isEmpty)
         else { throw LoadingError.invalidCheckpoint }
         guard checkpoint.pagesLoaded <= limits.maxPages else { throw LoadingError.pageLimitExceeded(limits.maxPages) }
-        guard checkpoint.songs.count <= limits.maxSongs else { throw LoadingError.songLimitExceeded(limits.maxSongs) }
+        guard checkpoint.occurrenceCount <= limits.maxSongs else { throw LoadingError.songLimitExceeded(limits.maxSongs) }
+        if checkpoint.hasFirstPage, checkpoint.continuation == nil, let expected = checkpoint.expectedCount,
+           checkpoint.occurrenceCount != expected {
+            throw LoadingError.sourceCountMismatch(expected: expected, loaded: checkpoint.occurrenceCount)
+        }
         if let token = checkpoint.continuation, checkpoint.completedTokens.contains(token) {
             throw LoadingError.repeatedContinuation
+        }
+    }
+}
+
+public struct PlaylistLoadReport: Equatable, Sendable {
+    public enum Failure: String, Sendable {
+        case request, unrecognizedPage, repeatedPage, occurrence, countMismatch, limit, invalidState
+    }
+
+    public let sourceID: String?
+    public let title: String?
+    public let pages: Int
+    public let playable: Int
+    public let unavailable: Int
+    public private(set) var expected: Int?
+    public let hasNextPage: Bool
+    public let retries: Int
+    public private(set) var failure: Failure?
+    public private(set) var returnedCount: Int?
+
+    init(checkpoint: PlaylistQueueLoader.Checkpoint, id: String?, retries: Int) {
+        sourceID = id
+        title = checkpoint.title
+        pages = checkpoint.pagesLoaded
+        playable = checkpoint.songs.count
+        unavailable = checkpoint.unavailable.count
+        expected = checkpoint.expectedCount
+        hasNextPage = checkpoint.continuation != nil
+        self.retries = retries
+    }
+
+    mutating func record(_ error: Error) {
+        switch error as? PlaylistQueueLoader.LoadingError {
+        case .unrecognizedPage: failure = .unrecognizedPage
+        case .duplicateSourceOccurrence: failure = .occurrence
+        case .repeatedContinuation: failure = .repeatedPage
+        case .sourceCountMismatch(let wanted, let loaded):
+            failure = .countMismatch
+            expected = wanted
+            returnedCount = loaded
+        case .pageLimitExceeded, .songLimitExceeded: failure = .limit
+        case .invalidCheckpoint, .invalidLimits: failure = .invalidState
+        case nil: failure = .request
         }
     }
 }

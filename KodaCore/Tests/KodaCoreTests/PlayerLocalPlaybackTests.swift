@@ -123,6 +123,46 @@ struct PlayerLocalPlaybackTests {
         #expect(h.player.duration == 360)
     }
 
+    @Test(arguments: [false, true])
+    func preparedShuffledCycleUsesTheSameRealAVItemAndRejectsDuplicateEnd(_ crossfade: Bool) async throws {
+        let h = try Harness()
+        defer { h.cleanUp() }
+        h.player.crossfades = crossfade
+        h.player.play(h.songs, shuffled: true)
+        h.player.setRepeat(.all)
+        try await waitFor("first round's next item") {
+            h.player.phase == .ready && (crossfade ? h.player.standbyPlayer != nil : h.player.loadedItemCount == 2)
+        }
+        h.player.next()
+        try await waitFor("the prepared next round") {
+            h.player.current?.id == "long" && h.player.queue.session?.nextCycle != nil &&
+                (crossfade ? h.player.standbyPlayer?.currentItem?.status == .readyToPlay : h.player.loadedItemCount == 2)
+        }
+        h.player.pause()
+        let outgoing = try #require(h.player.currentPlayerItem)
+        let incoming = try #require(crossfade ? h.player.standbyPlayer?.currentItem : h.player.playbackEngine.items().last)
+        let target = try #require(h.player.queue.nextTarget(automatic: true))
+        #expect(target.occurrenceID == h.player.queue.items.first?.id)
+        #expect(outgoing !== incoming)
+        let clock = CMTime(seconds: 359.8, preferredTimescale: 600)
+        let sought = await h.player.playbackEngine.seek(to: clock, toleranceBefore: .zero, toleranceAfter: .zero)
+        #expect(sought)
+        if crossfade {
+            NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: outgoing)
+        } else {
+            h.player.playbackEngine.advanceToNextItem()
+        }
+        try await waitFor("the prepared item and cycle become current") {
+            h.player.currentPlayerItem === incoming && h.player.queue.session?.cycleNumber == 2
+        }
+        #expect(h.player.queue.current?.id == target.occurrenceID)
+        #expect(h.player.queue.session?.cycleID == target.cycleID)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: outgoing)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(h.player.queue.session?.cycleNumber == 2)
+        #expect(h.player.currentPlayerItem === incoming)
+    }
+
     @Test func resumeReusesAReadyPausedItemButReloadsAFailedPausedItem() async throws {
         let h = try Harness()
         defer { h.cleanUp() }

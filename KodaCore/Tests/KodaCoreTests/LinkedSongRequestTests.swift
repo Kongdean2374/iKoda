@@ -98,11 +98,16 @@ struct LinkedSongRequestTests {
         case "new-link": _ = player.beginExternalPlaybackRequest()
         default: player.playPlaylist([song("new-playlist")], continuation: nil)
         }
-        let expectedQueue = player.queue
+        var expectedQueue = player.queue
+        expectedQueue.clearCurrentFailure()
         await gate.complete([song("linked"), song("recommendation")])
         let selection = await pending.value
         #expect(selection == .superseded)
-        #expect(player.queue == expectedQueue)
+        var actualQueue = player.queue
+        // The fixture's selected song can independently fail to load. Compare
+        // the complete queue and ordering state after clearing that transient flag.
+        actualQueue.clearCurrentFailure()
+        #expect(actualQueue == expectedQueue)
         #expect(!request.isCurrent(revision: player.playbackIntentRevision))
     }
 

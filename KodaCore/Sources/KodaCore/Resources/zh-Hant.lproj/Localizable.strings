@@ -146,3 +146,12 @@
 "The cloud playlist operation is invalid. Refresh and try again." = "雲端播放清單操作無效。請重新整理後再試一次。";
 "Some cloud playlists could not be loaded. Your existing playlists have been kept. Refresh to try again." = "部分雲端播放清單暫時無法載入，已保留現有播放清單。請重新整理後再試一次。";
 "The complete cloud music library could not be loaded. Your saved library has been kept. Try syncing again later." = "無法載入完整的雲端音樂庫，已保留儲存的音樂庫。請稍後再試同步。";
+"YouTube returned an unrecognized playlist page." = "YouTube 回傳了無法辨識的播放清單頁面。";
+"YouTube repeated a playlist entry across pages." = "YouTube 在不同頁面回傳了同一個播放清單項目。";
+"The playlist reports %lld entries, but %lld were returned." = "播放清單標示有 %lld 個項目，實際回傳了 %lld 個。";
+"YouTube returned an unrecognized cloud playlist page." = "YouTube 回傳了無法辨識的雲端播放清單頁面。";
+"Some cloud playlist entries could not be identified." = "有部分雲端播放清單項目無法辨識。";
+"The cloud playlist catalog returned invalid pagination." = "雲端播放清單目錄回傳了無效的分頁資料。";
+"The cloud playlist catalog repeated a page." = "雲端播放清單目錄回傳了重複的頁面。";
+"The cloud playlist catalog exceeded its safe loading limit." = "雲端播放清單目錄超過安全載入上限。";
+"A cloud playlist page could not be retrieved." = "無法取得部分雲端播放清單頁面。";

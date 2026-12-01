@@ -338,6 +338,7 @@ struct HomeView: View {
     @State private var preferences = HomePlaylistPreferences()
     @State private var showsRecommendations = false
     @State private var showsCreatePlaylist = false
+    @State private var showsCatalogDiagnostics = false
 
     private var cloudPlaylists: [PlaylistSummary] { preferences.sorted(app.cloudPlaylists.catalog) }
     private var listeningSelection: HomeListeningSelection? { .make(library: library, model: model) }
@@ -418,6 +419,7 @@ struct HomeView: View {
                 }
             }
             CloudPlaylistSessionNotice()
+                .sheet(isPresented: $showsCatalogDiagnostics) { CloudCatalogIntegritySheet(coordinator: app.cloudPlaylists) }
             if app.cloudPlaylists.hasSession {
                 if app.cloudPlaylists.isRefreshing {
                     ProgressView("Refreshing Cloud Playlists…")
@@ -426,8 +428,11 @@ struct HomeView: View {
                 if let error = app.cloudPlaylists.refreshError {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("home.cloud.error")
-                    Button("Try Again") { Task { await app.cloudPlaylists.refresh(force: true) } }
-                        .accessibilityIdentifier("home.cloud.retry")
+                    HStack {
+                        Button("Try Again") { Task { await app.cloudPlaylists.refresh(force: true) } }
+                            .accessibilityIdentifier("home.cloud.retry")
+                        Button("Cloud Playlist Diagnostics") { showsCatalogDiagnostics = true }
+                    }
                 }
                 if app.cloudPlaylists.isFromCache {
                     Label("Showing Cached Cloud Playlists", systemImage: "clock.arrow.circlepath")
@@ -523,7 +528,8 @@ struct HomeView: View {
         if let snapshot = app.cloudPlaylists.cachedSnapshot(id: playlist.id) {
             // A complete source remains a complete shuffle pool, including after a
             // cold launch. Refresh only updates the cache for the next explicit play.
-            player.playPlaylist(snapshot.songs, continuation: nil, shuffled: shuffled, sourceID: snapshot.id)
+            player.playPlaylist(snapshot.songs, continuation: nil, shuffled: shuffled, sourceID: snapshot.id,
+                                checkpoint: snapshot.playbackCheckpoint)
             guard let scope = app.cloudPlaylists.captureScope() else { return }
             Task {
                 _ = try? await app.cloudPlaylists.loadSnapshot(id: snapshot.id, force: false, expectedScope: scope)

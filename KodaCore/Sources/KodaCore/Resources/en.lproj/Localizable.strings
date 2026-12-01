@@ -146,3 +146,12 @@
 "The cloud playlist operation is invalid. Refresh and try again." = "The cloud playlist operation is invalid. Refresh and try again.";
 "Some cloud playlists could not be loaded. Your existing playlists have been kept. Refresh to try again." = "Some cloud playlists could not be loaded. Your existing playlists have been kept. Refresh to try again.";
 "The complete cloud music library could not be loaded. Your saved library has been kept. Try syncing again later." = "The complete cloud music library could not be loaded. Your saved library has been kept. Try syncing again later.";
+"YouTube returned an unrecognized playlist page." = "YouTube returned an unrecognized playlist page.";
+"YouTube repeated a playlist entry across pages." = "YouTube repeated a playlist entry across pages.";
+"The playlist reports %lld entries, but %lld were returned." = "The playlist reports %lld entries, but %lld were returned.";
+"YouTube returned an unrecognized cloud playlist page." = "YouTube returned an unrecognized cloud playlist page.";
+"Some cloud playlist entries could not be identified." = "Some cloud playlist entries could not be identified.";
+"The cloud playlist catalog returned invalid pagination." = "The cloud playlist catalog returned invalid pagination.";
+"The cloud playlist catalog repeated a page." = "The cloud playlist catalog repeated a page.";
+"The cloud playlist catalog exceeded its safe loading limit." = "The cloud playlist catalog exceeded its safe loading limit.";
+"A cloud playlist page could not be retrieved." = "A cloud playlist page could not be retrieved.";

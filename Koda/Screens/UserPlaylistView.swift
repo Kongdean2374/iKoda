@@ -52,7 +52,9 @@ struct UserPlaylistView: View {
                     if let errorMessage { Section { Text(errorMessage).foregroundStyle(.secondary) } }
                     Section("Songs") {
                         ForEach(Array(playlist.songs.enumerated()), id: \.offset) { index, song in
-                            SongRow(song: song) { player.play(playlist.songs, startAt: index) }
+                            SongRow(song: song) {
+                                player.playLocalPlaylist(playlist.songs, id: playlist.id, title: playlist.name, startAt: index)
+                            }
                         }
                     }
                 }

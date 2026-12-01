@@ -451,7 +451,19 @@ private actor CloudValidationGate {
         let value = try root(#"{"musicPlaylistShelfContinuation":{"contents":[{"musicResponsiveListItemRenderer":{"isAvailable":false,"playlistItemData":{"videoId":"a","playlistSetVideoId":"set-a"}}},{"musicResponsiveListItemRenderer":{"musicItemRendererDisplayPolicy":"MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT","playlistItemData":{"setVideoId":"set-b"}}}]}}"#)
         let result = try CloudPlaylistPages.rows(value, startingAt: 0)
         #expect(result.rows.isEmpty)
-        #expect(result.unavailableRows == [.init(setVideoID: "set-a", videoID: "a"), .init(setVideoID: "set-b")])
+        #expect(result.unavailableRows == [
+            .init(setVideoID: "set-a", videoID: "a", title: "", sourceIndex: 0),
+            .init(setVideoID: "set-b", title: "", sourceIndex: 1)
+        ])
+    }
+
+    @Test func sourceIdentityWithoutAPlayableIdentifierIsKeptForReconciliation() throws {
+        let value = try root(#"{"musicPlaylistShelfContinuation":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"playlistSetVideoId":"known-without-a-video"}}}]}}"#)
+        let page = try CloudPlaylistPages.playback(value)
+        #expect(page.songs.isEmpty)
+        #expect(page.unavailable.count == 1)
+        #expect(page.unavailable.first?.sourceOccurrenceID == "known-without-a-video")
+        #expect(page.unavailable.first?.videoID == nil)
     }
 
     @Test func completeSnapshotPageRetainsOriginalHeaderMetadata() throws {

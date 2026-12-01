@@ -164,11 +164,10 @@ jobs:
       matrix:
         device: [compact, large]
     runs-on: xcode-27
-    # Isolate each size on a fresh runner: a second boot on a heavily used runner
-    # can stall accessibility snapshots. The compact run reached the previous
-    # 45-minute test limit after 25 passing tests. Keep time for the full suite
-    # and artifact export even when Simulator accessibility actions are slow.
-    timeout-minutes: 70
+    # Isolate each size on a fresh runner. The compact suite was still making
+    # progress at 60 minutes, with 31 passing tests and its last test in flight.
+    # Allow for slow accessibility actions and leave time to export results.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
 
@@ -177,7 +176,7 @@ jobs:
         run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
 
       - name: Validate controls on available iPhone Simulators
-        timeout-minutes: 60
+        timeout-minutes: 90
         env:
           KODA_UI_DEVICE: ${{ matrix.device }}
         run: python3 scripts/run-ui-smoke.py
@@ -202,7 +201,7 @@ jobs:
         id: version
         run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
 
-      - name: Check landscape layout and capture screenshots
+      - name: Check landscape layout and playback restoration
         timeout-minutes: 40
         env:
           KODA_UI_DEVICE: compact

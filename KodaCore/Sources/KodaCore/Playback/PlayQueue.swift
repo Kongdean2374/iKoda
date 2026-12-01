@@ -44,7 +44,12 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     public private(set) var isSmartShuffled = false
     /// Occurrences explicitly placed by the listener are never moved by smart shuffle.
     private var protectedUpcoming: Set<UUID> = []
-    public var repeatMode: RepeatMode = .off
+    public var repeatMode: RepeatMode = .off {
+        didSet {
+            if repeatMode != oldValue { session?.nextCycle = nil }
+        }
+    }
+    public private(set) var session: PlaybackSession?
     public private(set) var flowContext: FlowContext?
     /// The order before shuffle, by occurrence. Empty while not shuffled.
     private var unshuffledOrder: [UUID] = []
@@ -61,10 +66,17 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         items = try c.decodeIfPresent([QueueItem].self, forKey: .items) ?? []
         var seen: Set<UUID> = []
-        items = items.map { item in
-            seen.insert(item.id).inserted ? item : QueueItem(song: item.song)
+        let storedSession = try c.decodeIfPresent(PlaybackSession.self, forKey: .session)
+        let hasSession = storedSession != nil
+        if hasSession {
+            guard items.allSatisfy({ seen.insert($0.id).inserted }) else { throw IntegrityError.invalidOccurrences }
+        } else {
+            items = items.map { item in
+                seen.insert(item.id).inserted ? item : QueueItem(song: item.song)
+            }
         }
         let savedIndex = try c.decodeIfPresent(Int.self, forKey: .currentIndex)
+        if hasSession, savedIndex.map({ items.indices.contains($0) }) != true { throw IntegrityError.invalidCurrent }
         currentIndex = items.isEmpty ? nil : min(max(savedIndex ?? 0, 0), items.count - 1)
         isShuffled = try c.decodeIfPresent(Bool.self, forKey: .isShuffled) ?? false
         isSmartShuffled = try c.decodeIfPresent(Bool.self, forKey: .isSmartShuffled) ?? false
@@ -87,7 +99,9 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             // remain unretained. Songs already removed by an older build cannot be invented.
             retained = items.count <= Self.maximumRetainedCollectionCount ? available : []
         }
-        retainedCollectionOccurrenceIDs = retained.count <= Self.maximumRetainedCollectionCount ? retained : []
+        retainedCollectionOccurrenceIDs = hasSession || retained.count <= Self.maximumRetainedCollectionCount ? retained : []
+        session = storedSession
+        try validateSession()
     }
 
     public var current: QueueItem? { currentIndex.map { items[$0] } }
@@ -96,7 +110,11 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     /// What plays after the current song, in order.
     public var upcoming: ArraySlice<QueueItem> {
         guard let currentIndex else { return items[...] }
-        return items[(currentIndex + 1)...]
+        guard let session else { return items[(currentIndex + 1)...] }
+        let tail = items[(currentIndex + 1)...].filter { session.outcomes[$0.id] == nil }
+        return (tail + items[..<currentIndex].filter {
+            retainedCollectionOccurrenceIDs.contains($0.id) && session.outcomes[$0.id] == nil
+        })[...]
     }
 
     /// What already played, oldest first.
@@ -128,6 +146,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         protectedUpcoming = []
         unshuffledOrder = []
         retainedCollectionOccurrenceIDs = []
+        session = nil
         if shuffled { setShuffle(true, using: &rng) }
     }
 
@@ -139,7 +158,7 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         replace(with: songs)
         flowContext = FlowContext(sourceID: sourceID, previousRepeatMode: repeatMode)
         repeatMode = .off
-        retainCurrentCollection()
+        retainCurrentCollection(source: .init(playlistID: sourceID, kind: .flow))
         return true
     }
 
@@ -150,8 +169,73 @@ public struct PlayQueue: Codable, Sendable, Equatable {
 
     /// Mark a complete, explicitly selected collection before playback trims its history.
     /// The pagination limit also bounds this set; future radio results never grow it.
-    public mutating func retainCurrentCollection() {
-        retainedCollectionOccurrenceIDs = items.count <= Self.maximumRetainedCollectionCount ? Set(items.map(\.id)) : []
+    public mutating func retainCurrentCollection(source: PlaybackSession.Source = .init()) {
+        guard items.count <= Self.maximumRetainedCollectionCount, let currentIndex else { return }
+        retainedCollectionOccurrenceIDs = Set(items.map(\.id))
+        let order = unshuffledOrder.isEmpty ? items.map(\.id) : unshuffledOrder
+        session = PlaybackSession(source: source, order: order, inferred: items[..<currentIndex].map(\.id))
+    }
+
+    mutating func migrateSession() {
+        guard session == nil, !retainedCollectionOccurrenceIDs.isEmpty, let currentIndex else { return }
+        let order = unshuffledOrder.isEmpty ? items.map(\.id) : unshuffledOrder
+        session = PlaybackSession(source: .init(), order: order.filter(retainedCollectionOccurrenceIDs.contains),
+                                  inferred: items[..<currentIndex].map(\.id), migrated: true)
+    }
+
+    enum IntegrityError: Error { case invalidOccurrences, invalidCurrent, invalidCycle }
+
+    func validateSession() throws {
+        guard let session else { return }
+        let available = Set(items.map(\.id))
+        guard available.count == items.count, let currentIndex, items.indices.contains(currentIndex) else {
+            throw IntegrityError.invalidCurrent
+        }
+        let source = Set(session.sourceOrder)
+        guard source.count == session.sourceOrder.count, source.isSubset(of: available),
+              source.isSubset(of: retainedCollectionOccurrenceIDs),
+              Set(session.outcomes.keys).isSubset(of: available),
+              session.failedOccurrence.map({ $0 == current?.id }) ?? true else {
+            throw IntegrityError.invalidOccurrences
+        }
+        if let serverIDs = session.serverOccurrenceIDs {
+            guard Set(serverIDs.keys).isSubset(of: source), Set(serverIDs.values).count == serverIDs.count else {
+                throw IntegrityError.invalidOccurrences
+            }
+        }
+        guard session.cycleNumber > 0, session.manualReplays >= 0 else { throw IntegrityError.invalidCycle }
+        if let planned = session.nextCycle {
+            let plannedIDs = Set(planned.order)
+            guard planned.id != session.cycleID, repeatMode == .all,
+                  plannedIDs.count == planned.order.count, plannedIDs == repeatPool,
+                  nextPendingIndex() == nil else { throw IntegrityError.invalidCycle }
+        }
+    }
+
+    public var isSessionOrderValid: Bool { (try? validateSession()) != nil }
+
+    private var repeatPool: Set<UUID> { retainedCollectionOccurrenceIDs }
+
+    private mutating func retainExplicitOccurrences(_ added: [QueueItem]) {
+        guard session != nil else { return }
+        let space = max(0, Self.maximumRetainedCollectionCount - retainedCollectionOccurrenceIDs.count)
+        retainedCollectionOccurrenceIDs.formUnion(added.prefix(space).map(\.id))
+    }
+
+    private mutating func changedOrdering(_ reason: PlaybackSession.OrderingReason) {
+        session?.nextCycle = nil
+        session?.orderingRevision &+= 1
+        session?.orderingReason = reason
+    }
+
+    public var orderFingerprint: String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for item in items {
+            withUnsafeBytes(of: item.id.uuid) { bytes in
+                for byte in bytes { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+            }
+        }
+        return String(hash, radix: 16)
     }
 
     /// A new shuffled collection has no played history: the tapped song starts first and
@@ -196,6 +280,8 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         }
         items.insert(contentsOf: added, at: currentIndex + 1)
         protectedUpcoming.formUnion(added.map(\.id))
+        retainExplicitOccurrences(added)
+        changedOrdering(.queueEdited)
         if isShuffled, let anchor = unshuffledOrder.firstIndex(of: items[currentIndex].id) {
             unshuffledOrder.insert(contentsOf: added.map(\.id), at: anchor + 1)
         }
@@ -204,8 +290,13 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     /// Add to the end of the queue.
     public mutating func append(_ songs: [Song], protectingOrder: Bool = true) {
         let added = songs.map { QueueItem(song: $0) }
+        guard !added.isEmpty else { return }
         items += added
-        if protectingOrder { protectedUpcoming.formUnion(added.map(\.id)) }
+        if protectingOrder {
+            protectedUpcoming.formUnion(added.map(\.id))
+            retainExplicitOccurrences(added)
+            changedOrdering(.queueEdited)
+        } else { session?.nextCycle = nil }
         if isShuffled { unshuffledOrder += added.map(\.id) }
         if currentIndex == nil, !items.isEmpty { currentIndex = 0 }
     }
@@ -218,6 +309,10 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         unshuffledOrder.removeAll { $0 == id }
         protectedUpcoming.remove(id)
         retainedCollectionOccurrenceIDs.remove(id)
+        session?.sourceOrder.removeAll { $0 == id }
+        session?.serverOccurrenceIDs?[id] = nil
+        session?.outcomes[id] = nil
+        changedOrdering(.queueEdited)
         if let currentIndex, index < currentIndex { self.currentIndex = currentIndex - 1 }
         return true
     }
@@ -228,8 +323,13 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             clear()
             return
         }
-        let dropped = Set(items[(currentIndex + 1)...].map(\.id))
-        items.removeSubrange((currentIndex + 1)...)
+        let active = items[currentIndex].id
+        let dropped = Set(upcoming.map(\.id))
+        items.removeAll { dropped.contains($0.id) }
+        self.currentIndex = items.firstIndex { $0.id == active }
+        session?.sourceOrder.removeAll { dropped.contains($0) }
+        for id in dropped { session?.serverOccurrenceIDs?[id] = nil }
+        changedOrdering(.queueEdited)
         unshuffledOrder.removeAll { dropped.contains($0) }
         protectedUpcoming.subtract(dropped)
         retainedCollectionOccurrenceIDs.subtract(dropped)
@@ -251,15 +351,19 @@ public struct PlayQueue: Codable, Sendable, Equatable {
 
     /// Reorder within the upcoming songs; offsets count from the first upcoming song, as a list of them does.
     public mutating func moveUpcoming(fromOffsets source: IndexSet, toOffset destination: Int) {
-        let base = (currentIndex ?? -1) + 1
-        var upcoming = Array(items[base...])
+        var upcoming = Array(self.upcoming)
+        let pending = Set(upcoming.map(\.id))
+        let slots = items.indices.filter { pending.contains(items[$0].id) }
+        let pivot = slots.firstIndex { $0 > (currentIndex ?? -1) } ?? 0
+        let orderedSlots = Array(slots[pivot...]) + Array(slots[..<pivot])
         let valid = source.filter { upcoming.indices.contains($0) }
         guard !valid.isEmpty else { return }
         let moving = valid.map { upcoming[$0] }
         let insertAt = min(max(destination, 0), upcoming.count) - valid.filter { $0 < destination }.count
         for index in valid.reversed() { upcoming.remove(at: index) }
         upcoming.insert(contentsOf: moving, at: insertAt)
-        items.replaceSubrange(base..., with: upcoming)
+        for (slot, item) in zip(orderedSlots, upcoming) { items[slot] = item }
+        changedOrdering(.queueEdited)
         // A drag expresses the listener's order for the whole visible list, not just one row.
         protectedUpcoming.formUnion(upcoming.map(\.id))
     }
@@ -278,24 +382,68 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         self.currentIndex = currentIndex - dropped.count
         if isShuffled { unshuffledOrder.removeAll { dropped.contains($0) } }
         protectedUpcoming.subtract(dropped)
+        for id in dropped { session?.outcomes[id] = nil }
     }
 
     // MARK: Moving through the queue
 
-    /// Make `id` the current song.
+    /// Explicit navigation consumes only the departing occurrence. Pending rows
+    /// before the selected row remain eligible when forward traversal reaches the end.
     @discardableResult
     public mutating func jump(to id: UUID) -> Bool {
         guard let index = items.firstIndex(where: { $0.id == id }) else { return false }
-        currentIndex = index
+        if index != currentIndex {
+            recordDeparture(.skipped)
+            selectExplicitly(index)
+        }
         return true
     }
 
-    /// The index that would play next. A song ending on its own repeats under
-    /// repeat one; a skip always moves on.
+    private mutating func selectExplicitly(_ index: Int) {
+        currentIndex = index
+        if session?.outcomes[items[index].id] != nil { session?.manualReplays += 1 }
+        session?.nextCycle = nil
+    }
+
+    private mutating func recordDeparture(_ outcome: PlaybackSession.Outcome) {
+        guard session != nil, let id = current?.id else { return }
+        if session?.outcomes[id] == nil { session?.outcomes[id] = outcome }
+        session?.failedOccurrence = nil
+    }
+
+    public mutating func markCurrentFailed() {
+        let id = current?.id
+        session?.failedOccurrence = id
+    }
+
+    public mutating func clearCurrentFailure() {
+        if session?.failedOccurrence != nil { session?.failedOccurrence = nil }
+    }
+
+    private func nextPendingIndex() -> Int? {
+        guard let currentIndex, let session else { return nil }
+        return items.indices.dropFirst(currentIndex + 1).first { session.outcomes[items[$0].id] == nil }
+            ?? items.indices.prefix(currentIndex).first {
+                let id = items[$0].id
+                return retainedCollectionOccurrenceIDs.contains(id) && session.outcomes[id] == nil
+            }
+    }
+
+    /// The index in the current array of the planned next occurrence.
     public func nextIndex(automatic: Bool) -> Int? {
         guard let currentIndex else { return items.isEmpty ? nil : 0 }
         if automatic, repeatMode == .one { return currentIndex }
-        if currentIndex + 1 < items.count { return currentIndex + 1 }
+        if session != nil {
+            if let pending = nextPendingIndex() { return pending }
+            if repeatMode == .one { return (currentIndex + 1) % items.count }
+            if repeatMode == .all {
+                if let first = session?.nextCycle?.order.first { return items.firstIndex { $0.id == first } }
+                if isShuffled { return nil }
+                return items.firstIndex { retainedCollectionOccurrenceIDs.contains($0.id) }
+            }
+        } else if currentIndex + 1 < items.count {
+            return currentIndex + 1
+        }
         return repeatMode == .off ? nil : 0
     }
 
@@ -303,22 +451,111 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         nextIndex(automatic: automatic).map { items[$0] }
     }
 
-    /// Move to the next song; nil at the end of a queue that does not repeat, and the queue is left unchanged.
-    @discardableResult
-    public mutating func advance(automatic: Bool) -> QueueItem? {
-        guard let next = nextIndex(automatic: automatic) else { return nil }
-        currentIndex = next
-        return items[next]
+    struct NextTarget: Equatable, Sendable {
+        let occurrenceID: UUID
+        let sessionID: UUID?
+        let cycleID: UUID?
+        let orderingRevision: UInt64?
     }
 
-    /// Move to the previous song; at the start it wraps under repeat all and otherwise stays.
+    func nextTarget(automatic: Bool) -> NextTarget? {
+        guard let item = peekNext(automatic: automatic) else { return nil }
+        let cycle: UUID?
+        if !(automatic && repeatMode == .one), let planned = session?.nextCycle {
+            cycle = planned.id
+        } else {
+            cycle = session?.cycleID
+        }
+        return NextTarget(occurrenceID: item.id, sessionID: session?.id, cycleID: cycle,
+                          orderingRevision: session?.orderingRevision)
+    }
+
+    func isCurrent(_ target: NextTarget) -> Bool {
+        current?.id == target.occurrenceID && target.sessionID == session?.id && target.cycleID == session?.cycleID
+    }
+
+    /// The audio pipeline calls this before running ahead at the end of the cycle.
+    /// Once saved, peeks and cold restores all see the same next occurrence.
+    @discardableResult
+    public mutating func prepareNextCycle(settings: SmartShuffleSettings = .init(),
+                                          context: SmartShuffleContext = .init()) -> Bool {
+        var rng = SystemRandomNumberGenerator()
+        return prepareNextCycle(settings: settings, context: context, using: &rng)
+    }
+
+    @discardableResult
+    public mutating func prepareNextCycle<R: RandomNumberGenerator>(settings: SmartShuffleSettings = .init(),
+                                                                    context: SmartShuffleContext = .init(),
+                                                                    using rng: inout R) -> Bool {
+        guard let session, session.nextCycle == nil, let current, repeatMode == .all,
+              nextPendingIndex() == nil else { return false }
+        let pool = repeatPool
+        let candidates = items.filter { pool.contains($0.id) }
+        guard !candidates.isEmpty else { return false }
+        var ordered = isSmartShuffled
+            ? SmartShuffle.order(candidates, after: current.song, settings: settings, context: context, using: &rng)
+            : isShuffled ? candidates.shuffled(using: &rng) : candidates
+        // Every eligible first position is equally likely for ordinary shuffle.
+        if isShuffled, ordered.first?.song.id == current.song.id,
+           let alternative = ordered.indices.filter({ ordered[$0].song.id != current.song.id }).randomElement(using: &rng) {
+            ordered.swapAt(0, alternative)
+        }
+        // Preserve the boundary choice while avoiding the previous full order.
+        if isShuffled, ordered.count > 2, ordered.elementsEqual(candidates) {
+            ordered.swapAt(1, Int.random(in: 2..<ordered.count, using: &rng))
+        }
+        self.session?.nextCycle = .init(id: UUID(), order: ordered.map(\.id))
+        return true
+    }
+
+    @discardableResult
+    public mutating func advance(automatic: Bool) -> QueueItem? {
+        guard session != nil, currentIndex != nil else {
+            guard let next = nextIndex(automatic: automatic) else { return nil }
+            currentIndex = next
+            return items[next]
+        }
+        if automatic, repeatMode == .one { return current }
+        recordDeparture(automatic ? .finished : (session?.failedOccurrence != nil ? .failed : .skipped))
+        if let next = nextPendingIndex() {
+            currentIndex = next
+            return current
+        }
+        if repeatMode == .one, let next = nextIndex(automatic: false) {
+            selectExplicitly(next)
+            return current
+        }
+        guard repeatMode == .all else { return nil }
+        prepareNextCycle()
+        let nextCycle = session?.nextCycle
+        if let nextCycle {
+            let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            items = nextCycle.order.compactMap { byID[$0] }
+        } else {
+            let pool = repeatPool
+            let next = items.filter { pool.contains($0.id) }
+            guard !next.isEmpty else { return nil }
+            items = next
+        }
+        currentIndex = 0
+        session?.outcomes.removeAll(keepingCapacity: true)
+        changedOrdering(.cycleCompleted)
+        session?.cycleID = nextCycle?.id ?? UUID()
+        session?.cycleNumber += 1
+        return current
+    }
+
+    /// Manual previous keeps the option to replay. Automatic advancement still
+    /// uses the pending membership rather than playing every following row again.
     @discardableResult
     public mutating func retreat() -> QueueItem? {
         guard let currentIndex else { return nil }
         if currentIndex > 0 {
-            self.currentIndex = currentIndex - 1
+            recordDeparture(.skipped)
+            selectExplicitly(currentIndex - 1)
         } else if repeatMode != .off, items.count > 1 {
-            self.currentIndex = items.count - 1
+            recordDeparture(.skipped)
+            selectExplicitly(items.count - 1)
         }
         return current
     }
@@ -336,7 +573,8 @@ public struct PlayQueue: Codable, Sendable, Equatable {
                                                                   context: SmartShuffleContext, using rng: inout R) {
         guard on != isSmartShuffled else { return }
         let base = (currentIndex ?? -1) + 1
-        let slots = (base..<items.count).filter { !protectedUpcoming.contains(items[$0].id) }
+        let slots = shuffleSlots(startingAt: base)
+        changedOrdering(.strategyChanged)
         if on {
             if !isShuffled { unshuffledOrder = items.map(\.id) }
             let candidates = slots.map { items[$0] }
@@ -393,10 +631,16 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             return
         }
         guard on != isShuffled else { return }
+        changedOrdering(.strategyChanged)
         if on {
             unshuffledOrder = items.map(\.id)
             guard let currentIndex else {
                 items.shuffle(using: &rng)
+                isShuffled = true
+                return
+            }
+            if session != nil {
+                shufflePending(using: &rng)
                 isShuffled = true
                 return
             }
@@ -407,6 +651,13 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             items = [current] + rest
             self.currentIndex = 0
         } else {
+            if session != nil, !protectedUpcoming.isEmpty {
+                let slots = shuffleSlots(startingAt: (currentIndex ?? -1) + 1)
+                restoreSlots(slots)
+                unshuffledOrder = []
+                isShuffled = false
+                return
+            }
             let currentId = current?.id
             let byId = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
             var restored = unshuffledOrder.compactMap { byId[$0] }
@@ -419,4 +670,40 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         }
         isShuffled = on
     }
+
+    private func shuffleSlots(startingAt base: Int) -> [Int] {
+        guard let session else { return (base..<items.count).filter { !protectedUpcoming.contains(items[$0].id) } }
+        return items.indices.filter { index in
+            let id = items[index].id
+            return index != currentIndex && session.outcomes[id] == nil && !protectedUpcoming.contains(id)
+                && (index >= base || retainedCollectionOccurrenceIDs.contains(id))
+        }
+    }
+
+    private mutating func shufflePending<R: RandomNumberGenerator>(using rng: inout R) {
+        let slots = shuffleSlots(startingAt: (currentIndex ?? -1) + 1)
+        let reordered = slots.map { items[$0] }.shuffled(using: &rng)
+        for (slot, item) in zip(slots, reordered) { items[slot] = item }
+    }
+
+    private mutating func restoreSlots(_ slots: [Int]) {
+        let candidates = Dictionary(uniqueKeysWithValues: slots.map { (items[$0].id, items[$0]) })
+        let restored = unshuffledOrder.compactMap { candidates[$0] }
+        let known = Set(restored.map(\.id))
+        let remaining = slots.map { items[$0] }.filter { !known.contains($0.id) }
+        for (slot, item) in zip(slots, restored + remaining) { items[slot] = item }
+    }
+
+    public mutating func reshuffleRemaining(settings: SmartShuffleSettings, context: SmartShuffleContext) {
+        guard isShuffled else { return }
+        var rng = SystemRandomNumberGenerator()
+        if isSmartShuffled {
+            let slots = shuffleSlots(startingAt: (currentIndex ?? -1) + 1)
+            let ranked = SmartShuffle.order(slots.map { items[$0] }, after: current?.song,
+                                            settings: settings, context: context, using: &rng)
+            for (slot, item) in zip(slots, ranked) { items[slot] = item }
+        } else { shufflePending(using: &rng) }
+        changedOrdering(.userReshuffle)
+    }
+
 }

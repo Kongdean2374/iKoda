@@ -684,7 +684,14 @@ struct PlayerPlaylistLoadingTests {
         defer { h.cleanUp() }
         let pages = Pages()
         h.player.autoplay = true
-        h.player.streamLoader = { _, _ in throw CancellationError() }
+        h.player.audioSessionActivator = { true }
+        // Keep the independently selected audio request pending until teardown.
+        // A simulated audio failure would mutate the queue ledger during this
+        // test, obscuring whether the cancelled radio response changed it.
+        h.player.streamLoader = { _, _ in
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
         h.player.radioLoader = { try await pages.load($0).songs }
         h.player.play(songs(0..<1))
         h.player.extendWithRadio(thenAdvance: true)

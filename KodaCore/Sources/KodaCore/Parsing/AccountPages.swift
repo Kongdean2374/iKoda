@@ -135,6 +135,8 @@ enum AccountPages {
         var issues: [CloudPlaylistCatalogIssue] = []
         var playlists: [PlaylistSummary] = []
         var unknownEntries = 0
+        var podcastCards = 0
+        var systemCards = 0
         var invalidContinuation = false
         if containers.isEmpty || hasMalformedLibraryContainer(root) { issues.append(.unrecognizedPage) }
         for scope in containers {
@@ -150,10 +152,11 @@ enum AccountPages {
                 invalidContinuation = true
             }
             for entry in scope["contents"].array + scope["items"].array + scope["continuationItems"].array {
-                if isPodcastMediaCard(entry) { continue }
+                if isPodcastMediaCard(entry) { podcastCards += 1; continue }
+                if isNewPlaylistCard(entry) || isSystemCatalogCard(entry) { systemCards += 1; continue }
                 if let item = libraryItem(entry) {
                     if case .playlist(let playlist) = item {
-                        if playlist.id != "LM", playlist.id != "SE" { playlists.append(playlist) }
+                        playlists.append(playlist)
                     } else {
                         // A response of the wrong collection type cannot prove
                         // that previously saved playlists disappeared.
@@ -163,7 +166,7 @@ enum AccountPages {
                     if entry["continuationItemRenderer"].first("continuationCommand")["token"].nonEmpty == nil {
                         invalidContinuation = true
                     }
-                } else if !isNewPlaylistCard(entry) {
+                } else {
                     unknownEntries += 1
                 }
             }
@@ -172,7 +175,7 @@ enum AccountPages {
         catch { invalidContinuation = true }
         if unknownEntries > 0 { issues.append(.unrecognizedEntries(unknownEntries)) }
         if invalidContinuation { issues.append(.invalidContinuation) }
-        return .init(playlists: Pages.dedupe(playlists), continuation: libraryContinuation(root), issues: issues)
+        return .init(playlists: Pages.dedupe(playlists), continuation: libraryContinuation(root), issues: issues, podcastCards: podcastCards, systemCards: systemCards)
     }
 
     /// The service places navigation on either the card or its title runs. The
@@ -233,10 +236,25 @@ enum AccountPages {
 
     private static func isNewPlaylistCard(_ entry: JSON) -> Bool {
         let card = entry["musicTwoRowItemRenderer"]
-        guard card.exists else { return false }
-        let endpoints = [card["navigationEndpoint"]] + card["title"].runs.map { $0["navigationEndpoint"] }
+        let row = card.exists ? card : entry["musicResponsiveListItemRenderer"]
+        guard row.exists else { return false }
+        let title = card.exists ? row["title"].runs : Rows.columns(row).first?.runs ?? []
+        let endpoints = [row["navigationEndpoint"]] + title.map { $0["navigationEndpoint"] }
         guard !endpoints.contains(where: { $0["browseEndpoint"].exists || $0["watchEndpoint"].exists }) else { return false }
         return endpoints.contains { $0["createPlaylistEndpoint"].exists }
+    }
+
+    /// Built-in collections are surfaced elsewhere in Koda. Recognize stable
+    /// service IDs only with agreeing navigation, including preview cards.
+    private static func isSystemCatalogCard(_ entry: JSON) -> Bool {
+        let card = entry["musicTwoRowItemRenderer"]
+        let row = card.exists ? card : entry["musicResponsiveListItemRenderer"]
+        guard row.exists else { return false }
+        let title = card.exists ? row["title"].runs : Rows.columns(row).first?.runs ?? []
+        let targets = ([row["navigationEndpoint"]] + title.map { $0["navigationEndpoint"] })
+            .map { $0["browseEndpoint"] }.filter(\.exists)
+        guard let id = targets.first?["browseId"].nonEmpty, ["VLLM", "VLSE", "LM", "SE"].contains(id) else { return false }
+        return targets.allSatisfy { $0["browseId"].nonEmpty == id }
     }
 
     private static func matches(_ item: MusicItem, expectedKind: LibraryChange.Kind) -> Bool {

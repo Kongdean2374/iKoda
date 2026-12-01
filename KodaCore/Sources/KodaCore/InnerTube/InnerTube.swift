@@ -301,7 +301,11 @@ public final class YouTubeMusic: Sendable {
     private func fetchPlaylist(_ id: String) async throws -> PlaylistPage {
         let browseId = id.hasPrefix("VL") ? id : "VL" + id
         let root = try await api.music("browse", ["browseId": browseId])
-        guard let page = Pages.playlist(root, id: String(id.trimmingPrefix("VL"))) else { throw MusicError.badResponse(200) }
+        guard var page = Pages.playlist(root, id: String(id.trimmingPrefix("VL"))) else { throw MusicError.badResponse(200) }
+        let tracks = try CloudPlaylistPages.playback(root, title: page.playlist.title)
+        page.songs = tracks.songs
+        page.continuation = tracks.continuation
+        page.trackPage = tracks
         return page
     }
 
@@ -313,9 +317,9 @@ public final class YouTubeMusic: Sendable {
 
     /// Playback preparation must distinguish a repeated token from a completed collection.
     /// Keep the server cursor intact so the queue loader can reject a pagination cycle.
-    public func playlistMoreForPlayback(_ continuation: String) async throws -> (songs: [Song], continuation: String?) {
+    public func playlistMoreForPlayback(_ continuation: String) async throws -> PlaylistQueueLoader.Page {
         let root = try await api.music("browse", ["continuation": continuation])
-        return (Pages.playlistSongs(root), Pages.playlistContinuation(root))
+        return try CloudPlaylistPages.playback(root)
     }
 
     /// Complete metadata for commands that append or insert an online playlist. This shares
@@ -324,11 +328,10 @@ public final class YouTubeMusic: Sendable {
         let loaded = try await PlaylistQueueLoader.load(
             fetchFirst: { [self] in
                 let page = try await playlistFreshForPlayback(id)
-                return .init(songs: page.songs, continuation: page.continuation)
+                return page.trackPage ?? .init(songs: page.songs, continuation: page.continuation)
             },
             fetchMore: { [self] token in
-                let page = try await playlistMoreForPlayback(token)
-                return .init(songs: page.songs, continuation: page.continuation)
+                try await playlistMoreForPlayback(token)
             }
         )
         return loaded.songs
