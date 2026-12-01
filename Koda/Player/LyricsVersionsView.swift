@@ -199,11 +199,16 @@ struct LyricsVersionsView: View {
             .init(label: String(localized: "Lookup Duration"), value: versions.originalLookupSeconds?.formatted() ?? unknown),
             .init(label: String(localized: "Using Local Cache"), value: IntegrityReadout.enabled(versions.originalCacheUse == .hit))
         ]
-        let sourceRows: [IntegrityReadout.Row] = versions.results.flatMap { report in
+        let sourceRows = versions.results.flatMap { report -> [IntegrityReadout.Row] in
             let detail = report.diagnostics
             let counts = [detail?.attempts.formatted(), detail?.fallbackAttempts.formatted()].compactMap { $0 }.joined(separator: " / ")
+            let queries = detail?.queries?.map { query in
+                let fields: [String?] = [query.title, query.artist, query.album, query.duration?.formatted()]
+                return fields.compactMap { $0 }.joined(separator: " · ")
+            }.joined(separator: "\n") ?? unknown
             return [
                 .init(label: report.name, value: report.state.summary),
+                .init(label: String(localized: "Query Variants"), value: queries),
                 .init(label: String(localized: "Started At"), value: IntegrityReadout.date(detail?.startedAt)),
                 .init(label: String(localized: "Completed At"), value: IntegrityReadout.date(detail?.completedAt)),
                 .init(label: String(localized: "Lookup Attempts / Fallbacks"), value: counts.isEmpty ? unknown : counts),

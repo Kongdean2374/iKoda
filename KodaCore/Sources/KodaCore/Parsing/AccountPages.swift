@@ -99,8 +99,7 @@ enum AccountPages {
         let entries = containers.flatMap { $0["contents"].array + $0["items"].array + $0["continuationItems"].array }
         var items: [MusicItem] = []
         for entry in entries {
-            if expectedKind == .playlist && (isPodcastMediaCard(entry) || isSystemCatalogCard(entry)
-                || isLibraryShuffleControl(entry)) { continue }
+            if expectedKind == .playlist && (isPodcastMediaCard(entry) || isLibraryShuffleControl(entry)) { continue }
             if let item = libraryItem(entry) {
                 if let expectedKind, !matches(item, expectedKind: expectedKind) { throw CloudPlaylistError.incompleteResponse }
                 items.append(item)

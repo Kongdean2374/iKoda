@@ -553,7 +553,7 @@ extension LyricsClient {
         }
         await emit(event(.searching), true)
         func read(_ base: String, _ parameters: [String: String] = [:], upstream: String? = nil,
-                  fallback: Bool = false,
+                  variant: LyricsQuery? = nil, fallback: Bool = false,
                   decode: (Data) throws -> [CandidatePayload]) async {
             guard !Task.isCancelled, retryAt == nil else { return }
             let remaining = ContinuousClock.now.duration(to: limit).components
@@ -562,6 +562,10 @@ extension LyricsClient {
             guard diagnostics.attempts < 6 else { return }
             diagnostics.attempts += 1
             if fallback { diagnostics.fallbackAttempts += 1 }
+            let requested = LyricsSourceResult.Diagnostics.Query(variant ?? query)
+            if diagnostics.queries?.contains(requested) != true {
+                diagnostics.queries = (diagnostics.queries ?? []) + [requested]
+            }
             await emit(event(answers.isEmpty ? .searching : .found), false)
             do {
                 let raw = try await fetchCandidate(base, parameters, source: provider.id, timeout: timeout)
@@ -618,7 +622,7 @@ extension LyricsClient {
             if answers.isEmpty && status != .rateLimited {
                 await read(Self.youLyPlusMirrors[0] + "v1/ttml/get", initial) { try Self.singleCandidate($0, youLy: true) }
                 if answers.isEmpty {
-                    await read(Self.youLyPlusMirrors[3] + "v2/lyrics/get", Self.youLyParameters(fallback), fallback: true) {
+                    await read(Self.youLyPlusMirrors[3] + "v2/lyrics/get", Self.youLyParameters(fallback), variant: fallback, fallback: true) {
                         try Self.singleCandidate($0, youLy: true)
                     }
                 }
@@ -630,7 +634,8 @@ extension LyricsClient {
                     params["al"] = variant.album
                     params["d"] = Self.durationParameter(variant.duration)
                     let count = answers.count
-                    await read(endpoint, params, upstream: [nil, "QQ Music", "KuGou"][index], fallback: variant != query) {
+                    await read(endpoint, params, upstream: [nil, "QQ Music", "KuGou"][index],
+                               variant: variant, fallback: variant != query) {
                         try Self.singleCandidate($0)
                     }
                     if answers.count > count || status == .rateLimited { break }
@@ -643,13 +648,15 @@ extension LyricsClient {
             await read("https://lrclib.net/api/get", exact) { try Self.catalogCandidates($0, lrcLib: true) }
             for variant in query.variants().prefix(3) {
                 if answers.contains(where: { LyricsVersionSelection.isTrusted($0, assessment: nil) }) { break }
-                await read("https://lrclib.net/api/search", ["track_name": variant.title, "artist_name": variant.artist], fallback: variant != query) {
+                await read("https://lrclib.net/api/search", ["track_name": variant.title, "artist_name": variant.artist],
+                           variant: variant, fallback: variant != query) {
                     try Self.catalogCandidates($0, lrcLib: true)
                 }
                 if answers.contains(where: { $0.match.confidence == .high }) || status == .rateLimited { break }
             }
             if !answers.contains(where: { [.high, .medium].contains($0.match.confidence) }) && status != .rateLimited {
-                await read("https://lrclib.net/api/search", ["q": fallback.title + " " + fallback.artist], fallback: true) {
+                await read("https://lrclib.net/api/search", ["q": fallback.title + " " + fallback.artist],
+                           variant: fallback, fallback: true) {
                     try Self.catalogCandidates($0, lrcLib: true)
                 }
             }
@@ -657,7 +664,9 @@ extension LyricsClient {
             for variant in query == fallback ? [query] : [query, fallback] {
                 var params = ["title": variant.title, "artist": variant.artist]
                 params["album"] = variant.album
-                await read("https://api.lrc.cx/jsonapi", params, fallback: variant != query) { try Self.catalogCandidates($0, lrcLib: false) }
+                await read("https://api.lrc.cx/jsonapi", params, variant: variant, fallback: variant != query) {
+                    try Self.catalogCandidates($0, lrcLib: false)
+                }
                 if answers.contains(where: { [.high, .medium].contains($0.match.confidence) }) || status == .rateLimited { break }
             }
         case .builtIn(.lyricsOVH):
@@ -666,7 +675,9 @@ extension LyricsClient {
             for variant in query == fallback ? [query] : [query, fallback] {
                 guard let a = variant.artist.addingPercentEncoding(withAllowedCharacters: path),
                       let t = variant.title.addingPercentEncoding(withAllowedCharacters: path), !a.isEmpty else { continue }
-                await read("https://api.lyrics.ovh/v1/" + a + "/" + t, fallback: variant != query) { try Self.singleCandidate($0) }
+                await read("https://api.lyrics.ovh/v1/" + a + "/" + t, variant: variant, fallback: variant != query) {
+                    try Self.singleCandidate($0)
+                }
                 if !answers.isEmpty || status == .rateLimited { break }
             }
         case .custom(let source):

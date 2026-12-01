@@ -60,12 +60,13 @@ import Testing
     }
 
     @Test func firstTrustedVersionIsNotReplacedByLaterResults() {
-        let first = candidate(performer: "Example Singer", duration: nil)
+        let first = candidate()
         var selection = LyricsVersionSelection()
         selection.offer([candidate(performer: "Wrong")], finished: false)
         #expect(selection.current == nil)
         selection.offer([first], finished: false)
         #expect(selection.current?.id == first.id)
+        selection.beginReading()
         selection.offer([candidate("better", word: true)], finished: true)
         #expect(selection.current?.id == first.id)
     }
@@ -243,7 +244,7 @@ import Testing
         #expect(terminal?.retryAt != nil)
     }
 
-    @Test func AProviderThatNeverStartsIsNotReportedAsANetworkTimeout() async {
+    @Test func aProviderThatNeverStartsIsNotReportedAsANetworkTimeout() async {
         let song = Song(id: "fixture", title: "Paper Lantern", artistLine: "Fixture Artist")
         let client = LyricsClient(transport: { _ in
             try await Task.sleep(for: .seconds(5))

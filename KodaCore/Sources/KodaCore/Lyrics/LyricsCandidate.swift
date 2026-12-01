@@ -295,12 +295,26 @@ public struct LyricsSourceResult: Codable, Equatable, Sendable {
     }
 
     public struct Diagnostics: Codable, Equatable, Sendable {
+        public struct Query: Codable, Equatable, Sendable {
+            public let title: String
+            public let artist: String
+            public let album: String?
+            public let duration: TimeInterval?
+
+            init(_ query: LyricsQuery) {
+                title = String(query.title.prefix(180))
+                artist = String(query.artist.prefix(180))
+                album = query.album.map { String($0.prefix(180)) }
+                duration = query.duration
+            }
+        }
         public var startedAt: Date?
         public var completedAt: Date?
         public var attempts = 0
         public var fallbackAttempts = 0
         public var lastHTTPStatus: Int?
         public var lastFailure: State?
+        public internal(set) var queries: [Query]?
 
         public init() {}
     }

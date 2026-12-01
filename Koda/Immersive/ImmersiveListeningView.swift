@@ -126,7 +126,6 @@ struct ImmersiveListeningView: View {
             }
         }
         .interactiveDismissDisabled()
-        .onChange(of: player.current?.id) { _, _ in plainReadingRow = nil }
         .onChange(of: app.lyricsTranslation.versions.current?.id) { _, _ in plainReadingRow = nil }
         .persistentSystemOverlays(controlsVisible && !lock.isLocked && !showSettings ? .visible : .hidden)
         .onAppear {
@@ -169,6 +168,7 @@ struct ImmersiveListeningView: View {
             visuals.frame = nil
         }
         .onChange(of: player.current?.id) { _, _ in
+            plainReadingRow = nil
             memoryConstrained = false
             updateSystemLimits()
         }
@@ -187,56 +187,7 @@ struct ImmersiveListeningView: View {
         }
         .task(id: Work(active: drawing, track: player.current?.id, seek: player.audioVisualizationSeek,
                        route: player.audioOutputRoute, fps: analysisFPS)) {
-            let current = player.current?.id
-            let seek = player.audioVisualizationSeek
-            let route = player.audioOutputRoute
-            if drawing { visuals.source = UUID() }
-            visuals.frame = nil
-            visuals.unavailable = false
-            diagnostics.reset()
-            player.setAudioVisualization(drawing, listener: visualListener)
-            guard drawing else { return }
-            let sampler = ImmersiveAudioSampler()
-            let interval = Duration.microseconds(1_000_000 / analysisFPS)
-            var next = ContinuousClock.now
-            var lastUsable = next
-            var foundTap = false
-            while !Task.isCancelled {
-                let result: ImmersiveAudioReading?
-                let input = player.audioVisualizationInput
-                if let input {
-                    foundTap = true
-                    let options = profile.visualization
-                    result = await sampler.read(input, near: player.audioVisualizationPlaybackTime, spectrum: analyzesSpectrum,
-                        constrained: constrainedGraphics, window: options.scopeWindow,
-                        points: profile.spectrum == .waveform ? waveformPoints : 2,
-                        trigger: profile.spectrum == .waveform && options.scopeTrigger,
-                        channel: options.scopeChannel.rawValue)
-                } else { result = nil }
-                guard !Task.isCancelled, player.current?.id == current, player.audioVisualizationSeek == seek,
-                      player.audioOutputRoute == route, drawing else { return }
-                if let result, input === player.audioVisualizationInput {
-                    lastUsable = .now
-                    visuals.frame = result
-                    if visuals.unavailable { visuals.unavailable = false }
-                    diagnostics.recordAnalysis(result)
-                } else if lastUsable.duration(to: .now) > .milliseconds(350) {
-                    if !visuals.unavailable {
-                        visuals.frame = nil
-                        visuals.unavailable = true
-                    }
-                    // An installed tap can resume after the output stalls. Probe it
-                    // gently until fresh PCM returns; skip the FFT while it is absent.
-                    if !foundTap, lastUsable.duration(to: .now) > .seconds(4) {
-                        player.setAudioVisualization(false, listener: visualListener)
-                        return
-                    }
-                }
-                let delay = lastUsable.duration(to: .now) > .seconds(1) ? Duration.milliseconds(250) : interval
-                next += delay
-                if next < .now { next = .now + delay }
-                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
-            }
+            await sampleAudio()
         }
         .sheet(item: $tool, onDismiss: scheduleHide) { tool in
             NavigationStack {
@@ -252,6 +203,59 @@ struct ImmersiveListeningView: View {
                 }
             }
             .appEnvironment(app)
+        }
+    }
+
+    private func sampleAudio() async {
+        let current = player.current?.id
+        let seek = player.audioVisualizationSeek
+        let route = player.audioOutputRoute
+        if drawing { visuals.source = UUID() }
+        visuals.frame = nil
+        visuals.unavailable = false
+        diagnostics.reset()
+        player.setAudioVisualization(drawing, listener: visualListener)
+        guard drawing else { return }
+        let sampler = ImmersiveAudioSampler()
+        let interval = Duration.microseconds(1_000_000 / analysisFPS)
+        var next = ContinuousClock.now
+        var lastUsable = next
+        var foundTap = false
+        while !Task.isCancelled {
+            let result: ImmersiveAudioReading?
+            let input = player.audioVisualizationInput
+            if let input {
+                foundTap = true
+                let options = profile.visualization
+                result = await sampler.read(input, near: player.audioVisualizationPlaybackTime, spectrum: analyzesSpectrum,
+                    constrained: constrainedGraphics, window: options.scopeWindow,
+                    points: profile.spectrum == .waveform ? waveformPoints : 2,
+                    trigger: profile.spectrum == .waveform && options.scopeTrigger,
+                    channel: options.scopeChannel.rawValue)
+            } else { result = nil }
+            guard !Task.isCancelled, player.current?.id == current, player.audioVisualizationSeek == seek,
+                  player.audioOutputRoute == route, drawing else { return }
+            if let result, input === player.audioVisualizationInput {
+                lastUsable = .now
+                visuals.frame = result
+                if visuals.unavailable { visuals.unavailable = false }
+                diagnostics.recordAnalysis(result)
+            } else if lastUsable.duration(to: .now) > .milliseconds(350) {
+                if !visuals.unavailable {
+                    visuals.frame = nil
+                    visuals.unavailable = true
+                }
+                // An installed tap can resume after the output stalls. Probe it
+                // gently until fresh PCM returns; skip the FFT while it is absent.
+                if !foundTap, lastUsable.duration(to: .now) > .seconds(4) {
+                    player.setAudioVisualization(false, listener: visualListener)
+                    return
+                }
+            }
+            let delay = lastUsable.duration(to: .now) > .seconds(1) ? Duration.milliseconds(250) : interval
+            next += delay
+            if next < .now { next = .now + delay }
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
         }
     }
 
