@@ -178,7 +178,11 @@ enum CloudPlaylistPages {
                 let setID = row["playlistItemData"]["playlistSetVideoId"].nonEmpty
                     ?? row["playlistItemData"]["setVideoId"].nonEmpty ?? removeAction?["setVideoId"].nonEmpty
                 if let setID, !identities.insert(setID).inserted { throw CloudPlaylistError.incompleteResponse }
-                if row["isPlayable"].bool == false || row["isAvailable"].bool == false || row["musicItemRendererDisplayPolicy"].string == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT" {
+                let serviceIdentifiesMissingVideo = row["playlistItemData"].isObject && setID != nil
+                    && Rows.videoId(row) == nil && !row["navigationEndpoint"]["browseEndpoint"].exists
+                if row["isPlayable"].bool == false || row["isAvailable"].bool == false
+                    || row["musicItemRendererDisplayPolicy"].string == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
+                    || serviceIdentifiesMissingVideo {
                     let videoID = row["playlistItemData"]["videoId"].nonEmpty
                         ?? row["navigationEndpoint"]["watchEndpoint"]["videoId"].nonEmpty
                         ?? row["flexColumns"].objects("watchEndpoint").compactMap { $0["videoId"].nonEmpty }.first

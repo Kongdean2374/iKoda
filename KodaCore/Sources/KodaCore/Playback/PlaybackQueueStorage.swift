@@ -67,6 +67,11 @@ struct PlaybackQueueSnapshot: Codable, Sendable {
     }
 
     static func validate(_ data: Data) throws { _ = try decode(data) }
+
+    static func read(_ file: URL?) -> Self? {
+        guard let file, let data = try? Data(contentsOf: file) else { return nil }
+        return try? decode(data)
+    }
 }
 
 struct PlaybackPositionCheckpoint: Codable, Sendable {

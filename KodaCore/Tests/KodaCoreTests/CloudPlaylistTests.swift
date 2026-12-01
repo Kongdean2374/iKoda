@@ -457,6 +457,15 @@ private actor CloudValidationGate {
         ])
     }
 
+    @Test func sourceIdentityWithoutAPlayableIdentifierIsKeptForReconciliation() throws {
+        let value = try root(#"{"musicPlaylistShelfContinuation":{"contents":[{"musicResponsiveListItemRenderer":{"playlistItemData":{"playlistSetVideoId":"known-without-a-video"}}}]}}"#)
+        let page = try CloudPlaylistPages.playback(value)
+        #expect(page.songs.isEmpty)
+        #expect(page.unavailable.count == 1)
+        #expect(page.unavailable.first?.sourceOccurrenceID == "known-without-a-video")
+        #expect(page.unavailable.first?.videoID == nil)
+    }
+
     @Test func completeSnapshotPageRetainsOriginalHeaderMetadata() throws {
         let value = try fixture("playlist")
         let original = try #require(Pages.playlist(value, id: "PLmetadata"))

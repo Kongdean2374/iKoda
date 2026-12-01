@@ -3307,7 +3307,7 @@ public final class Player {
                 do {
                     guard try writer.write(data, version: version, to: queueFile, backup: backup,
                                            validate: PlaybackQueueSnapshot.validate) else { return }
-                    let hasBackup = backup.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+                    let hasBackup = PlaybackQueueSnapshot.read(backup) != nil
                     await self?.queueSaveFinished(saved, bytes: data.count,
                         milliseconds: Date().timeIntervalSince(started) * 1_000, hasBackup: hasBackup)
                     return
@@ -3332,7 +3332,7 @@ public final class Player {
                                              validate: PlaybackQueueSnapshot.validate) {
                 queueSaveFinished(saved, bytes: data.count,
                     milliseconds: Date().timeIntervalSince(saved.savedAt ?? Date()) * 1_000,
-                    hasBackup: queueBackupFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+                    hasBackup: PlaybackQueueSnapshot.read(queueBackupFile) != nil)
             }
         } catch { queueSaveFinished(saved, failure: .write) }
     }
@@ -3423,9 +3423,8 @@ public final class Player {
         if let savedCrossfade { crossfades = savedCrossfade }
         if let savedCrossfadeDuration { crossfadeDuration = min(12, max(1, savedCrossfadeDuration)) }
         guard let queueFile else { return }
-        let decoder = PlaybackQueueSnapshot.decode
-        let primary = (try? Data(contentsOf: queueFile)).flatMap { try? decoder($0) }
-        let backup = queueBackupFile.flatMap { try? Data(contentsOf: $0) }.flatMap { try? decoder($0) }
+        let primary = PlaybackQueueSnapshot.read(queueFile)
+        let backup = PlaybackQueueSnapshot.read(queueBackupFile)
         playbackStorage.backupAvailable = backup != nil
         guard let saved = primary ?? backup else {
             unresolvedQueueFile = FileManager.default.fileExists(atPath: queueFile.path)
