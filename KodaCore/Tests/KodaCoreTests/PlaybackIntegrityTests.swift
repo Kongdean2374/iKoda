@@ -21,9 +21,11 @@ import Testing
             var visited = Set<UUID>()
             for index in 0..<count {
                 let current = try #require(queue.current)
-                #expect(visited.insert(current.id).inserted)
+                let inserted = visited.insert(current.id).inserted
+                #expect(inserted)
                 if index + 1 < count {
-                    #expect(queue.advance(automatic: true)?.id == order[index + 1])
+                    let advanced = queue.advance(automatic: true)
+                    #expect(advanced?.id == order[index + 1])
                     if index == 100 || index == 200 || index == 300 || index == 450 {
                         let reloaded = try JSONDecoder().decode(PlayQueue.self, from: JSONEncoder().encode(queue))
                         #expect(reloaded == queue)
@@ -33,14 +35,16 @@ import Testing
                 }
             }
             #expect(visited == source)
-            #expect(queue.prepareNextCycle(using: &random))
+            let prepared = queue.prepareNextCycle(using: &random)
+            #expect(prepared)
             let target = try #require(queue.nextTarget(automatic: true))
             let priorLastVideo = queue.current?.song.id
             #expect(queue.peekNext(automatic: true)?.song.id != priorLastVideo)
             let reloaded = try JSONDecoder().decode(PlayQueue.self, from: JSONEncoder().encode(queue))
             #expect(reloaded.nextTarget(automatic: true) == target)
             queue = reloaded
-            #expect(queue.advance(automatic: true)?.id == target.occurrenceID)
+            let firstItem = queue.advance(automatic: true)
+            #expect(firstItem?.id == target.occurrenceID)
             #expect(queue.session?.cycleID == target.cycleID)
             #expect(queue.session?.outcomes.isEmpty == true)
         }
@@ -55,14 +59,16 @@ import Testing
         queue.retainCurrentCollection()
         queue.repeatMode = .one
         let current = queue.current
-        #expect(queue.advance(automatic: true) == current)
+        let repeatedItem = queue.advance(automatic: true)
+        #expect(repeatedItem == current)
         #expect(queue.session?.cycleNumber == 1)
         #expect(queue.session?.outcomes.isEmpty == true)
         queue.repeatMode = .all
         let before = Set(queue.items.map(\.id))
         for _ in 0..<count {
             queue.prepareNextCycle(using: &random)
-            #expect(queue.advance(automatic: true) != nil)
+            let advanced = queue.advance(automatic: true)
+            #expect(advanced != nil)
         }
         #expect(queue.session?.cycleNumber == 2)
         #expect(Set(queue.items.map(\.id)) == before)
@@ -76,11 +82,14 @@ import Testing
         queue.retainCurrentCollection()
         let first = try #require(queue.current?.id)
         let jump = queue.items[7].id
-        #expect(queue.jump(to: jump))
+        let moved = queue.jump(to: jump)
+        #expect(moved)
         queue.markCurrentFailed()
-        #expect(queue.advance(automatic: false) != nil)
+        let skipped = queue.advance(automatic: false)
+        #expect(skipped != nil)
         #expect(queue.session?.outcomes[jump] == .failed)
-        #expect(queue.jump(to: first))
+        let replayed = queue.jump(to: first)
+        #expect(replayed)
         #expect(queue.session?.manualReplays == 1)
         let pending = Set(queue.upcoming.map(\.id))
         queue.setSmartShuffle(true, settings: .init(), context: .init(), using: &random)
@@ -88,7 +97,10 @@ import Testing
         queue.reshuffleRemaining(settings: .init(), context: .init())
         #expect(Set(queue.upcoming.map(\.id)) == pending)
         var heard = Set<UUID>()
-        while let next = queue.advance(automatic: true) { #expect(heard.insert(next.id).inserted) }
+        while let next = queue.advance(automatic: true) {
+            let inserted = heard.insert(next.id).inserted
+            #expect(inserted)
+        }
         #expect(heard == pending)
         #expect(queue.session?.outcomes[first] == .skipped)
     }
@@ -102,7 +114,8 @@ import Testing
         for _ in 0..<3 { queue.advance(automatic: true) }
         #expect(queue.current?.song.id == "radio")
         queue.repeatMode = .all
-        #expect(queue.prepareNextCycle())
+        let prepared = queue.prepareNextCycle()
+        #expect(prepared)
         #expect(queue.session?.nextCycle?.order == source)
         queue.advance(automatic: true)
         #expect(queue.items.map(\.id) == source)

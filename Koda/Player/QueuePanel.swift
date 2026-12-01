@@ -51,13 +51,16 @@ struct QueuePanel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Smart Shuffle Settings")
-                Menu("Queue Options", systemImage: "ellipsis.circle") {
+                Menu {
                     Button("Playback Integrity", systemImage: "checklist") { showsIntegrity = true }
                         .accessibilityIdentifier("queue.integrity")
                     if player.isShuffled {
                         Button("Reshuffle Remaining Tracks", systemImage: "shuffle") { player.reshuffleRemaining() }
                     }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
                 }
+                .accessibilityLabel("Queue Options")
                 if let undo {
                     Button(undo.label) { perform(undo) }
                         .font(.subheadline.weight(.semibold))

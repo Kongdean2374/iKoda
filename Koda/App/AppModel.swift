@@ -120,10 +120,12 @@ final class AppModel {
 
     init() {
         var directory = URL.applicationSupportDirectory.appending(path: "Koda")
+        var playbackDefaults = UserDefaults.standard
         #if DEBUG
         if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-KodaUITestQueueSession=") }),
            let id = UUID(uuidString: String(argument.dropFirst("-KodaUITestQueueSession=".count))) {
             directory = directory.appending(path: "UITest-" + id.uuidString)
+            playbackDefaults = UserDefaults(suiteName: "Koda.UITest." + id.uuidString) ?? .standard
         }
         #endif
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -134,7 +136,7 @@ final class AppModel {
         motionArtwork = MotionArtwork(directory: URL.cachesDirectory.appending(path: "MotionArtwork")) { [music] id in
             try await music.songDetails(id)?.album
         }
-        player = Player(music: music, storageDirectory: directory)
+        player = Player(music: music, storageDirectory: directory, defaults: playbackDefaults)
         lyricsTranslation = LyricsTranslationCoordinator(client: lyrics,
             directory: URL.cachesDirectory.appending(path: "KodaAutomaticLyrics", directoryHint: .isDirectory))
         videos = VideoPlayback(music: music)

@@ -60,13 +60,18 @@ struct QueueRestorationTests {
         var visited: Set<UUID> = []
         let remaining = Set(saved.upcoming.map(\.id))
         for _ in remaining {
-            if let item = nextCycle.advance(automatic: true) { #expect(visited.insert(item.id).inserted) }
+            if let item = nextCycle.advance(automatic: true) {
+                let inserted = visited.insert(item.id).inserted
+                #expect(inserted)
+            }
             nextCycle.trimHistory(keeping: Player.historyLimit)
         }
         #expect(visited == remaining)
         #expect(nextCycle.items == saved.items, "Restoring and finishing the current round must not reshuffle early")
-        #expect(nextCycle.prepareNextCycle())
-        #expect(nextCycle.advance(automatic: true) != nil)
+        let prepared = nextCycle.prepareNextCycle()
+        #expect(prepared)
+        let firstItem = nextCycle.advance(automatic: true)
+        #expect(firstItem != nil)
         #expect(nextCycle.session?.cycleNumber == 2)
         #expect(Set(nextCycle.items.map(\.id)) == Set(saved.items.map(\.id)))
         #expect(nextCycle.items != saved.items)
