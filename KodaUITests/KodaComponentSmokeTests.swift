@@ -920,7 +920,9 @@ final class KodaComponentSmokeTests: XCTestCase {
         reveal(report, in: app)
         report.tap()
         XCTAssertTrue(app.navigationBars["Playback Integrity"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Reported Entries"].waitForExistence(timeout: 5))
+        let reportedCount = app.descendants(matching: .any)["integrity.playback.expectedCount"].firstMatch
+        XCTAssertTrue(reportedCount.waitForExistence(timeout: 5))
+        expectState(reportedCount, matching: NSPredicate(format: "value == %@", "529"))
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         screenshot.name = "playback-integrity-restoration"
         screenshot.lifetime = .keepAlways

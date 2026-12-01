@@ -5,6 +5,7 @@ struct IntegrityReadout: View {
     struct Row {
         let label: String
         let value: String
+        var identifier: String? = nil
     }
 
     let title: LocalizedStringKey
@@ -23,6 +24,10 @@ struct IntegrityReadout: View {
                             } label: {
                                 Text(verbatim: rows[index].label)
                             }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text(verbatim: rows[index].label))
+                            .accessibilityValue(Text(verbatim: rows[index].value))
+                            .accessibilityIdentifier(rows[index].identifier ?? "integrity.row.\(section).\(index)")
                         }
                     }
                 }
@@ -62,7 +67,8 @@ struct PlaybackIntegritySheet: View {
             .init(label: String(localized: "Session"), value: session.map { String($0.id.uuidString.prefix(8)) } ?? IntegrityReadout.unknown),
             .init(label: String(localized: "Playlist"), value: source?.title ?? source?.playlistID ?? IntegrityReadout.unknown),
             .init(label: String(localized: "Source Type"), value: sourceDescription(source?.kind)),
-            .init(label: String(localized: "Reported Entries"), value: IntegrityReadout.number(source?.expectedCount)),
+            .init(label: String(localized: "Reported Entries"), value: IntegrityReadout.number(source?.expectedCount),
+                  identifier: "integrity.playback.expectedCount"),
             .init(label: String(localized: "Source Tracks"), value: IntegrityReadout.number(session?.sourceOrder.count)),
             .init(label: String(localized: "Unavailable Entries"), value: IntegrityReadout.number(source?.unavailable.count)),
             .init(label: String(localized: "Duplicate Video IDs"), value: IntegrityReadout.number(videos.count - Set(videos).count)),

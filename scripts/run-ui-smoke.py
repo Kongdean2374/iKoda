@@ -21,6 +21,7 @@ IMMERSIVE_TESTS = (
     "testImmersiveLyricTapsDoNotSeekWithoutAnExplicitGesture",
     "testImmersiveVisualizationGalleryUsesThePlaybackTap",
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
+    "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",
 )
 
 

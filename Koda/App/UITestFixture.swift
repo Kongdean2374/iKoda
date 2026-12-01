@@ -219,7 +219,7 @@ struct KodaUITestFixture: View {
             app.signOut(app.roster.activeID)
             await app.accountWork?.value
         }
-        if !app.player.queue.isEmpty { app.player.stop() }
+        if !testsQueueRestoration, !app.player.queue.isEmpty { app.player.stop() }
         app.onboarding = nil
         // KodaApp applies this setting at the window, above the fixture. Set the
         // real preference so dark-mode screenshots cannot silently remain light.
@@ -365,7 +365,9 @@ struct KodaUITestFixture: View {
             Button("Start 529 Tracks") {
                 let tracks = (0..<529).map { Song(id: "session-\($0)", title: "Session \($0)", artistLine: "Fixture", duration: 180) }
                 player.autoplay = false
-                player.playPlaylist(tracks, continuation: nil, shuffled: true, sourceID: "test-fixture")
+                let checkpoint = PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: tracks, continuation: nil,
+                    expectedCount: 529, title: "529 Track Fixture"))
+                player.playPlaylist(tracks, continuation: nil, shuffled: true, sourceID: "test-fixture", checkpoint: checkpoint)
                 player.setRepeat(.all)
                 player.pause()
             }

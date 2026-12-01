@@ -202,7 +202,7 @@ jobs:
         id: version
         run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
 
-      - name: Check landscape layout and capture screenshots
+      - name: Check landscape layout and playback restoration
         timeout-minutes: 40
         env:
           KODA_UI_DEVICE: compact
