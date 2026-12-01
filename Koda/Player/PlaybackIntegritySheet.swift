@@ -231,6 +231,7 @@ struct CloudCatalogIntegritySheet: View {
             ("Cloud Playlists", [
                 row(String(localized: "Account Status"), account(coordinator.catalogAccountStatus)),
                 row(String(localized: "Catalog Complete"), IntegrityReadout.enabled(coordinator.isCatalogComplete)),
+                row(String(localized: "Returned Entries"), IntegrityReadout.number(coordinator.lastCatalogRead?.playlists.count)),
                 row(String(localized: "Using Local Cache"), IntegrityReadout.enabled(coordinator.isFromCache)),
                 row(String(localized: "Last Successful Sync"), IntegrityReadout.date(coordinator.lastRefreshed)),
                 row(String(localized: "Last Partial Sync"), IntegrityReadout.date(history.lastPartial?.completedAt)),

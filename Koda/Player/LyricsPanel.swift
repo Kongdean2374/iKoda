@@ -52,7 +52,7 @@ struct LyricsPanel: View {
                     } else if versions.results.contains(where: { $0.state == .rateLimited }) {
                         Text("A lyrics source is cooling down. Other sources may still be available.")
                     } else if versions.results.contains(where: {
-                        [.failed, .timedOut, .budgetExhausted, .dns, .network, .httpClient, .httpServer, .invalid].contains($0.state)
+                        [.failed, .timedOut, .queueExpired, .budgetExhausted, .dns, .network, .httpClient, .httpServer, .invalid].contains($0.state)
                     }) {
                         Text("Some lyrics sources could not be reached. You can try again or search manually.")
                     } else {

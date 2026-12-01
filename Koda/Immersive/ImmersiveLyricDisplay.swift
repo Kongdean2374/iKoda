@@ -62,6 +62,12 @@ struct ImmersiveLyricDisplay: View {
                 ProgressView("Searching for Lyrics")
             } else if !versions.candidates.isEmpty {
                 Label("Lyrics Found, Match Unconfirmed", systemImage: "questionmark.bubble")
+            } else if versions.results.contains(where: { $0.state == .rateLimited }) {
+                Label("Source Rate Limited", systemImage: "clock")
+            } else if versions.results.contains(where: {
+                [.failed, .timedOut, .queueExpired, .budgetExhausted, .dns, .network, .httpClient, .httpServer, .invalid].contains($0.state)
+            }) {
+                Label("Lyrics Search Unavailable", systemImage: "exclamationmark.bubble")
             } else {
                 Label("No Lyrics", systemImage: "quote.bubble")
             }
@@ -401,17 +407,52 @@ private struct ImmersivePlainLyrics: View {
                 }
             }
             .scrollTargetLayout()
+            .background {
+                PlainReadingBounce(enabled: profile.plainBounce && !reduceMotion)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .contentMargins(.top, max(0, center - max(firstHeight, rowHeight) / 2), for: .scrollContent)
         .contentMargins(.bottom, max(0, center - max(lastHeight, rowHeight) / 2), for: .scrollContent)
         .scrollPosition(id: $readingRow, anchor: .center)
         .scrollTargetBehavior(ReadingTarget(snaps: profile.plainSnap))
         .scrollIndicators(.hidden)
-        .scrollBounceBehavior(profile.plainBounce && !reduceMotion ? .always : .basedOnSize, axes: .vertical)
         .onScrollPhaseChange { _, next in phase = next }
         .contentShape(Rectangle())
         .onTapGesture { if phase == .idle { onControlsTap() } }
         .accessibilityIdentifier("immersive.plain.transcript")
+    }
+}
+
+private struct PlainReadingBounce: UIViewRepresentable {
+    let enabled: Bool
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.enabled = enabled
+        view.apply()
+    }
+
+    final class Probe: UIView {
+        var enabled = true
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            var ancestor = superview
+            while let parent = ancestor {
+                if let scroll = parent as? UIScrollView {
+                    scroll.bounces = enabled
+                    scroll.alwaysBounceVertical = enabled
+                    return
+                }
+                ancestor = parent.superview
+            }
+        }
     }
 }
 

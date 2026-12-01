@@ -161,6 +161,7 @@ public struct LyricsSearch: Codable, Hashable, Sendable {
     public var album: String?
     public var duration: TimeInterval?
     public var credits: [String]
+    public var isVideo: Bool?
 
     public init(song: Song) {
         title = song.title
@@ -168,6 +169,7 @@ public struct LyricsSearch: Codable, Hashable, Sendable {
         artist = primaryArtist
         album = song.album?.title
         duration = song.duration.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        isVideo = song.isVideo ? true : nil
         credits = (song.artists.map(\.name) + [song.artistLine]).filter { !$0.isEmpty && $0 != primaryArtist }
     }
 
@@ -210,13 +212,19 @@ public struct LyricsMatch: Codable, Hashable, Sendable {
         if let artist = metadata.artist, !artist.isEmpty, !search.artist.isEmpty {
             let wanted = artistNames([search.artist] + search.credits)
             let actual = artistNames([artist])
-            let matches = !wanted.isDisjoint(with: actual)
+            let actualCredits = atomicCredits(artist)
+            let linkedNames = [search.artist] + search.credits
+            let wantedCredits = linkedNames.map(atomicCredits).max { $0.count < $1.count } ?? []
+            let conflictingLineups = actualCredits.count > 1 && wantedCredits.count > 1
+                && actualCredits.contains(where: { name in wantedCredits.allSatisfy { name.isDisjoint(with: $0) } })
+                && wantedCredits.contains(where: { name in actualCredits.allSatisfy { name.isDisjoint(with: $0) } })
+            let matches = !wanted.isDisjoint(with: actual) && !conflictingLineups
             compare(25, agrees: matches, good: .artist, bad: .differentArtist)
         }
         if let duration = search.duration, duration > 0, let actual = metadata.duration {
             let delta = abs(duration - actual)
             let tolerance = min(12, max(3, duration * 0.035))
-            let videoLabel = (search.title + " " + (metadata.title ?? ""))
+            let videoLabel = search.isVideo == true || (search.title + " " + (metadata.title ?? ""))
                 .range(of: #"(?i)official (?:music )?video|music video|\bmv\b|音樂錄影帶|音乐录像带"#, options: .regularExpression) != nil
             if delta > tolerance, videoLabel, delta <= tolerance + 8 {
                 evidence.append(.videoDurationRisk)
@@ -238,13 +246,22 @@ public struct LyricsMatch: Codable, Hashable, Sendable {
     }
 
     private static func artistNames(_ names: [String]) -> Set<String> {
-        Set(names.flatMap { name -> [String] in
+        names.reduce(into: Set<String>()) { result, name in
             let clean = LyricsQuery.lookupArtist(name)
-            let parts = clean.replacingOccurrences(of: #"\b(?:feat\.?|ft\.?|featuring|with)\s+"#,
+            result.formUnion(([clean] + LyricsQuery.artistAliases(clean)).map(LyricsQuery.identity).filter { !$0.isEmpty })
+            for part in atomicCredits(clean) { result.formUnion(part) }
+        }
+    }
+
+    private static func atomicCredits(_ name: String) -> [Set<String>] {
+        let normalized = LyricsQuery.lookupArtist(name)
+            .replacingOccurrences(of: #"\b(?:feat\.?|ft\.?|featuring|with)\s+"#,
                 with: " & ", options: [.regularExpression, .caseInsensitive])
-                .components(separatedBy: CharacterSet(charactersIn: "&、,，×"))
-            return [clean] + LyricsQuery.artistAliases(clean) + parts.filter { $0.trimmingCharacters(in: .whitespaces).count >= 2 }
-        }.map(LyricsQuery.identity).filter { !$0.isEmpty })
+        return normalized.components(separatedBy: CharacterSet(charactersIn: "&、,，×"))
+            .map { part in
+                let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                return Set(([trimmed] + LyricsQuery.artistAliases(trimmed)).map(LyricsQuery.identity).filter { !$0.isEmpty })
+            }.filter { !$0.isEmpty }
     }
 
     private static func recording(_ title: String) -> (title: String, tags: Set<String>) {
@@ -271,7 +288,7 @@ public struct LyricsMatch: Codable, Hashable, Sendable {
 
 public struct LyricsSourceResult: Codable, Equatable, Sendable {
     public enum State: String, Codable, Sendable {
-        case queued, searching, found, partial, empty, budgetExhausted, timedOut, invalid
+        case queued, searching, found, partial, empty, queueExpired, budgetExhausted, timedOut, invalid
         case rateLimited, httpClient, httpServer, dns, network, failed, cancelled
 
         public var isInProgress: Bool { self == .queued || self == .searching }

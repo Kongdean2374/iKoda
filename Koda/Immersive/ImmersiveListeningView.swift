@@ -582,8 +582,9 @@ struct ImmersiveListeningView: View {
         VStack(spacing: compact ? 0 : 3) {
             if let song = player.current {
                 Text(song.title).font(.headline.weight(.semibold)).lineLimit(compact ? 1 : 2)
+                    .truncationMode(compact ? .middle : .tail)
                     .minimumScaleFactor(0.75)
-                Text(song.artistLine).font(.subheadline).foregroundStyle(.secondary)
+                Text(song.artistLine).font(compact ? .caption : .subheadline).foregroundStyle(.white.opacity(0.76))
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
         }

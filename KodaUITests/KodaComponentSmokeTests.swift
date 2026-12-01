@@ -211,7 +211,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         home.tap()
         let button = app.buttons["home.cloud.diagnostics"]
         reveal(button, in: app, towardTop: true)
-        button.tap()
+        button.doubleTap()
         let report = control("integrity.cloud.report", in: app)
         let title = app.navigationBars["Cloud Playlist Diagnostics"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
@@ -237,10 +237,16 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "SAPISID=")).firstMatch.exists)
         app.buttons["integrity.done"].tap()
         XCTAssertFalse(report.exists)
+        let retry = app.buttons["home.cloud.retry"]
+        reveal(retry, in: app, towardTop: true)
+        retry.tap()
         let always = app.buttons["home.cloud.diagnostics.always"]
         reveal(always, in: app, towardTop: true)
         always.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue(control("integrity.cloud.inProgress", in: app).exists)
+        XCTAssertTrue(control("integrity.cloud.inProgress", in: app).waitForNonExistence(timeout: 14))
+        XCTAssertTrue(title.exists)
         app.buttons["integrity.done"].tap()
         app.navigationBars.buttons.element(boundBy: 0).tap()
         let settings = app.buttons["fixture.settings"]
@@ -1156,10 +1162,10 @@ final class KodaComponentSmokeTests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
         XCTAssertGreaterThan(lyrics.frame.height + spectrum.frame.height, visibleContentHeight + 44)
         for _ in 0..<16 {
-            if app.staticTexts["Reading line 20"].isHittable { break }
+            if control("immersive.plain.row.19", in: app).isHittable { break }
             transcript.swipeUp(velocity: .fast)
         }
-        XCTAssertTrue(app.staticTexts["Reading line 20"].isHittable)
+        XCTAssertTrue(control("immersive.plain.row.19", in: app).isHittable)
         XCTAssertEqual(counter.label, initialSeek, "Scrolling and snapping plain lyrics never seek")
         captureLandscape("immersive-plain-reading-end")
     }

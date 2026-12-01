@@ -239,6 +239,23 @@ import Testing
         #expect(terminal?.state == .partial)
         #expect(terminal?.candidates.count == 1)
         #expect(terminal?.diagnostics?.lastFailure == .httpServer)
+        #expect(terminal?.diagnostics?.lastHTTPStatus == 503)
         #expect(terminal?.retryAt != nil)
+    }
+
+    @Test func AProviderThatNeverStartsIsNotReportedAsANetworkTimeout() async {
+        let song = Song(id: "fixture", title: "Paper Lantern", artistLine: "Fixture Artist")
+        let client = LyricsClient(transport: { _ in
+            try await Task.sleep(for: .seconds(5))
+            throw URLError(.cancelled)
+        }, deadline: .milliseconds(90))
+        var terminal: [String: LyricsSourceResult] = [:]
+        for await event in client.candidateResults(for: song, sources: LyricsSource.allCases, customSources: []) {
+            terminal[event.source] = event
+        }
+        let queued = terminal[LyricsSource.lyricsOVH.rawValue]
+        #expect(queued?.state == .queueExpired)
+        #expect(queued?.diagnostics?.startedAt == nil)
+        #expect(terminal.values.allSatisfy { $0.state != .timedOut && $0.state != .empty })
     }
 }

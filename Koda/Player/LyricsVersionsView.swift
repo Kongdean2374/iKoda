@@ -222,26 +222,35 @@ struct LyricsVersionsView: View {
 private struct SourceStatusRow: View {
     let result: LyricsSourceResult
     @Environment(AppModel.self) private var app
+    @State private var cooldownEnded = false
 
     var body: some View {
-        HStack {
+        let waiting = !cooldownEnded && (result.retryAt.map { $0 > Date() } ?? false)
+        return HStack {
             VStack(alignment: .leading) {
                 Text(result.name)
                 Text(result.state.summary).font(.caption).foregroundStyle(.secondary)
                 if !result.candidates.isEmpty {
                     Text("\(result.candidates.count) Candidates").font(.caption).foregroundStyle(.secondary)
                 }
-                if let until = result.retryAt, until > Date() {
-                    Text(until, style: .time).font(.caption).foregroundStyle(.secondary)
+                if let until = result.retryAt, waiting {
+                    Text(until, style: .timer).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             Spacer()
             if !result.state.isInProgress && result.state != .found && result.state != .empty {
                 Button("Retry") { app.lyricsTranslation.versions.search(source: result.source, userInitiated: true) }
                     .buttonStyle(.borderless)
-                    .disabled(!app.lyricsTranslation.versions.canSearch || app.lyricsTranslation.versions.searching
-                              || (result.retryAt.map { $0 > Date() } ?? false))
+                    .disabled(!app.lyricsTranslation.versions.canSearch || app.lyricsTranslation.versions.searching || waiting)
             }
+        }
+        .task(id: result.retryAt) {
+            cooldownEnded = false
+            guard let until = result.retryAt, until > Date() else { return }
+            do {
+                try await Task.sleep(for: .seconds(until.timeIntervalSinceNow))
+                cooldownEnded = true
+            } catch {}
         }
     }
 }
@@ -281,6 +290,7 @@ private extension LyricsSourceResult.State {
         case .found: String(localized: "Lyrics Found")
         case .partial: String(localized: "Lyrics Found, Some Requests Failed")
         case .empty: String(localized: "No Lyrics")
+        case .queueExpired: String(localized: "Search Ended Before This Source Started")
         case .budgetExhausted: String(localized: "Search Time Budget Reached")
         case .timedOut: String(localized: "Source Timed Out")
         case .invalid: String(localized: "Invalid Lyrics Response")

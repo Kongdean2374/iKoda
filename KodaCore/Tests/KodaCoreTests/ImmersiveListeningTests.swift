@@ -193,7 +193,7 @@ struct ImmersiveListeningTests {
         do {
             _ = try await gate.fetch(source: "provider", url: url) { throw LyricsRequestGate.Rejection.serverBusy(nil) }
             Issue.record("Expected temporary provider error")
-        } catch LyricsRequestGate.Rejection.unavailableUntil(let until) {
+        } catch LyricsRequestGate.Rejection.unavailableUntil(let until, _) {
             #expect(until.timeIntervalSinceNow > 0)
         }
         do {

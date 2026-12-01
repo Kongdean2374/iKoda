@@ -286,10 +286,21 @@ private struct LyricsVerificationText {
         var rows: [Row] = []
         var sequence: [String] = []
         var exceeded = false
+        let scriptSample = input.prefix(224).map { String($0.0.prefix(80)) }.joined(separator: " ")
+        let compareChineseScripts = scriptSample.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) }
+            && !scriptSample.unicodeScalars.contains { scalar in
+                (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+            }
         for (text, time) in input {
             // A limit also rejects a prefix-only comparison for oversized files.
             guard rows.count < 224, text.utf8.count <= 4096 else { exceeded = true; break }
-            let words = Self.tokens(text)
+            // Only normalize intact Han-script rows for comparison. Mixed rows,
+            // Japanese, and Korean retain their original tokens.
+            let hanOnly = compareChineseScripts && !text.unicodeScalars.contains {
+                $0.properties.isAlphabetic && !(0x3400...0x9FFF).contains($0.value)
+                    && !(0x20000...0x323AF).contains($0.value)
+            }
+            let words = Self.tokens(hanOnly ? TraditionalChineseLyrics.convert(text) : text)
             guard !words.isEmpty else { continue }
             guard sequence.count + words.count <= 1800 else { exceeded = true; break }
             rows.append(.init(tokens: words, offset: sequence.count, time: time))

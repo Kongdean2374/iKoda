@@ -474,7 +474,7 @@ private actor UITestCatalogDiagnosticsReader {
         reads += 1
         if reads == 1 { throw URLError(.notConnectedToInternet) }
         let attempt = reads
-        try await Task.sleep(for: .seconds(3))
+        try await Task.sleep(for: .seconds(attempt == 2 ? 4 : 8))
         if attempt == 2 {
             var diagnostics = CloudPlaylistCatalogDiagnostics(successfulPages: 1)
             diagnostics.recordFailure(MusicError.badResponse(503), page: 2)

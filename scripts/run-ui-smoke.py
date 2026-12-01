@@ -19,6 +19,7 @@ OUTPUT = ROOT / "ui-smoke-results"
 IMMERSIVE_TESTS = (
     "testImmersiveRegionsAndSettingsInLandscape",
     "testImmersiveLyricTapsDoNotSeekWithoutAnExplicitGesture",
+    "testImmersivePlainLyricsScrollWithoutSeekingAndReclaimDockSpace",
     "testImmersiveVisualizationGalleryUsesThePlaybackTap",
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
     "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",

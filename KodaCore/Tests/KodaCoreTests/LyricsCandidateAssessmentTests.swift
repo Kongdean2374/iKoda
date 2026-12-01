@@ -95,6 +95,35 @@ import Testing
         #expect(LyricsVersionSelection.recommended([candidate]) == nil)
     }
 
+    @Test func oneSharedArtistDoesNotVerifyConflictingCollaborations() {
+        let song = Song(id: "duet", title: "River Crossing", artistLine: "Amber Lee & Paper Quartet", duration: 120)
+        func candidate(_ artist: String) -> LyricsCandidate {
+            .init(song: song, source: "fixture", sourceName: "Fixture",
+                  metadata: .init(title: song.title, artist: artist, duration: 120),
+                  lyrics: .plain(verses.joined(separator: "\n")))
+        }
+        #expect(candidate("Amber Lee feat. Lantern Band").match.evidence.contains(.differentArtist))
+        #expect(LyricsVersionSelection.recommended([candidate("Paper Quartet × Amber Lee")]) != nil)
+        #expect(LyricsVersionSelection.recommended([candidate("Amber Lee feat. Lantern Band")]) == nil)
+    }
+
+    @Test func traditionalAndSimplifiedChineseAreComparedWithoutMutatingLyrics() {
+        let song = Song(id: "fixture-zh", title: "門前的那盞燈", artistLine: "虛構樂團", duration: 90)
+        let simplified = "夜里海风吹过窗前\n不要忘记点亮门前的灯\n远处有纸船慢慢前行\n路边的树随着海风摇摆"
+        let traditional = TraditionalChineseLyrics.convert(simplified)
+        let timed: (String) -> Lyrics = { text in
+            .synced(LyricsCandidate.plainLines(text).enumerated().map {
+                .init(id: $0.offset, time: Double($0.offset) * 8, text: $0.element)
+            })
+        }
+        let anchor = LyricsCandidate(song: song, source: "lrclib", sourceName: "LRCLIB",
+            metadata: .init(title: song.title, artist: song.artistLine, duration: 90), lyrics: timed(traditional))
+        let other = LyricsCandidate(song: song, source: "youLyPlus", sourceName: "Fixture", upstream: "apple",
+                                    metadata: .init(), lyrics: timed(simplified))
+        #expect(LyricsCandidateEvaluator.evaluate([anchor, other])[other.id]?.content == .verified)
+        #expect(other.lyrics == timed(simplified))
+    }
+
     @Test func strongerCorroborationMayUpgradeOnceBeforeReading() {
         let dynamic = version("youLyPlus", upstream: "qApple", wordLines: 6)
         var selection = LyricsVersionSelection()

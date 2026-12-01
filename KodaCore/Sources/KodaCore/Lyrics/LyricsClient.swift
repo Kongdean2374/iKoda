@@ -483,7 +483,7 @@ extension LyricsClient {
 
         func exhausted(_ provider: CandidateProvider) -> LyricsSourceResult {
             closed.insert(provider.id)
-            guard var result = latest[provider.id] else { return provider.result(.budgetExhausted) }
+            guard var result = latest[provider.id] else { return provider.result(.queueExpired) }
             result.state = result.candidates.isEmpty ? .budgetExhausted : .partial
             result.diagnostics?.lastFailure = .budgetExhausted
             result.diagnostics?.completedAt = Date()
@@ -589,8 +589,9 @@ extension LyricsClient {
                 status = .rateLimited
                 diagnostics.lastHTTPStatus = 429
                 retryAt = until
-            } catch LyricsRequestGate.Rejection.unavailableUntil(let until) {
+            } catch LyricsRequestGate.Rejection.unavailableUntil(let until, let code) {
                 status = .httpServer
+                diagnostics.lastHTTPStatus = code
                 retryAt = until
             } catch CandidateFetchError.http(let code) {
                 diagnostics.lastHTTPStatus = code
@@ -781,7 +782,9 @@ extension LyricsClient {
             switch response.statusCode {
             case 204, 404: throw CandidateFetchError.empty(response.statusCode)
             case 429: throw LyricsRequestGate.Rejection.limited(response.value(forHTTPHeaderField: "Retry-After"))
-            case 502...504: throw LyricsRequestGate.Rejection.serverBusy(response.value(forHTTPHeaderField: "Retry-After"))
+            case 502...504:
+                throw LyricsRequestGate.Rejection.serverBusy(response.value(forHTTPHeaderField: "Retry-After"),
+                                                             status: response.statusCode)
             case 200..<300: break
             case 400..<600: throw CandidateFetchError.http(response.statusCode)
             default: throw CandidateFetchError.failed
