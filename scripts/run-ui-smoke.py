@@ -137,8 +137,8 @@ def main() -> int:
             # Keep its assertion and nearby AX diagnostics in the Actions log.
             failures = [i for i, line in enumerate(lines)
                         if "error:" in line or ("Test Case '" in line and "' failed" in line)]
-            for index in failures[:30]:
-                print("\n".join(line[:2000] for line in lines[max(0, index - 2):index + 8]), flush=True)
+            for failure_line in failures[:30]:
+                print("\n".join(line[:2000] for line in lines[max(0, failure_line - 2):failure_line + 8]), flush=True)
         if bundle.exists():
             attachments = OUTPUT / f"device-{index}-attachments"
             exported = command("xcrun", "xcresulttool", "export", "attachments", "--path", str(bundle),
