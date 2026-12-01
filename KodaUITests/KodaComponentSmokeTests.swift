@@ -1151,7 +1151,7 @@ final class KodaComponentSmokeTests: XCTestCase {
         let counter = app.staticTexts["immersive.test.seekCount"]
         XCTAssertTrue(counter.waitForExistence(timeout: 5))
         let initialSeek = counter.label
-        let transcript = app.scrollViews["immersive.plain.transcript"]
+        let transcript = app.scrollViews["immersive.region.lyrics"]
         let lyrics = control("immersive.region.lyrics", in: app)
         let spectrum = control("immersive.region.spectrum", in: app)
         XCTAssertTrue(transcript.waitForExistence(timeout: 5))
