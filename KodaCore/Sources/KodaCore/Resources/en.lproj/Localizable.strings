@@ -155,3 +155,7 @@
 "The cloud playlist catalog repeated a page." = "The cloud playlist catalog repeated a page.";
 "The cloud playlist catalog exceeded its safe loading limit." = "The cloud playlist catalog exceeded its safe loading limit.";
 "A cloud playlist page could not be retrieved." = "A cloud playlist page could not be retrieved.";
+"Cloud playlist network request failed." = "Cloud playlist network request failed.";
+"YouTube returned a cloud playlist HTTP error." = "YouTube returned a cloud playlist HTTP error.";
+"YouTube could not verify this cloud playlist session." = "YouTube could not verify this cloud playlist session.";
+"YouTube is limiting cloud playlist requests." = "YouTube is limiting cloud playlist requests.";

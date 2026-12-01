@@ -45,6 +45,27 @@ import Testing
         #expect(reduced.lengths == [4096, 2048, 1024])
     }
 
+    @Test func bassPeakIsMeasuredSeparatelyFromDisplayedInterpolation() throws {
+        let engine = AudioVisualizationAnalyzer()
+        for rate: Double in [44_100, 48_000] {
+            let samples = tone(60, rate: rate)
+            let measured = try #require(engine.spectrum(samples[...], sampleRate: rate, constrained: false, updateBass: true))
+            let peak = try #require(measured.strongestMeasuredBassHz)
+            #expect(abs(peak - 60) <= rate / 8192)
+            #expect((measured.strongestMeasuredBassAmplitude ?? 0) > 0.4)
+            #expect(measured.unresolved == 0 && measured.interpolated > 0)
+        }
+        let reducedWindow = tone(100, rate: 96_000, count: 1024)
+        let constrained = try #require(engine.spectrum(reducedWindow[...], sampleRate: 96_000,
+                                                       constrained: true, updateBass: true))
+        #expect(constrained.unresolved > 0)
+        #expect(constrained.bands.prefix(constrained.unresolved).allSatisfy { $0 == 0 })
+        let heights = [20.0, 40.0, 60.0, 80.0].map {
+            AudioVisualizationDisplay.energyHeight(0.035, range: 62, gainDB: 0, frequency: $0)
+        }
+        #expect(Set(heights).count == 1)
+    }
+
     @Test func squareWaveAndLogarithmicSweepPreserveHarmonicsAndTransitions() throws {
         let engine = AudioVisualizationAnalyzer()
         let rate = 48_000.0

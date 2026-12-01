@@ -6,6 +6,7 @@ struct ImmersiveLyricDisplay: View {
     let profile: ImmersiveProfile
     let wide: Bool
     let onControlsTap: () -> Void
+    @Binding var plainReadingRow: Int?
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
@@ -45,13 +46,28 @@ struct ImmersiveLyricDisplay: View {
     var body: some View {
         Group {
             if let candidate {
-                GeometryReader { geometry in
-                    lyricContent(candidate, size: geometry.size)
+                VStack(spacing: 2) {
+                    if versions.selectionRejected {
+                        Label("Lyrics Match Disputed", systemImage: "exclamationmark.triangle")
+                            .font(.caption.weight(.semibold))
+                    }
+                    GeometryReader { geometry in
+                        lyricContent(candidate, size: geometry.size)
+                    }
                 }
+                .onAppear { versions.beginReading() }
             } else if player.current.map({ library.instrumentalSongs[$0.id] != nil }) == true {
                 Label("Instrumental", systemImage: "music.note")
             } else if versions.searching {
                 ProgressView("Searching for Lyrics")
+            } else if !versions.candidates.isEmpty {
+                Label("Lyrics Found, Match Unconfirmed", systemImage: "questionmark.bubble")
+            } else if versions.results.contains(where: { $0.state == .rateLimited }) {
+                Label("Source Rate Limited", systemImage: "clock")
+            } else if versions.results.contains(where: {
+                [.failed, .timedOut, .queueExpired, .budgetExhausted, .dns, .network, .httpClient, .httpServer, .invalid].contains($0.state)
+            }) {
+                Label("Lyrics Search Unavailable", systemImage: "exclamationmark.bubble")
             } else {
                 Label("No Lyrics", systemImage: "quote.bubble")
             }
@@ -97,20 +113,12 @@ struct ImmersiveLyricDisplay: View {
             switch candidate.lyrics {
             case .synced(let lines): synced(lines, extras: extras, size: size)
             case .plain:
-                ScrollView {
-                    LazyVStack(spacing: min(profile.lineSpacing, size.height * 0.05)) {
-                        ForEach(lines, id: \.id) { row in
-                            lyricRow(row, extra: extras[row.id], current: true, distance: 0, hasDuet: false,
-                                     available: size, height: size.height - 8)
-                                .contentShape(Rectangle())
-                                .onTapGesture { if !lyricsScrolling { onControlsTap() } }
-                        }
-                    }
-                }
-                .scrollDisabled(!profile.manualScroll)
-                .onScrollPhaseChange { _, next in
-                    lyricsScrolling = next == .interacting || next == .decelerating
-                }
+                ImmersivePlainLyrics(rows: lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map {
+                    let line = presentedLine($0, extra: extras[$0.id])
+                    return .init(id: $0.id, original: line.original.text, translation: line.translation)
+                }, style: style, profile: profile, viewport: size, onControlsTap: onControlsTap,
+                                      readingRow: $plainReadingRow)
+                .id(candidate.songID + ":" + candidate.id.cacheNamespace)
             }
         }
     }
@@ -328,6 +336,127 @@ struct ImmersiveLyricDisplay: View {
         let previous = (profile.visibleLines - 1) / 2
         let lower = max(0, start - previous)
         return lower..<min(lines.count, max(current + 1, lower + profile.visibleLines))
+    }
+}
+
+private struct ImmersivePlainLyrics: View {
+    struct Row: Identifiable {
+        let id: Int
+        let original: String
+        let translation: String?
+    }
+
+    let rows: [Row]
+    let style: LyricsStyle
+    let profile: ImmersiveProfile
+    let viewport: CGSize
+    let onControlsTap: () -> Void
+    @Binding var readingRow: Int?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var phase = ScrollPhase.idle
+    @State private var firstHeight: CGFloat = 0
+    @State private var lastHeight: CGFloat = 0
+
+    private var pitch: CGFloat {
+        max(style.fontSize * 1.12, viewport.height / CGFloat(profile.plainVisibleLines))
+    }
+
+    private struct ReadingTarget: ScrollTargetBehavior {
+        let snaps: Bool
+        func updateTarget(_ target: inout ScrollTarget, context: TargetContext) {
+            if snaps {
+                ViewAlignedScrollTargetBehavior(limitBehavior: .never, anchor: .center)
+                    .updateTarget(&target, context: context)
+            }
+        }
+    }
+
+    var body: some View {
+        let spacing = min(profile.lineSpacing, pitch * 0.22)
+        let rowHeight = max(1, pitch - spacing)
+        let center = viewport.height * 0.5
+        let step = pitch
+        let fade = profile.plainFade
+        let edge = Double((profile.plainVisibleLines - 1) / 2)
+        let viewportCoordinates = "immersive.plain.viewport"
+        return ScrollView {
+            LazyVStack(alignment: profile.alignment.horizontal, spacing: spacing) {
+                ForEach(rows) { row in
+                    VStack(alignment: profile.alignment.horizontal, spacing: profile.translationSpacing) {
+                        Text(verbatim: row.original)
+                            .font(.system(size: style.fontSize, weight: .bold))
+                        if let translation = row.translation {
+                            Text(verbatim: translation)
+                                .font(.system(size: style.translationFontSize, weight: .semibold))
+                        }
+                    }
+                    .multilineTextAlignment(profile.alignment.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: rowHeight)
+                    .padding(.horizontal, 8)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if row.id == rows.first?.id { firstHeight = height }
+                        if row.id == rows.last?.id { lastHeight = height }
+                    }
+                    .visualEffect { content, geometry in
+                        let rowCenter = geometry.frame(in: .named(viewportCoordinates)).midY
+                        let distance = Double(abs(rowCenter - center) / step)
+                        let core = 1 - 0.15 * min(1, distance)
+                        let falloff = max(0, distance - 1) / max(1, edge - 1)
+                        return content.opacity(fade ? max(0.08, core - 0.60 * falloff) : 1)
+                    }
+                    .accessibilityIdentifier("immersive.plain.row.\(row.id)")
+                }
+            }
+            .scrollTargetLayout()
+            .background {
+                PlainReadingBounce(enabled: profile.plainBounce && !reduceMotion)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentMargins(.top, max(0, center - max(firstHeight, rowHeight) / 2), for: .scrollContent)
+        .contentMargins(.bottom, max(0, center - max(lastHeight, rowHeight) / 2), for: .scrollContent)
+        .scrollPosition(id: $readingRow, anchor: .center)
+        .scrollTargetBehavior(ReadingTarget(snaps: profile.plainSnap))
+        .scrollIndicators(.hidden)
+        .onScrollPhaseChange { _, next in phase = next }
+        .contentShape(Rectangle())
+        .onTapGesture { if phase == .idle { onControlsTap() } }
+        .accessibilityIdentifier("immersive.plain.transcript")
+        // Anchor the focus to the visible viewport, outside the scrolling content margins.
+        .coordinateSpace(name: viewportCoordinates)
+    }
+}
+
+private struct PlainReadingBounce: UIViewRepresentable {
+    let enabled: Bool
+
+    func makeUIView(context: Context) -> Probe { Probe() }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.enabled = enabled
+        view.apply()
+    }
+
+    final class Probe: UIView {
+        var enabled = true
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            var ancestor = superview
+            while let parent = ancestor {
+                if let scroll = parent as? UIScrollView {
+                    scroll.bounces = enabled
+                    scroll.alwaysBounceVertical = enabled
+                    return
+                }
+                ancestor = parent.superview
+            }
+        }
     }
 }
 

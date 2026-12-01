@@ -78,6 +78,19 @@ enum ImmersiveBackground: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum ImmersiveSpectrumLayout: String, CaseIterable, Identifiable, Codable {
+    case separate, backdrop, full, custom
+    var id: Self { self }
+    var title: LocalizedStringKey {
+        switch self {
+        case .separate: "Lyrics Above Spectrum"
+        case .backdrop: "Spectrum Behind Lyrics"
+        case .full: "Full-Screen Spectrum"
+        case .custom: "Custom Placement"
+        }
+    }
+}
+
 enum ImmersiveCover: String, CaseIterable, Identifiable, Codable {
     case square, record, glass
     var id: Self { self }
@@ -196,13 +209,15 @@ struct ImmersiveVisualizationOptions: Codable, Equatable {
 }
 
 enum ImmersiveSpectrumTint: String, CaseIterable, Identifiable, Codable {
-    case fixed, album, gradient
+    case fixed, album, gradient, height, highContrast
     var id: Self { self }
     var title: LocalizedStringKey {
         switch self {
         case .fixed: "Custom Color"
         case .album: "Album Colors"
         case .gradient: "Album Gradient"
+        case .height: "Height Gradient"
+        case .highContrast: "High Contrast"
         }
     }
 }
@@ -256,6 +271,10 @@ struct ImmersiveProfile: Codable, Equatable {
     var translationSpacing = 8.0
     /// Zero is the full scrollable transcript.
     var visibleLines = 3
+    var plainVisibleLines = 5
+    var plainFade = true
+    var plainSnap = true
+    var plainBounce = true
     var alignment = ImmersiveAlignment.leading
     var words = true
     var fadeNeighbors = true
@@ -271,6 +290,9 @@ struct ImmersiveProfile: Codable, Equatable {
     var showsSong = true
     var spectrumEnabled = false
     var spectrum = ImmersiveSpectrum.bars
+    var spectrumLayout = ImmersiveSpectrumLayout.custom
+    var backdropOpacity = 0.32
+    var passiveProgress = true
     var spectrumPlacement = ImmersivePlacement.bottom
     var lyricsPlacement = ImmersivePlacement.bottom
     var sensitivity = 0.65
@@ -331,9 +353,11 @@ struct ImmersiveProfile: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case originalSize, translationSize, lineSpacing, translationSpacing, visibleLines
+        case plainVisibleLines, plainFade, plainSnap, plainBounce
         case alignment, words, fadeNeighbors, translation, autoFollow
         case manualScroll, lyricsInteraction, artwork, coverStyle, artworkSize
         case artworkBeforeLyrics, lyricsFraction, showsSong, spectrumEnabled, spectrum
+        case spectrumLayout, backdropOpacity, passiveProgress
         case spectrumPlacement, lyricsPlacement, sensitivity, amplitude, smoothness
         case bands, gap, visualWidth, spectrumAlignment, reverseBands
         case bilateralBands, ringRadius, spectrumOpacity, spectrumTint, spectrumColor
@@ -361,6 +385,10 @@ struct ImmersiveProfile: Codable, Equatable {
         lineSpacing = value(.lineSpacing, defaults.lineSpacing)
         translationSpacing = value(.translationSpacing, defaults.translationSpacing)
         visibleLines = value(.visibleLines, defaults.visibleLines)
+        plainVisibleLines = value(.plainVisibleLines, defaults.plainVisibleLines)
+        plainFade = value(.plainFade, defaults.plainFade)
+        plainSnap = value(.plainSnap, defaults.plainSnap)
+        plainBounce = value(.plainBounce, defaults.plainBounce)
         alignment = value(.alignment, defaults.alignment)
         words = value(.words, defaults.words)
         fadeNeighbors = value(.fadeNeighbors, defaults.fadeNeighbors)
@@ -377,6 +405,9 @@ struct ImmersiveProfile: Codable, Equatable {
         showsSong = value(.showsSong, defaults.showsSong)
         spectrumEnabled = value(.spectrumEnabled, defaults.spectrumEnabled)
         spectrum = value(.spectrum, defaults.spectrum)
+        spectrumLayout = value(.spectrumLayout, .custom)
+        backdropOpacity = value(.backdropOpacity, defaults.backdropOpacity)
+        passiveProgress = value(.passiveProgress, defaults.passiveProgress)
         spectrumPlacement = value(.spectrumPlacement, defaults.spectrumPlacement)
         lyricsPlacement = value(.lyricsPlacement, defaults.lyricsPlacement)
         sensitivity = value(.sensitivity, defaults.sensitivity)
@@ -431,6 +462,7 @@ struct ImmersiveProfile: Codable, Equatable {
             profile.originalSize = 37
         case .spectrum:
             profile.spectrumEnabled = true
+            profile.spectrumLayout = .separate
             profile.spectrumPlacement = .top
             profile.artwork = false
             profile.visibleLines = 1
@@ -466,6 +498,8 @@ struct ImmersiveProfile: Codable, Equatable {
         backgroundBrightness = safe(backgroundBrightness, 0.1...1, 0.65)
         backgroundBlur = safe(backgroundBlur, 4...65, 32)
         if ![0, 1, 2, 3, 5].contains(visibleLines) { visibleLines = 3 }
+        if ![3, 5, 7].contains(plainVisibleLines) { plainVisibleLines = 5 }
+        backdropOpacity = safe(backdropOpacity, 0.10...0.50, 0.32)
         if bands != 0 && !AudioVisualizationDisplay.densities.contains(bands) { bands = 0 }
         if ![0, 30, 60, 80, 120].contains(fps) { fps = 0 }
         columnsWeight = safe(columnsWeight, 0.2...1, 0.8)
@@ -487,7 +521,7 @@ struct ImmersivePreferences: Codable, Equatable {
     var performance = ImmersivePerformance.balanced
     private var profiles: [String: ImmersiveProfile] = [:]
     // Version 1 did not store a schema or per-field defaults.
-    private var schemaVersion = 3
+    private var schemaVersion = 4
 
     private enum CodingKeys: String, CodingKey {
         case last, automaticLandscape, keepScreenAwake, customBrightness, brightness, performance, profiles, schemaVersion

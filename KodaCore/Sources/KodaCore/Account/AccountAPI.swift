@@ -88,11 +88,13 @@ extension YouTubeMusic {
     /// Browsing can retain known remote cards when a new service renderer or a late
     /// page failure prevents a complete directory. This is never used for writes,
     /// read-back, or authoritative account synchronization.
-    public func libraryPlaylistCatalog() async throws -> CloudPlaylistCatalogResult {
-        try await CloudPlaylistCatalogLoader.load(retryNetworkError: true) { continuation in
+    public func libraryPlaylistCatalog(
+        onProgress: @Sendable (CloudPlaylistCatalogDiagnostics) async -> Void = { _ in }
+    ) async throws -> CloudPlaylistCatalogResult {
+        try await CloudPlaylistCatalogLoader.load(retryNetworkError: true, onProgress: onProgress) { continuation in
             let payload: [String: Any] = if let continuation { ["continuation": continuation] }
                 else { ["browseId": "FEmusic_liked_playlists"] }
-            let root = try await api.music("browse", payload, signing: .required)
+            let root = try await api.music("browse", payload, signing: .required, catalogDiagnostics: true)
             return AccountPages.playlistCatalogPage(root)
         }
     }

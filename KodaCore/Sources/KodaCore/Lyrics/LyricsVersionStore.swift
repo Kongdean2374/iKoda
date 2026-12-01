@@ -120,7 +120,8 @@ public actor LyricsVersionStore {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
         let results = value.results.map { item in
             LyricsSourceResult(source: item.source, name: item.name, state: item.state,
-                               candidates: item.candidates.map { $0.withMeasuredTiming() })
+                               candidates: item.candidates.map { $0.withMeasuredTiming() },
+                               retryAt: item.retryAt, diagnostics: item.diagnostics)
         }
         return Catalogue(results: results, fetchedAt: value.fetchedAt)
     }
@@ -128,31 +129,33 @@ public actor LyricsVersionStore {
     public func cache(_ value: Catalogue, key: String, ticket: UUID? = nil, expectedSources: Set<String> = []) {
         guard ticket == nil || ticket == cacheGeneration else { return }
         guard !Task.isCancelled else { return }
-        // Keep usable candidates from a provider that subsequently timed out
-        // or entered cooldown. The next lookup rechecks its live status.
-        let incoming = value.results.compactMap { result -> LyricsSourceResult? in
-            guard !result.candidates.isEmpty else { return nil }
-            return LyricsSourceResult(source: result.source, name: result.name, state: .found,
-                                      candidates: result.candidates)
+        // Persist usable candidates separately from failure-only states. Partial
+        // success can supply displayed lyrics, but it does not finish a search.
+        let incoming = value.results.filter {
+            !$0.candidates.isEmpty || $0.state == .empty
         }
         let file = location(cache, key)
         let existing: Catalogue? = load(file, limit: maximumRecordBytes)
         guard existing.map({ $0.fetchedAt <= value.fetchedAt }) ?? true else { return }
-        if incoming.isEmpty {
+        if !incoming.contains(where: { !$0.candidates.isEmpty }) {
             guard value.confirmsMissing(sources: expectedSources),
                   existing?.results.contains(where: { !$0.candidates.isEmpty }) != true else { return }
             try? persist(value, to: file, limit: min(maximumBytes, maximumRecordBytes))
             trimCache()
             return
         }
-        var results = existing?.results.filter { $0.state == .found } ?? []
+        var results = existing?.results.filter { !$0.candidates.isEmpty || $0.state == .empty } ?? []
         for result in incoming {
             guard let index = results.firstIndex(where: { $0.source == result.source }) else {
                 results.append(result)
                 continue
             }
-            results[index] = .init(source: result.source, name: result.name, state: .found,
-                                   candidates: result.candidates + results[index].candidates)
+            if result.candidates.isEmpty, !results[index].candidates.isEmpty { continue }
+            let combined = result.candidates + results[index].candidates
+            let terminal = result.state == .found && result.diagnostics?.completedAt == nil
+                && result.diagnostics?.startedAt != nil ? .partial : result.state
+            results[index] = .init(source: result.source, name: result.name, state: terminal,
+                                   candidates: combined, retryAt: result.retryAt, diagnostics: result.diagnostics)
         }
         let bounded = Catalogue(results: results, fetchedAt: value.fetchedAt)
         try? persist(bounded, to: file, limit: min(maximumBytes, maximumRecordBytes))

@@ -485,7 +485,15 @@ struct PlayerPlaylistLoadingTests {
         switch action {
         case "pause": h.player.pause()
         case "cancel": h.player.cancelPlaylistLoading()
-        case "new-selection": h.player.play(songs(700..<703))
+        case "new-selection":
+            // The new song's independent audio request must not enter the
+            // failure ledger while this test checks the cancelled metadata task.
+            h.player.audioSessionActivator = { true }
+            h.player.streamLoader = { _, _ in
+                try await Task.sleep(for: .seconds(60))
+                throw CancellationError()
+            }
+            h.player.play(songs(700..<703))
         case "deep-sleep": h.player.finishPlaybackSession()
         default: Issue.record("Unhandled test action")
         }

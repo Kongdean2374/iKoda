@@ -20,7 +20,7 @@ struct KodaUITestFixture: View {
     @State private var accountSync: UITestAccountSyncBoundary?
 
     private enum FixtureSheet: String, Identifiable {
-        case selection, merge, cloudCreate, catcher, flow
+        case selection, merge, cloudCreate, catcher, flow, settings
         var id: Self { self }
     }
 
@@ -80,6 +80,10 @@ struct KodaUITestFixture: View {
                 .accessibilityIdentifier("fixture.sleep")
                 NavigationLink { HomeView() } label: { Text(verbatim: "Cloud home") }
                     .accessibilityIdentifier("fixture.home")
+                if testsCatalogDiagnostics {
+                    Button { sheet = .settings } label: { Text(verbatim: "Open Settings") }
+                        .accessibilityIdentifier("fixture.settings")
+                }
                 NavigationLink { LibraryView() } label: { Text(verbatim: "Cloud library") }
                     .accessibilityIdentifier("fixture.library")
                 if let accountSync {
@@ -168,6 +172,8 @@ struct KodaUITestFixture: View {
                     PlaylistMergeView()
                 case .cloudCreate:
                     CloudPlaylistCreateView(songs: Array(songs.prefix(1)))
+                case .settings:
+                    SettingsView()
                 case .catcher:
                     if let song = songs.first {
                         MusicCatcherView(provider: recognizer(for: song), search: { _ in songs }) { _ in }
@@ -271,6 +277,17 @@ struct KodaUITestFixture: View {
             app.settings.immersive[.spectrum].bands = 0
             demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true, wideband: true) }.value
         }
+        let plainReadingArgument = "-KodaUITestPlainReading="
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(plainReadingArgument) }),
+           let lineCount = Int(argument.dropFirst(plainReadingArgument.count)), (1...100).contains(lineCount) {
+            app.settings.immersive.last = .spectrum
+            app.settings.immersive[.spectrum].autoHide = 0
+            app.settings.immersive[.spectrum].originalSize = 24
+            app.settings.immersive[.spectrum].manualScroll = false
+            app.settings.immersive[.spectrum].lyricsInteraction = .singleTap
+            app.settings.immersive[.spectrum].artwork = false
+            app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, plainLines: lineCount)
+        }
         if ProcessInfo.processInfo.arguments.contains("-KodaUITestImmersiveLock") {
             // Exercise the lock's five-second timer independently of the
             // optional timer for hiding unlocked transport controls.
@@ -320,6 +337,10 @@ struct KodaUITestFixture: View {
                 cookies: YouTubeCookies(header: "SID=ui-fixture; SAPISID=ui-fixture")))
         }
         let catalogFailure = ProcessInfo.processInfo.arguments.contains("-KodaUITestCatalogFailure")
+        let catalogReader = UITestCatalogDiagnosticsReader(playlists: snapshots.map(\.playlist))
+        let detailedReader: (@Sendable () async throws -> CloudPlaylistCatalogResult)?
+        if testsCatalogDiagnostics { detailedReader = { try await catalogReader.read() } }
+        else { detailedReader = nil }
         let unavailableCatalog: @Sendable () async throws -> [PlaylistSummary] = {
             throw URLError(.notConnectedToInternet)
         }
@@ -338,13 +359,17 @@ struct KodaUITestFixture: View {
         }
         app.cloudPlaylists.installUITestData(catalog: snapshots.map(\.playlist), snapshots: snapshots,
             transport: transport, like: { $0 },
-            catalogReader: catalogFailure ? unavailableCatalog : nil)
-        if catalogFailure { await app.cloudPlaylists.refresh(force: true) }
+            catalogReader: catalogFailure ? unavailableCatalog : nil, catalogResultReader: detailedReader)
+        if catalogFailure || testsCatalogDiagnostics { await app.cloudPlaylists.refresh(force: true) }
         prepared = true
     }
 
     private var testsQueueRestoration: Bool {
         ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("-KodaUITestQueueSession=") }
+    }
+
+    private var testsCatalogDiagnostics: Bool {
+        ProcessInfo.processInfo.arguments.contains("-KodaUITestCatalogDiagnostics")
     }
 
     private var queueRestorationFixture: some View {
@@ -438,6 +463,26 @@ struct KodaUITestFixture: View {
         if arguments.contains("-KodaUITestRecognitionWaiting") { return UITestMusicRecognizer(.waiting) }
         if arguments.contains("-KodaUITestRecognitionNoMatch") { return UITestMusicRecognizer(.noMatch) }
         return UITestMusicRecognizer(.match(.init(title: song.title, artist: song.artistLine, duration: song.duration)))
+    }
+}
+
+private actor UITestCatalogDiagnosticsReader {
+    let playlists: [PlaylistSummary]
+    private var reads = 0
+
+    init(playlists: [PlaylistSummary]) { self.playlists = playlists }
+
+    func read() async throws -> CloudPlaylistCatalogResult {
+        reads += 1
+        if reads == 1 { throw URLError(.notConnectedToInternet) }
+        let attempt = reads
+        try await Task.sleep(for: .seconds(attempt == 2 ? 4 : 8))
+        if attempt == 2 {
+            var diagnostics = CloudPlaylistCatalogDiagnostics(successfulPages: 1)
+            diagnostics.recordFailure(MusicError.badResponse(503), page: 2)
+            return .init(playlists: Array(playlists.prefix(1)), issues: [.pageRequestFailed], diagnostics: diagnostics)
+        }
+        return .init(playlists: playlists, diagnostics: .init(successfulPages: 2))
     }
 }
 #endif

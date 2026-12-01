@@ -11,12 +11,13 @@ struct ImmersiveSettingsView: View {
     @State private var page: Page?
 
     private enum Page: String, Identifiable, CaseIterable {
-        case layout, lyrics, spectrum, spectrumAdvanced, appearance, playback, performance, diagnostics
+        case layout, lyrics, plainLyrics, spectrum, spectrumAdvanced, appearance, playback, performance, diagnostics
         var id: Self { self }
         var title: LocalizedStringKey {
             switch self {
             case .layout: "Layout and Placement"
             case .lyrics: "Lyrics Display"
+            case .plainLyrics: "Plain Lyrics Reading"
             case .spectrum: "Audio Visualization"
             case .spectrumAdvanced: "Advanced Visualization"
             case .appearance: "Background and Appearance"
@@ -29,6 +30,7 @@ struct ImmersiveSettingsView: View {
             switch self {
             case .layout: "rectangle.split.2x1"
             case .lyrics: "quote.bubble"
+            case .plainLyrics: "text.aligncenter"
             case .spectrum: "waveform"
             case .spectrumAdvanced: "slider.horizontal.3"
             case .appearance: "paintpalette"
@@ -214,8 +216,16 @@ struct ImmersiveSettingsView: View {
                         }
                     }
                     if profile.spectrumEnabled && settings.immersive.last == .spectrum {
-                        Picker("Lyrics Position", selection: lyricsPosition) {
-                            ForEach([ImmersivePlacement.top, .bottom, .left, .right]) { Text($0.title).tag($0) }
+                        Picker("Spectrum Layout", selection: setting(\.spectrumLayout)) {
+                            ForEach(ImmersiveSpectrumLayout.allCases) { Text($0.title).tag($0) }
+                        }
+                        if profile.spectrumLayout == .custom {
+                            Picker("Lyrics Position", selection: lyricsPosition) {
+                                ForEach([ImmersivePlacement.top, .bottom, .left, .right]) { Text($0.title).tag($0) }
+                            }
+                        }
+                        if profile.spectrumLayout == .backdrop {
+                            slider("Background Spectrum Intensity", \.backdropOpacity, 0.10...0.50)
                         }
                     }
                 }
@@ -253,6 +263,21 @@ struct ImmersiveSettingsView: View {
                         Text("A single tap on timed lyrics changes the playback position.").font(.footnote).foregroundStyle(.secondary)
                     }
                     ColorPicker("Lyrics Color", selection: setting(\.lyricColor.bindingColor), supportsOpacity: false)
+                    Button("Plain Lyrics Reading", systemImage: "text.aligncenter") { self.page = .plainLyrics }
+                }
+        case .plainLyrics:
+                Section("Plain Lyrics Reading") {
+                    Picker("Reading Window", selection: setting(\.plainVisibleLines)) {
+                        ForEach([3, 5, 7], id: \.self) { Text($0.formatted()).tag($0) }
+                    }
+                    Toggle("Fade Reading Edges", isOn: setting(\.plainFade))
+                    Toggle("Snap to Nearest Line", isOn: setting(\.plainSnap))
+                    Toggle("Reading Edge Bounce", isOn: setting(\.plainBounce))
+                    slider("Lyrics Text Size", \.originalSize, 20...80, step: 1)
+                    slider("Lyrics Line Spacing", \.lineSpacing, 0...32, step: 1)
+                    Picker("Lyrics Alignment", selection: setting(\.alignment)) {
+                        ForEach(ImmersiveAlignment.allCases) { Text($0.title).tag($0) }
+                    }
                 }
         case .spectrum:
             Section("Audio Visualization") {
@@ -278,7 +303,8 @@ struct ImmersiveSettingsView: View {
                     Picker("Visualization Color Style", selection: setting(\.spectrumTint)) {
                         ForEach(ImmersiveSpectrumTint.allCases) { Text($0.title).tag($0) }
                     }
-                    if profile.spectrumTint != .album && !(profile.spectrum == .led && profile.visualization.classicLED) {
+                    if profile.spectrumTint != .album && profile.spectrumTint != .highContrast
+                        && !(profile.spectrum == .led && profile.visualization.classicLED) {
                         ColorPicker("Visualization Color", selection: setting(\.spectrumColor.bindingColor), supportsOpacity: false)
                     }
                     Button("Advanced Visualization", systemImage: "slider.horizontal.3") { self.page = .spectrumAdvanced }
@@ -308,6 +334,7 @@ struct ImmersiveSettingsView: View {
                         ForEach([3, 5, 10], id: \.self) { seconds in Text("\(seconds) Seconds").tag(seconds) }
                     }
                     Toggle("Controls at Top", isOn: setting(\.controlsOnTop))
+                    Toggle("Show Progress When Controls Are Hidden", isOn: setting(\.passiveProgress))
                     Toggle("Show Volume", isOn: setting(\.volume))
                     Toggle("Show AirPlay", isOn: setting(\.airPlay))
                     Toggle("Show Favorite", isOn: setting(\.favorite))

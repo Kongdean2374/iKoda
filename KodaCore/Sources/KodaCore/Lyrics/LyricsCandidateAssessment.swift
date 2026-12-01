@@ -89,7 +89,7 @@ public struct LyricTimingQuality: Codable, Equatable, Sendable {
 
 public struct LyricsCandidateAssessment: Equatable, Sendable {
     public enum Content: Equatable, Sendable {
-        case unconfirmed, textAgrees, verified, differentRecording, conflict
+        case unconfirmed, textAgrees, verified, differentRecording, conflict, disputed
     }
     public let timing: LyricTimingQuality
     public var content: Content = .unconfirmed
@@ -99,7 +99,7 @@ public struct LyricsCandidateAssessment: Equatable, Sendable {
     public var independentSources = 0
 
     public var excludesAutomaticSelection: Bool {
-        timing.invalidTimes > 0 || content == .conflict || content == .differentRecording
+        timing.invalidTimes > 0 || content == .conflict || content == .differentRecording || content == .disputed
     }
 }
 
@@ -136,10 +136,24 @@ public enum LyricsCandidateEvaluator {
 
     private static func evaluate(_ candidates: [LyricsCandidate], pairs: inout [String: Comparison])
         -> [LyricsCandidate.Identity: LyricsCandidateAssessment] {
-        var counts: [String: Int] = [:]
-        let candidates = Array(candidates.filter {
-            counts[$0.id.source, default: 0] += 1
-            return counts[$0.id.source, default: 0] <= 8
+        var seen = Set<LyricsCandidate.Identity>()
+        let ordered = candidates.sorted {
+            let leftConflict = $0.match.confidence == .conflict || $0.timing.invalidTimes > 0
+            let rightConflict = $1.match.confidence == .conflict || $1.timing.invalidTimes > 0
+            if leftConflict != rightConflict { return !leftConflict }
+            if $0.match.identityScore != $1.match.identityScore { return $0.match.identityScore > $1.match.identityScore }
+            if $0.timing.grade != $1.timing.grade { return $0.timing.grade > $1.timing.grade }
+            return $0.id.cacheNamespace < $1.id.cacheNamespace
+        }.filter { seen.insert($0.id).inserted }
+        let bySource = Dictionary(grouping: ordered, by: \.id.source)
+        let sources = ordered.compactMap { candidate in
+            bySource[candidate.id.source]?.first?.id == candidate.id ? candidate.id.source : nil
+        }
+        let candidates = Array((0..<8).lazy.flatMap { index in
+            sources.compactMap { source -> LyricsCandidate? in
+                guard let entries = bySource[source], entries.indices.contains(index) else { return nil }
+                return entries[index]
+            }
         }.prefix(maximumCandidates))
         var output: [LyricsCandidate.Identity: LyricsCandidateAssessment] = [:]
         var profiles: [String: LyricsVerificationText] = [:]
@@ -149,9 +163,7 @@ public enum LyricsCandidateEvaluator {
             output[candidate.id] = .init(timing: candidate.timing)
         }
         let ranked = candidates.filter {
-            [.medium, .high].contains($0.match.confidence)
-                && $0.match.evidence.contains(.title) && $0.match.evidence.contains(.artist)
-                && $0.timing.invalidTimes == 0
+            LyricsVersionSelection.isTrusted($0, assessment: nil)
         }.sorted { $0.match.identityScore > $1.match.identityScore }
         var known = Set<String>()
         let anchors = ranked.filter { candidate in
@@ -164,6 +176,8 @@ public enum LyricsCandidateEvaluator {
             guard let origin = verificationOrigin(candidate), let profile = profiles[candidate.id.fingerprint],
                   profile.canCompare, var assessed = output[candidate.id] else { continue }
             var agreements = Set<String>()
+            var textAgreements = Set<String>()
+            var contradictions = Set<String>()
             var resultRank = 0
             for anchor in anchors where anchor.id != candidate.id {
                 guard let otherOrigin = verificationOrigin(anchor), otherOrigin != origin,
@@ -197,12 +211,15 @@ public enum LyricsCandidateEvaluator {
                 } else if sameWords && (recordingConflict || temporal == false) {
                     content = .differentRecording
                     rank = 2
+                    contradictions.insert(otherOrigin)
                 } else if sameWords {
                     content = .textAgrees
                     rank = 3
+                    textAgreements.insert(otherOrigin)
                 } else if similarity < 0.74 || !comparison.negationsAgree {
                     content = .conflict
                     rank = 1
+                    contradictions.insert(otherOrigin)
                 } else { continue }
                 if rank > resultRank || (rank == resultRank && similarity > (assessed.similarity ?? 0)) {
                     resultRank = rank
@@ -212,7 +229,12 @@ public enum LyricsCandidateEvaluator {
                     assessed.completeness = completeness
                 }
             }
-            assessed.independentSources = agreements.count
+            if !contradictions.isEmpty, !agreements.isEmpty || !textAgreements.isEmpty {
+                assessed.content = .disputed
+            } else if !contradictions.isEmpty {
+                assessed.content = resultRank == 2 ? .differentRecording : .conflict
+            }
+            assessed.independentSources = agreements.union(textAgreements).count
             output[candidate.id] = assessed
         }
         return output
@@ -264,10 +286,21 @@ private struct LyricsVerificationText {
         var rows: [Row] = []
         var sequence: [String] = []
         var exceeded = false
+        let scriptSample = input.prefix(224).map { String($0.0.prefix(80)) }.joined(separator: " ")
+        let compareChineseScripts = scriptSample.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) }
+            && !scriptSample.unicodeScalars.contains { scalar in
+                (0x3040...0x30FF).contains(scalar.value) || (0xAC00...0xD7AF).contains(scalar.value)
+            }
         for (text, time) in input {
             // A limit also rejects a prefix-only comparison for oversized files.
             guard rows.count < 224, text.utf8.count <= 4096 else { exceeded = true; break }
-            let words = Self.tokens(text)
+            // Only normalize intact Han-script rows for comparison. Mixed rows,
+            // Japanese, and Korean retain their original tokens.
+            let hanOnly = compareChineseScripts && !text.unicodeScalars.contains {
+                $0.properties.isAlphabetic && !(0x3400...0x9FFF).contains($0.value)
+                    && !(0x20000...0x323AF).contains($0.value)
+            }
+            let words = Self.tokens(hanOnly ? TraditionalChineseLyrics.convert(text) : text)
             guard !words.isEmpty else { continue }
             guard sequence.count + words.count <= 1800 else { exceeded = true; break }
             rows.append(.init(tokens: words, offset: sequence.count, time: time))
@@ -296,6 +329,7 @@ private struct LyricsVerificationText {
         for character in normalized {
             let cjk = character.unicodeScalars.contains { scalar in
                 (0x3040...0x30FF).contains(scalar.value) || (0x3400...0x9FFF).contains(scalar.value)
+                    || (0x20000...0x323AF).contains(scalar.value)
                     || (0xAC00...0xD7AF).contains(scalar.value)
             }
             if cjk { flush(); tokens.append(String(character)) }

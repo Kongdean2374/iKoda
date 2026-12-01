@@ -317,14 +317,25 @@ private final class SpectrumPainter {
             func brighten(_ base: UIColor) -> UIColor {
                 var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
                 guard base.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha) else { return base }
-                return UIColor(hue: hue, saturation: max(0.24, saturation), brightness: max(0.74, brightness), alpha: alpha)
+                return UIColor(hue: hue, saturation: max(0.35, saturation), brightness: max(0.91, brightness), alpha: alpha)
             }
             let custom = UIColor(key.custom.color)
             let vivid = brighten(custom)
             let album = brighten(key.album)
-            color = (key.mode == .album ? album : custom).cgColor
-            gradient = key.mode == .gradient ? CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [vivid.cgColor, album.cgColor] as CFArray, locations: [0, 1]) : nil
+            let accent: UIColor = switch key.mode {
+            case .album, .gradient: album
+            case .height: vivid
+            case .fixed: custom
+            case .highContrast: .white
+            }
+            color = accent.cgColor
+            let gradientColors: [CGColor] = switch key.mode {
+            case .gradient: [vivid.cgColor, album.cgColor]
+            case .height: [vivid.withAlphaComponent(0.62).cgColor, UIColor.white.cgColor]
+            case .fixed, .album, .highContrast: []
+            }
+            gradient = gradientColors.isEmpty ? nil : CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: gradientColors as CFArray, locations: [0, 1])
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
             var redB: CGFloat = 0, greenB: CGFloat = 0, blueB: CGFloat = 0, alphaB: CGFloat = 0
             if key.mode == .gradient, vivid.getRed(&red, green: &green, blue: &blue, alpha: &alpha),
@@ -866,8 +877,15 @@ struct ImmersiveVisualizationDiagnosticsSection: View {
                 result.lengths.map { millisecond(Double($0) / max(1, position?.sampleRate ?? 1)) }.joined(separator: " / ")
             } ?? none),
             .init(String(localized: "Frequency Range"), spectrum.map { "20–\(number($0.maximumHz)) Hz" } ?? none),
-            .init(String(localized: "Spectral Bands with Bin Evidence"), spectrum.map { "\($0.bands.count - $0.interpolated)" } ?? none),
+            .init(String(localized: "Spectral Bands with Bin Evidence"), spectrum.map {
+                "\($0.bands.count - $0.interpolated - $0.unresolved)"
+            } ?? none),
             .init(String(localized: "Interpolated Analysis Bands"), spectrum.map { "\($0.interpolated)" } ?? none),
+            .init(String(localized: "Bands Below FFT Resolution"), spectrum.map { "\($0.unresolved)" } ?? none),
+            .init(String(localized: "Strongest Measured Bass Bin"), spectrum?.strongestMeasuredBassHz.map { number($0) + " Hz" } ?? none),
+            .init(String(localized: "Strongest Measured Bass Level"), spectrum?.strongestMeasuredBassAmplitude.map {
+                number(Double(AudioVisualizationDisplay.decibels(amplitude: $0))) + " dBFS"
+            } ?? none),
             .init(String(localized: "Display Columns"), draw.map { "\($0.columns)" } ?? none),
             .init(String(localized: "Low Energy Columns"), draw.map { "\($0.lowEnergy)" } ?? none),
             .init(String(localized: "Unmapped Bands"), spectrum.map { result in

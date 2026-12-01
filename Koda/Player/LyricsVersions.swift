@@ -18,7 +18,11 @@ final class LyricsVersions {
     @ObservationIgnored private let evaluator = LyricsCandidateEvaluator.Cache()
     @ObservationIgnored private var assessmentTask: Task<Void, Never>?
     @ObservationIgnored private var assessmentGeneration = UUID()
-    @ObservationIgnored private var assessedIDs: [LyricsCandidate.Identity] = []
+    @ObservationIgnored private var assessedIDs: [LyricsCandidate.EvaluationIdentity] = []
+    @ObservationIgnored private var selection = LyricsVersionSelection()
+    @ObservationIgnored private var catalogueFinished = false
+    private(set) var selectionRejected = false
+    private(set) var selectionPhase = LyricsVersionSelection.Phase.provisional
     private(set) var originalLookupSeconds: TimeInterval?
     private(set) var originalCacheUse: LyricCacheUse = .unchecked
     private(set) var profileScope = UUID()
@@ -87,7 +91,12 @@ final class LyricsVersions {
     }
     var candidates: [LyricsCandidate] { results.flatMap(\.candidates) }
     var recommendation: LyricsCandidate? {
-        LyricsVersionSelection.recommended(candidates, allowLowConfidence: true, assessments: assessments)
+        LyricsVersionSelection.recommended(candidates, assessments: assessments)
+    }
+
+    func beginReading() {
+        selection.beginReading()
+        selectionPhase = selection.phase
     }
 
     func setProfile(_ directory: URL, replacingSession: Bool = false) {
@@ -133,12 +142,16 @@ final class LyricsVersions {
         preference = .init()
         originalLookupSeconds = nil
         originalCacheUse = .unchecked
+        selection = .init()
+        selectionRejected = false
+        selectionPhase = .provisional
         error = nil
         apply(nil)
     }
 
     func search(force: Bool = false, source: String? = nil, userInitiated: Bool = false) {
         guard !isInstrumental else { return }
+        if source != nil, lookup != nil { return }
         if lookup != nil, !force, source == nil { return }
         #if DEBUG
         if let fixtureResults {
@@ -153,6 +166,7 @@ final class LyricsVersions {
         let token = generation
         let startedAt = Date()
         let lookupStarted = ContinuousClock.now
+        catalogueFinished = false
         searching = true
         error = nil
 
@@ -165,14 +179,18 @@ final class LyricsVersions {
             self.originalCacheUse = cached == nil && saved.selected == nil ? .miss : .hit
             if self.current == nil, let selected = self.preference.selected {
                 self.originalLookupSeconds = lookupStarted.duration(to: .now).lyricSeconds
+                self.selection = .init(preferred: selected)
+                self.selectionPhase = .manual
                 self.apply(selected)
             }
             if let cached {
                 if self.originalLookupSeconds == nil { self.originalLookupSeconds = lookupStarted.duration(to: .now).lyricSeconds }
                 self.results = cached.results
                 self.autoSelect(finished: false)
-                self.assessCandidates(allowFallback: cached.isFresh)
-                let returned = Set(cached.results.map(\.source))
+                self.assessCandidates(finished: cached.isFresh)
+                let returned = Set(cached.results.filter {
+                    $0.state == .empty || ($0.state == .found && ($0.diagnostics?.startedAt == nil || $0.diagnostics?.completedAt != nil))
+                }.map(\.source))
                 if cached.isFresh && cached.results.contains(where: { !$0.candidates.isEmpty })
                     && self.configuredSources.allSatisfy({ returned.contains($0.id) }) {
                     self.finishLookup(token)
@@ -185,7 +203,7 @@ final class LyricsVersions {
             }
 
             guard self.allowed else {
-                self.assessCandidates(allowFallback: true)
+                self.assessCandidates(finished: true)
                 self.finishLookup(token)
                 return
             }
@@ -202,14 +220,14 @@ final class LyricsVersions {
                     if updated != current { self.current = updated }
                 }
                 self.autoSelect(finished: false)
-                self.assessCandidates(allowFallback: false)
+                self.assessCandidates(finished: false)
                 if self.current != nil, self.originalLookupSeconds == nil {
                     self.originalLookupSeconds = lookupStarted.duration(to: .now).lyricSeconds
                 }
             }
             guard self.accepts(token) else { return }
-            self.assessCandidates(allowFallback: true)
-            if userInitiated, !received.contains(where: { $0.state == .found }), self.current != nil {
+            self.assessCandidates(finished: true)
+            if userInitiated, !received.contains(where: { !$0.candidates.isEmpty }), self.current != nil {
                 self.error = String(localized: "Refresh found no usable lyrics. The current version is still available.")
             }
             await store.cache(.init(results: received, fetchedAt: startedAt), key: context.cacheKey, ticket: cacheTicket, expectedSources: Set(self.configuredSources.map(\.id)))
@@ -262,7 +280,8 @@ final class LyricsVersions {
             let saved = try await store.select(candidate, profile: profile, songID: song.id)
             guard generation == token else { return }
             acceptPreference(saved)
-            apply(preference.selected ?? recommendation)
+            selection = .init(preferred: preference.selected)
+            autoSelect(finished: !wasSearching)
             if wasSearching || current == nil { search() }
         } catch { setError(error, token: token) }
     }
@@ -343,7 +362,7 @@ final class LyricsVersions {
     }
 
     #if DEBUG
-    func installUITestVersions(for song: Song, playable: Bool = false, longLine: Bool = false) {
+    func installUITestVersions(for song: Song, playable: Bool = false, longLine: Bool = false, plainLines: Int? = nil) {
         setProfile(FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         resetContext(.init(song: song, sources: [.lrclib, .youLyPlus], custom: []))
         let original = longLine
@@ -353,7 +372,13 @@ final class LyricsVersions {
             ? "我們在海邊靜靜等待，望著晚霞在遙遠的岸邊一點一點鋪展開來"
             : "我們等著晨光"
         let first: LyricsCandidate
-        if playable, let tagged = LyricsCandidate.imported(song: song, sourceName: "Fixture Lyrics", text: """
+        if let plainLines {
+            let text = (1...max(1, plainLines)).map { index in
+                index == 3 ? "第 3 句，沿著漫長的海岸線一直往前走，直到燈塔在星空下亮起。"
+                    : "Reading line \(index)"
+            }.joined(separator: "\n")
+            first = LyricsCandidate(song: song, source: "local", sourceName: "Fixture Lyrics", metadata: .init(), lyrics: .plain(text))
+        } else if playable, let tagged = LyricsCandidate.imported(song: song, sourceName: "Fixture Lyrics", text: """
         <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
         <head><metadata><itunes:translations><itunes:translation xml:lang="zh-Hant">
         <itunes:text for="a">\(translation)</itunes:text>
@@ -375,8 +400,9 @@ final class LyricsVersions {
         fixtureResults = prepared
         allowed = true
         results = prepared
+        selection = .init(preferred: first)
         apply(first)
-        assessCandidates(allowFallback: true)
+        assessCandidates(finished: true)
     }
     #endif
 
@@ -398,13 +424,14 @@ final class LyricsVersions {
         if let cached = await store.catalogue(key: context.cacheKey) {
             if cached.confirmsMissing(sources: expectedSources) { return nil }
             let available = cached.results.flatMap(\.candidates)
-            if let winner = LyricsVersionSelection.recommended(available, allowLowConfidence: true,
+            if let winner = LyricsVersionSelection.recommended(available,
                                                                  assessments: await evaluator.evaluate(available)) {
                 return winner
             }
         }
         var results: [LyricsSourceResult] = []
-        for await result in client.candidateResults(for: context.song, sources: context.sources, customSources: context.custom) {
+        for await result in client.candidateResults(for: context.song, sources: context.sources, customSources: context.custom,
+                                                    prefetch: true) {
             guard !Task.isCancelled, !isInstrumental(context.song.id) else { return nil }
             Self.merge(result, into: &results)
             let available = results.flatMap(\.candidates)
@@ -422,21 +449,22 @@ final class LyricsVersions {
         await store.cache(.init(results: results, fetchedAt: startedAt), key: context.cacheKey, ticket: cacheTicket, expectedSources: expectedSources)
         let candidates = results.flatMap(\.candidates)
         let assessed = await evaluator.evaluate(candidates)
-        return Task.isCancelled ? nil : LyricsVersionSelection.recommended(candidates, allowLowConfidence: true, assessments: assessed)
+        return Task.isCancelled ? nil : LyricsVersionSelection.recommended(candidates, assessments: assessed)
     }
 
     private func autoSelect(finished: Bool) {
-        guard current == nil else { return }
-        if let winner = LyricsVersionSelection.recommended(candidates, allowLowConfidence: finished, assessments: assessments) {
-            apply(winner)
-        }
+        selection.offer(candidates, finished: finished, assessments: assessments)
+        selectionRejected = selection.rejected
+        selectionPhase = selection.phase
+        apply(selection.current)
     }
 
-    private func assessCandidates(allowFallback: Bool) {
+    private func assessCandidates(finished: Bool) {
+        catalogueFinished = finished
         let available = candidates
-        let ids = available.map(\.id)
-        guard ids != assessedIDs || (allowFallback && current == nil && assessmentTask != nil) else {
-            if allowFallback, assessmentTask == nil { autoSelect(finished: true) }
+        let ids = available.map(\.evaluationIdentity)
+        guard ids != assessedIDs else {
+            if finished, assessmentTask == nil { autoSelect(finished: true) }
             return
         }
         assessmentTask?.cancel()
@@ -448,7 +476,7 @@ final class LyricsVersions {
             guard let self, !Task.isCancelled, assessmentGeneration == token else { return }
             self.assessmentTask = nil
             self.assessments = assessments
-            self.autoSelect(finished: allowFallback)
+            self.autoSelect(finished: self.catalogueFinished)
         }
     }
 
@@ -478,9 +506,11 @@ final class LyricsVersions {
             if result.candidates.isEmpty, !results[index].candidates.isEmpty {
                 results[index].state = result.state
                 results[index].retryAt = result.retryAt
+                results[index].diagnostics = result.diagnostics
             } else {
                 results[index] = .init(source: result.source, name: result.name, state: result.state,
-                                       candidates: result.candidates + results[index].candidates, retryAt: result.retryAt)
+                                       candidates: result.candidates + results[index].candidates, retryAt: result.retryAt,
+                                       diagnostics: result.diagnostics)
             }
         } else { results.append(result) }
     }

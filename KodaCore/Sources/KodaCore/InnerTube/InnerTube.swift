@@ -39,8 +39,9 @@ struct InnerTube: Sendable {
         static let web = Site(origin: "https://www.youtube.com", clientName: "WEB", clientId: "1", version: Clients.webVersion)
     }
 
-    func music(_ endpoint: String, _ payload: [String: Any], signing: Signing = .ifSignedIn) async throws -> JSON {
-        try await call(.music, endpoint, payload, signing: signing)
+    func music(_ endpoint: String, _ payload: [String: Any], signing: Signing = .ifSignedIn,
+               catalogDiagnostics: Bool = false) async throws -> JSON {
+        try await call(.music, endpoint, payload, signing: signing, catalogDiagnostics: catalogDiagnostics)
     }
 
     /// A WEB call on www.youtube.com: video feeds, search, watch pages and channels. Signed in, it
@@ -49,7 +50,8 @@ struct InnerTube: Sendable {
         try await call(.web, endpoint, payload, signing: signing)
     }
 
-    private func call(_ site: Site, _ endpoint: String, _ payload: [String: Any], signing: Signing) async throws -> JSON {
+    private func call(_ site: Site, _ endpoint: String, _ payload: [String: Any], signing: Signing,
+                      catalogDiagnostics: Bool = false) async throws -> JSON {
         let ticket = await accounts.ticket()
         if signing == .required, ticket?.cookies.sapisid == nil { throw MusicError.signedOut }
         var visitor = await identity.cached
@@ -82,18 +84,35 @@ struct InnerTube: Sendable {
             if (error as? URLError)?.code == .cancelled { throw CancellationError() }
             throw MusicError.network
         }
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if let ticket, let setCookie = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Set-Cookie") {
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if let ticket, let setCookie = http?.value(forHTTPHeaderField: "Set-Cookie") {
             await accounts.received(setCookie: [setCookie], for: ticket)
         }
-        if status == 429 { throw MusicError.rateLimited }
+        if status == 429 {
+            if catalogDiagnostics {
+                let now = Date()
+                let delay = LyricsRequestGate.retryDelay(http?.value(forHTTPHeaderField: "Retry-After"), now: now) ?? 60
+                throw CloudPlaylistCatalogFailure(kind: .rateLimit, httpStatus: status, retryAt: now.addingTimeInterval(delay))
+            }
+            throw MusicError.rateLimited
+        }
         // A write under a session YouTube no longer honours answers 401 UNAUTHENTICATED.
-        if status == 401, ticket != nil || signing == .required { throw MusicError.signedOut }
+        if status == 401, ticket != nil || signing == .required {
+            if catalogDiagnostics { throw CloudPlaylistCatalogFailure(kind: .authentication, httpStatus: status) }
+            throw MusicError.signedOut
+        }
         guard status == 200 else { throw MusicError.badResponse(status) }
-        guard let json = try? JSON(data: data), !json["error"].exists else { throw MusicError.network }
+        guard let json = try? JSON(data: data), !json["error"].exists else {
+            if catalogDiagnostics { throw CloudPlaylistCatalogFailure(kind: .unreadable, httpStatus: status) }
+            throw MusicError.network
+        }
         if let ticket, let signedIn = AccountPages.signedIn(json) {
             await accounts.note(signedIn: signedIn, for: ticket)
-            if !signedIn, signing == .required { throw MusicError.signedOut }
+            if !signedIn, signing == .required {
+                if catalogDiagnostics { throw CloudPlaylistCatalogFailure(kind: .authentication, httpStatus: status) }
+                throw MusicError.signedOut
+            }
         }
         return json
     }

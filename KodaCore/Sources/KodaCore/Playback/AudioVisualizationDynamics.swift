@@ -19,7 +19,9 @@ public enum AudioVisualizationDisplay {
     public static func energyHeight(_ amplitude: Float, range: Double, gainDB: Double, frequency: Double = 0) -> Float {
         guard amplitude.isFinite, amplitude >= 0.000_1 else { return 0 }
         let width = max(40, min(90, range))
-        let equalization = frequency > 0 ? max(-3, min(2.5, log2(frequency / 320) * 0.55)) : 0
+        // A shelf keeps visual gain flat below 80 Hz. Otherwise the display
+        // itself adds an upward slope to an equally measured low bass signal.
+        let equalization = frequency > 0 ? max(-1.1, min(1.8, log2(max(80, frequency) / 320) * 0.55)) : 0
         let aboveFloor = Double(decibels(amplitude: amplitude)) + gainDB + equalization + width
         guard aboveFloor > 0 else { return 0 }
         // Smooth asymptotic headroom. Stronger signals retain ordering past 0 dBFS.

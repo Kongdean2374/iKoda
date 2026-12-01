@@ -11,7 +11,46 @@ public enum CloudPlaylistCatalogIssue: Codable, Equatable, Sendable {
     case pageRequestFailed
 }
 
-public struct CloudPlaylistCatalogDiagnostics: Sendable, Equatable {
+public struct CloudPlaylistCatalogFailure: Error, Sendable, Codable, Equatable {
+    public enum Kind: String, Codable, Sendable { case network, http, authentication, rateLimit, unreadable, unknown }
+    public var kind: Kind
+    public var httpStatus: Int?
+    public var retryAt: Date?
+
+    public init(kind: Kind, httpStatus: Int? = nil, retryAt: Date? = nil) {
+        self.kind = kind
+        self.httpStatus = httpStatus
+        self.retryAt = retryAt
+    }
+
+    public static func classify(_ error: Error) -> Self {
+        if let failure = error as? Self { return failure }
+        if error is URLError { return .init(kind: .network) }
+        switch error as? MusicError {
+        case .network: return .init(kind: .network)
+        case .signedOut: return .init(kind: .authentication)
+        case .rateLimited: return .init(kind: .rateLimit, httpStatus: 429, retryAt: Date().addingTimeInterval(60))
+        case .badResponse(let status): return .init(kind: .http, httpStatus: status)
+        default: return .init(kind: (error as? CloudPlaylistError) == .incompleteResponse ? .unreadable : .unknown)
+        }
+    }
+}
+
+extension CloudPlaylistCatalogFailure: LocalizedError {
+    public var errorDescription: String? {
+        let key: String = switch kind {
+        case .network: "Cloud playlist network request failed."
+        case .http: "YouTube returned a cloud playlist HTTP error."
+        case .authentication: "YouTube could not verify this cloud playlist session."
+        case .rateLimit: "YouTube is limiting cloud playlist requests."
+        case .unreadable: "YouTube returned an unrecognized cloud playlist page."
+        case .unknown: "A cloud playlist page could not be retrieved."
+        }
+        return NSLocalizedString(key, bundle: KodaLocalization.bundle, comment: "")
+    }
+}
+
+public struct CloudPlaylistCatalogDiagnostics: Codable, Sendable, Equatable {
     public internal(set) var successfulPages = 0
     public internal(set) var failedPages = 0
     public internal(set) var retries = 0
@@ -20,8 +59,81 @@ public struct CloudPlaylistCatalogDiagnostics: Sendable, Equatable {
     public internal(set) var systemCards = 0
     public internal(set) var unknownCards = 0
     public internal(set) var hasNextPage = false
+    public internal(set) var currentPage: Int?
+    public internal(set) var failedPage: Int?
+    public internal(set) var cursorIsValid: Bool?
+    public internal(set) var unknownRendererTypes: [String] = []
+    public internal(set) var failure: CloudPlaylistCatalogFailure?
+
+    public init(successfulPages: Int = 0) {
+        self.successfulPages = max(0, successfulPages)
+    }
+
+    public mutating func recordFailure(_ error: Error, page: Int?) {
+        failure = .classify(error)
+        if let page {
+            currentPage = page
+            failedPage = page
+            failedPages = 1
+        }
+    }
+}
+
+/// An account-scoped diagnostic record. No request payload, credentials,
+/// continuation values, or arbitrary error descriptions are persisted.
+public struct CloudPlaylistCatalogAttempt: Identifiable, Codable, Equatable, Sendable {
+    public enum Outcome: String, Codable, Sendable { case complete, partial, failed }
+    public enum Account: String, Codable, Sendable { case signedIn, signedOut, expired }
+    public let id: UUID
+    public let startedAt: Date
+    public let completedAt: Date
+    public let outcome: Outcome
+    public let account: Account
+    public let usedCache: Bool
+    public let elapsedSeconds: TimeInterval
+    public let diagnostics: CloudPlaylistCatalogDiagnostics
+    public let issues: [CloudPlaylistCatalogIssue]
+    public let failure: CloudPlaylistCatalogFailure?
+
+    public init(id: UUID = UUID(), startedAt: Date, completedAt: Date = Date(), outcome: Outcome,
+                account: Account, usedCache: Bool, elapsedSeconds: TimeInterval,
+                diagnostics: CloudPlaylistCatalogDiagnostics, issues: [CloudPlaylistCatalogIssue] = [],
+                failure: CloudPlaylistCatalogFailure? = nil) {
+        self.id = id
+        self.startedAt = startedAt
+        self.completedAt = completedAt
+        self.outcome = outcome
+        self.account = account
+        self.usedCache = usedCache
+        self.elapsedSeconds = elapsedSeconds
+        self.diagnostics = diagnostics
+        self.issues = Array(issues.prefix(32))
+        self.failure = failure ?? diagnostics.failure
+    }
+}
+
+public struct CloudPlaylistCatalogHistory: Codable, Equatable, Sendable {
+    public private(set) var attempts: [CloudPlaylistCatalogAttempt] = []
+    public private(set) var lastSuccess: CloudPlaylistCatalogAttempt?
+    public private(set) var lastPartial: CloudPlaylistCatalogAttempt?
+    public private(set) var lastFailure: CloudPlaylistCatalogAttempt?
 
     public init() {}
+
+    public mutating func record(_ attempt: CloudPlaylistCatalogAttempt) {
+        if !attempts.contains(where: { $0.id == attempt.id }) {
+            attempts = Array((attempts + [attempt]).sorted { $0.completedAt > $1.completedAt }.prefix(20))
+        }
+        switch attempt.outcome {
+        case .complete:
+            if lastSuccess.map({ $0.completedAt <= attempt.completedAt }) ?? true { lastSuccess = attempt }
+        case .partial:
+            if lastPartial.map({ $0.completedAt <= attempt.completedAt }) ?? true { lastPartial = attempt }
+            fallthrough
+        case .failed:
+            if lastFailure.map({ $0.completedAt <= attempt.completedAt }) ?? true { lastFailure = attempt }
+        }
+    }
 }
 
 /// A directory for browsing. Only a complete result may replace an authoritative
@@ -43,7 +155,7 @@ public struct CloudPlaylistCatalogResult: Sendable, Equatable {
 
     public var displayMessage: String? {
         guard !isComplete else { return nil }
-        return issues.first?.localizedDescription
+        return diagnostics.failure?.localizedDescription ?? issues.first?.localizedDescription
     }
 
     public var issueDescriptions: [String] { issues.map(\.localizedDescription) }
@@ -64,6 +176,7 @@ struct CloudPlaylistCatalogPage: Sendable {
     var issues: [CloudPlaylistCatalogIssue] = []
     var podcastCards = 0
     var systemCards = 0
+    var unknownRendererTypes: [String] = []
 }
 
 enum CloudPlaylistCatalogLoader {
@@ -75,6 +188,7 @@ enum CloudPlaylistCatalogLoader {
     /// One traversal, even when an unfamiliar control/card is encountered. Known
     /// cursors are followed; a late failure returns what was read with partial status.
     static func load(limits: Limits = .init(), retryNetworkError: Bool = false,
+                     onProgress: @Sendable (CloudPlaylistCatalogDiagnostics) async -> Void = { _ in },
                      fetch: @Sendable (String?) async throws -> CloudPlaylistCatalogPage) async throws -> CloudPlaylistCatalogResult {
         var playlists: [PlaylistSummary] = []
         var knownIDs = Set<String>()
@@ -90,12 +204,15 @@ enum CloudPlaylistCatalogLoader {
         }
         for pageNumber in 0..<limits.maxPages {
             try Task.checkCancellation()
+            diagnostics.currentPage = pageNumber + 1
+            await onProgress(diagnostics)
             let page: CloudPlaylistCatalogPage
             do {
                 do { page = try await fetch(cursor) }
                 catch where mayRetry(error, retryNetworkError: retryNetworkError) {
                     try Task.checkCancellation()
                     diagnostics.retries += 1
+                    await onProgress(diagnostics)
                     try await Task.sleep(for: .milliseconds(350))
                     page = try await fetch(cursor)
                 }
@@ -103,10 +220,10 @@ enum CloudPlaylistCatalogLoader {
             catch {
                 try Task.checkCancellation()
                 if error is CancellationError { throw error }
-                if let musicError = error as? MusicError, case .signedOut = musicError { throw error }
-                guard pageNumber > 0 else { throw error }
+                diagnostics.recordFailure(error, page: pageNumber + 1)
+                await onProgress(diagnostics)
+                if diagnostics.failure?.kind == .authentication || pageNumber == 0 { throw error }
                 issues.append(.pageRequestFailed)
-                diagnostics.failedPages += 1
                 return result()
             }
             try Task.checkCancellation()
@@ -115,10 +232,14 @@ enum CloudPlaylistCatalogLoader {
             diagnostics.recognizedCards += page.playlists.count
             diagnostics.podcastCards += page.podcastCards
             diagnostics.systemCards += page.systemCards
+            diagnostics.unknownRendererTypes = Array(Set(diagnostics.unknownRendererTypes + page.unknownRendererTypes)
+                .sorted().prefix(20))
             for issue in page.issues {
                 if case .unrecognizedEntries(let count) = issue { diagnostics.unknownCards += count }
             }
             diagnostics.hasNextPage = page.continuation != nil
+            if page.issues.contains(.invalidContinuation) { diagnostics.cursorIsValid = false }
+            else if diagnostics.cursorIsValid == nil, diagnostics.hasNextPage { diagnostics.cursorIsValid = true }
             for playlist in page.playlists where knownIDs.insert(playlist.id).inserted {
                 guard playlists.count < limits.maxPlaylists else {
                     issues.append(.playlistLimitReached)
@@ -129,6 +250,7 @@ enum CloudPlaylistCatalogLoader {
             guard let next = page.continuation else { return result() }
             guard next != cursor, seenCursors.insert(next).inserted else {
                 issues.append(.repeatedContinuation)
+                diagnostics.cursorIsValid = false
                 return result()
             }
             cursor = next
@@ -138,9 +260,7 @@ enum CloudPlaylistCatalogLoader {
     }
     private static func mayRetry(_ error: Error, retryNetworkError: Bool) -> Bool {
         if let network = error as? URLError { return [.timedOut, .networkConnectionLost].contains(network.code) }
-        guard retryNetworkError, let music = error as? MusicError else { return false }
-        if case .network = music { return true }
-        return false
+        return retryNetworkError && CloudPlaylistCatalogFailure.classify(error).kind == .network
     }
 }
 

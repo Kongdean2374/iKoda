@@ -42,6 +42,7 @@ import Testing
         let dynamic = version("youLyPlus", upstream: "qApple", wordLines: 6)
         var presented = LyricsVersionSelection()
         presented.offer([trusted], finished: false)
+        presented.beginReading()
         presented.offer([trusted, dynamic], finished: true)
         #expect(presented.current?.id == trusted.id)
         var pinned = LyricsVersionSelection(preferred: dynamic)
@@ -82,7 +83,70 @@ import Testing
         #expect(unconfirmed.match.confidence == .medium)
         #expect(unconfirmed.timing.grade == .completeWords)
         #expect(LyricsVersionSelection.recommended([trusted, unconfirmed], allowLowConfidence: false)?.id == trusted.id)
-        #expect(LyricsVersionSelection.recommended([unconfirmed], allowLowConfidence: false)?.id == unconfirmed.id)
+        #expect(LyricsVersionSelection.recommended([unconfirmed]) == nil)
+    }
+
+    @Test func queryVariantsCannotProveAnUnrelatedPlaybackRecording() {
+        let query = LyricsSearch(song: Song(id: "different", title: "Paper Window", artistLine: "Another Artist", duration: 120))
+        let candidate = LyricsCandidate(song: song, source: "fixture", sourceName: "Fixture",
+            metadata: .init(title: query.title, artist: query.artist, duration: 120),
+            lyrics: .plain(verses.joined(separator: "\n")), query: query)
+        #expect(candidate.match.confidence == .conflict)
+        #expect(LyricsVersionSelection.recommended([candidate]) == nil)
+    }
+
+    @Test func oneSharedArtistDoesNotVerifyConflictingCollaborations() {
+        let song = Song(id: "duet", title: "River Crossing", artistLine: "Amber Lee & Paper Quartet", duration: 120)
+        func candidate(_ artist: String) -> LyricsCandidate {
+            .init(song: song, source: "fixture", sourceName: "Fixture",
+                  metadata: .init(title: song.title, artist: artist, duration: 120),
+                  lyrics: .plain(verses.joined(separator: "\n")))
+        }
+        #expect(candidate("Amber Lee feat. Lantern Band").match.evidence.contains(.differentArtist))
+        #expect(LyricsVersionSelection.recommended([candidate("Paper Quartet × Amber Lee")]) != nil)
+        #expect(LyricsVersionSelection.recommended([candidate("Amber Lee feat. Lantern Band")]) == nil)
+    }
+
+    @Test func traditionalAndSimplifiedChineseAreComparedWithoutMutatingLyrics() {
+        let song = Song(id: "fixture-zh", title: "門前的那盞燈", artistLine: "虛構樂團", duration: 90)
+        let simplified = "夜里海风吹过窗前\n不要忘记点亮门前的灯\n远处有纸船慢慢前行\n路边的树随着海风摇摆"
+        let traditional = TraditionalChineseLyrics.convert(simplified)
+        let timed: (String) -> Lyrics = { text in
+            .synced(LyricsCandidate.plainLines(text).enumerated().map {
+                .init(id: $0.offset, time: Double($0.offset) * 8, text: $0.element)
+            })
+        }
+        let anchor = LyricsCandidate(song: song, source: "lrclib", sourceName: "LRCLIB",
+            metadata: .init(title: song.title, artist: song.artistLine, duration: 90), lyrics: timed(traditional))
+        let other = LyricsCandidate(song: song, source: "youLyPlus", sourceName: "Fixture", upstream: "apple",
+                                    metadata: .init(), lyrics: timed(simplified))
+        #expect(LyricsCandidateEvaluator.evaluate([anchor, other])[other.id]?.content == .verified)
+        #expect(other.lyrics == timed(simplified))
+    }
+
+    @Test func strongerCorroborationMayUpgradeOnceBeforeReading() {
+        let dynamic = version("youLyPlus", upstream: "qApple", wordLines: 6)
+        var selection = LyricsVersionSelection()
+        selection.offer([trusted], finished: false)
+        #expect(selection.current?.id == trusted.id)
+        selection.offer([trusted, dynamic], finished: true)
+        #expect(selection.current?.id == dynamic.id)
+        #expect(selection.phase == .stable)
+    }
+
+    @Test func independentAnchorsDisagreeAndDoNotSilentlyReplaceAManualChoice() {
+        let different = version("knownOther", upstream: "qq", metadata: trusted.metadata,
+            texts: ["Turn the dial", "A moving shadow", "Walk through town", "Someone must wait",
+                    "Someone must wait", "A changed morning"])
+        let dynamic = version("youLyPlus", upstream: "qApple", wordLines: 6)
+        let assessments = LyricsCandidateEvaluator.evaluate([trusted, different, dynamic])
+        #expect(assessments[dynamic.id]?.content == .disputed)
+        #expect(LyricsVersionSelection.recommended([trusted, different, dynamic], assessments: assessments) == nil)
+        var selection = LyricsVersionSelection(preferred: dynamic)
+        selection.offer([trusted, different, dynamic], finished: true, assessments: assessments)
+        #expect(selection.current?.id == dynamic.id)
+        #expect(selection.rejected)
+        #expect(selection.phase == .manual)
     }
 
     @Test func missingOneRepeatedChorusDoesNotCountAsCrossVerification() {

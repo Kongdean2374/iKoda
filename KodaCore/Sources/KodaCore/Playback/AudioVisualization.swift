@@ -240,6 +240,7 @@ public final class AudioVisualizationAnalyzer {
         var right: Int
         var fraction: Float
         var bins: Range<Int>
+        var belowResolution: Bool
     }
     private struct BandMap {
         var low: Span
@@ -248,12 +249,16 @@ public final class AudioVisualizationAnalyzer {
         var firstBlend: Float
         var secondBlend: Float
         var interpolated: Bool
+        var unresolved: Bool
     }
     public struct Spectrum: Sendable {
         public let bands: [Float]
         public let interpolated: Int
+        public let unresolved: Int
         public let lengths: [Int]
         public let maximumHz: Double
+        public let strongestMeasuredBassHz: Double?
+        public let strongestMeasuredBassAmplitude: Float?
     }
 
     public init() {}
@@ -301,7 +306,11 @@ public final class AudioVisualizationAnalyzer {
                 let h = Float(min(1, max(0, (hz - 1450) / 800)))
                 let virtual = (b < 1 && bass.bins.isEmpty) || (b > 0 && h < 1 && middle.bins.isEmpty)
                     || (h > 0 && treble.bins.isEmpty)
-                return BandMap(low: bass, mid: middle, high: treble, firstBlend: b, secondBlend: h, interpolated: virtual)
+                let unresolved = (b == 1 || bass.belowResolution)
+                    && (b == 0 || h == 1 || middle.belowResolution)
+                    && (h == 0 || treble.belowResolution)
+                return BandMap(low: bass, mid: middle, high: treble, firstBlend: b, secondBlend: h,
+                               interpolated: virtual, unresolved: unresolved)
             }
         }
         let second = rightChannel.flatMap { $0.count == values.count ? $0 : nil }
@@ -315,8 +324,11 @@ public final class AudioVisualizationAnalyzer {
             let higher = h > 0 ? high.magnitude(band.high) * h : 0
             return lower + middle + higher
         }
-        return Spectrum(bands: bands, interpolated: mapping.count(where: \.interpolated),
-                        lengths: lengths, maximumHz: maximum)
+        let bassPeak = low.peakFrequency(through: 160, sampleRate: sampleRate, length: bassLength)
+        let unresolved = mapping.count(where: \.unresolved)
+        return Spectrum(bands: bands, interpolated: mapping.count(where: \.interpolated) - unresolved,
+                        unresolved: unresolved, lengths: lengths, maximumHz: maximum,
+                        strongestMeasuredBassHz: bassPeak?.hz, strongestMeasuredBassAmplitude: bassPeak?.amplitude)
     }
 
     private static func span(_ index: Int, count: Int, maximum: Double, rate: Double, length: Int) -> Span {
@@ -330,7 +342,8 @@ public final class AudioVisualizationAnalyzer {
         let b = min(limit, a + 1)
         let begin = min(limit, max(1, Int(ceil(lower))))
         let finish = min(limit + 1, max(begin, Int(ceil(upper))))
-        return Span(left: a, right: b, fraction: Float(min(1, max(0, center - Double(a)))), bins: begin..<finish)
+        return Span(left: a, right: b, fraction: Float(min(1, max(0, center - Double(a)))),
+                    bins: begin..<finish, belowResolution: upper < 1)
     }
 
     static func finite(_ value: Float) -> Float { value.isFinite ? value : 0 }
@@ -399,12 +412,23 @@ public final class AudioVisualizationAnalyzer {
         }
 
         func magnitude(_ span: Span) -> Float {
+            guard !span.belowResolution else { return 0 }
             guard !span.bins.isEmpty else {
                 let a = magnitudes[span.left], b = magnitudes[span.right]
                 return ((1 - span.fraction) * a * a + span.fraction * b * b).squareRoot()
             }
             // Peak aggregation retains a narrow tone inside a broad display band.
             return magnitudes[span.bins].max() ?? 0
+        }
+
+        func peakFrequency(through frequency: Double, sampleRate: Double, length: Int) -> (hz: Double, amplitude: Float)? {
+            let step = sampleRate / Double(length)
+            let lower = max(1, Int(ceil(20 / step)))
+            let upper = min(magnitudes.count - 1, Int(floor(frequency / step)))
+            guard lower <= upper,
+                  let index = (lower...upper).max(by: { magnitudes[$0] < magnitudes[$1] }),
+                  magnitudes[index] > 0.000_1 else { return nil }
+            return (Double(index) * step, magnitudes[index])
         }
     }
 }

@@ -34,6 +34,11 @@ private actor CatalogPageFixture {
     }
 }
 
+private actor CatalogProgressProbe {
+    private(set) var updates: [CloudPlaylistCatalogDiagnostics] = []
+    func record(_ diagnostics: CloudPlaylistCatalogDiagnostics) { updates.append(diagnostics) }
+}
+
 @Suite struct CloudPlaylistCompatibilityTests {
     // Reduced service shapes, not a capture of the user's account. Title navigation
     // follows sigma67/ytmusicapi parsers/browsing.py parse_playlist. Container/control
@@ -143,12 +148,72 @@ private actor CatalogPageFixture {
         let result = try await CloudPlaylistCatalogLoader.load { try await fixture.fetch($0) }
         #expect(result.playlists.map(\.id) == ["a"])
         #expect(result.issues == [.pageRequestFailed])
+        #expect(result.diagnostics.successfulPages == 1)
+        #expect(result.diagnostics.failedPage == 2)
+        #expect(result.diagnostics.failure?.kind == .network)
         #expect(await fixture.calls == ["first", "two"])
     }
 
     @Test func firstPageNetworkFailureStillPropagates() async throws {
         let fixture = CatalogPageFixture(pages: [:], failure: "first")
         await #expect(throws: MusicError.network) { try await CloudPlaylistCatalogLoader.load { try await fixture.fetch($0) } }
+    }
+
+    @Test func firstPageFailureReportsPositionAndHTTPStatusWithoutAnEmptyDirectory() async throws {
+        let fixture = CatalogPageFixture(pages: [:], failure: "first", failureError: .badResponse(503))
+        let progress = CatalogProgressProbe()
+        await #expect(throws: MusicError.badResponse(503)) {
+            try await CloudPlaylistCatalogLoader.load(onProgress: { await progress.record($0) }) {
+                try await fixture.fetch($0)
+            }
+        }
+        let updates = await progress.updates
+        #expect(updates.first?.currentPage == 1)
+        #expect(updates.last?.failedPage == 1)
+        #expect(updates.last?.successfulPages == 0)
+        #expect(updates.last?.failure?.httpStatus == 503)
+    }
+
+    @Test func knownReloadWrapperAndShuffleControlAreRecognizedButUnknownCardIsReported() throws {
+        let page = try catalogJSON(#"{"onResponseReceivedActions":[{"reloadContinuationItemsCommand":{"continuationItems":[{"musicResponsiveListItemRenderer":{"navigationEndpoint":{"watchPlaylistEndpoint":{"playlistId":"MLCT"}},"thumbnail":{"musicIconBadgeRenderer":{"icon":{"iconType":"MUSIC_SHUFFLE"}}}}},{"musicTwoRowItemRenderer":{"title":{"simpleText":"Generated"},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLRDCLAKgenerated"}}}},{"newServiceRenderer":{"token":"fixture-private-token"}}]}}]}"#)
+        let result = AccountPages.playlistCatalogPage(page)
+        #expect(result.playlists.map(\.id) == ["RDCLAKgenerated"])
+        #expect(result.systemCards == 1)
+        #expect(result.issues == [.unrecognizedEntries(1)])
+        #expect(result.unknownRendererTypes == ["newServiceRenderer"])
+    }
+
+    @Test func catalogDiagnosticsAreBoundedAndScopedWithoutDiscardingLastSuccess() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = folder.appending(path: "first"), second = folder.appending(path: "second")
+        let journal = CloudPlaylistJournal()
+        let start = Date(timeIntervalSince1970: 1000)
+        let success = CloudPlaylistCatalogAttempt(startedAt: start, completedAt: start, outcome: .complete,
+            account: .signedIn, usedCache: false, elapsedSeconds: 0.1, diagnostics: .init(successfulPages: 2))
+        try await journal.recordCatalogAttempt(success, in: first)
+        for offset in 1...22 {
+            let later = start.addingTimeInterval(Double(offset))
+            var details = CloudPlaylistCatalogDiagnostics(successfulPages: 1)
+            details.recordFailure(CloudPlaylistCatalogFailure(kind: .rateLimit, httpStatus: 429, retryAt: later), page: 2)
+            try await journal.recordCatalogAttempt(.init(startedAt: later, completedAt: later,
+                outcome: .partial, account: .signedIn, usedCache: true, elapsedSeconds: 0.2, diagnostics: details), in: first)
+        }
+        let restored = await CloudPlaylistJournal().loadCatalogHistory(in: first)
+        #expect(restored.attempts.count == 20)
+        #expect(restored.lastSuccess?.id == success.id)
+        #expect(restored.lastPartial?.diagnostics.failedPage == 2)
+        #expect(restored.lastFailure?.failure?.httpStatus == 429)
+        let other = await journal.loadCatalogHistory(in: second)
+        #expect(other.attempts.isEmpty)
+        let persisted = String(decoding: try JSONEncoder().encode(restored), as: UTF8.self)
+        #expect(!persisted.contains("fixture-private-token"))
+        #expect(!persisted.contains("Authorization"))
+        let retryAt = start.addingTimeInterval(60)
+        #expect(CloudPlaylistCachePolicy.catalog.decision(fetchedAt: nil, failedAt: start, force: true,
+            isInFlight: false, serverRetryAt: retryAt, now: start) == .useCache)
+        #expect(CloudPlaylistCachePolicy.catalog.decision(fetchedAt: nil, failedAt: start, force: true,
+            isInFlight: false, serverRetryAt: retryAt, now: retryAt) == .fetch)
     }
 
     @Test func cancellationNeverPublishesAnOldPartialResult() async throws {

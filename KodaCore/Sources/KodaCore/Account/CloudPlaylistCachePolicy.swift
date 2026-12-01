@@ -1,8 +1,8 @@
 import Foundation
 
 /// Browsing may reuse complete snapshots; mutation verification never uses this
-/// policy and always reads from the service. An explicit refresh bypasses age and
-/// failure cooldowns, but joins a request already reading the same resource.
+/// policy and always reads from the service. An explicit refresh bypasses local
+/// age and failure cooldowns. Server-directed rate limits apply to every read.
 public struct CloudPlaylistCachePolicy: Sendable {
     public enum Decision: Equatable, Sendable { case useCache, join, fetch }
     public let freshness: TimeInterval
@@ -17,8 +17,9 @@ public struct CloudPlaylistCachePolicy: Sendable {
     }
 
     public func decision(fetchedAt: Date?, failedAt: Date?, force: Bool,
-                         isInFlight: Bool, now: Date = Date()) -> Decision {
+                         isInFlight: Bool, serverRetryAt: Date? = nil, now: Date = Date()) -> Decision {
         if isInFlight { return .join }
+        if let serverRetryAt, serverRetryAt > now { return .useCache }
         if force { return .fetch }
         if let fetchedAt, (0..<freshness).contains(now.timeIntervalSince(fetchedAt)) { return .useCache }
         if let failedAt, (0..<failureCooldown).contains(now.timeIntervalSince(failedAt)) { return .useCache }

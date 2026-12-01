@@ -204,6 +204,64 @@ final class KodaComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testCloudDiagnosticsOpensFromHomeAndSettingsAndSurvivesRefresh() {
+        let app = launch(extraArguments: ["-KodaUITestCatalogDiagnostics"])
+        let home = app.buttons["fixture.home"]
+        reveal(home, in: app)
+        home.tap()
+        let button = app.buttons["home.cloud.diagnostics"]
+        reveal(button, in: app, towardTop: true)
+        button.doubleTap()
+        let report = control("integrity.cloud.report", in: app)
+        let title = app.navigationBars["Cloud Playlist Diagnostics"]
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.navigationBars.matching(identifier: "Cloud Playlist Diagnostics").count, 1)
+        let failure = control("integrity.cloud.attempt.failedPage", in: app)
+        reveal(failure, in: app)
+        XCTAssertEqual(failure.value as? String, "1")
+        let lastError = control("integrity.cloud.lastError", in: app)
+        reveal(lastError, in: app, towardTop: true)
+        XCTAssertTrue((lastError.value as? String)?.contains("network request failed") == true)
+        let refresh = app.buttons["integrity.cloud.refresh"]
+        reveal(refresh, in: app, towardTop: true)
+        refresh.tap()
+        XCTAssertTrue(control("integrity.cloud.inProgress", in: app).waitForExistence(timeout: 5))
+        XCTAssertTrue(title.exists, "Refreshing keeps the presented report open")
+        reveal(failure, in: app)
+        expectState(failure, matching: NSPredicate(format: "value == %@", "2"))
+        capture(app, "cloud-catalog-diagnostics-page-two")
+        let copy = app.buttons["integrity.copy"]
+        reveal(copy, in: app)
+        copy.tap()
+        XCTAssertTrue(control("integrity.copied", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "SAPISID=")).firstMatch.exists)
+        app.buttons["integrity.done"].tap()
+        XCTAssertFalse(report.exists)
+        let retry = app.buttons["home.cloud.retry"]
+        reveal(retry, in: app, towardTop: true)
+        retry.tap()
+        let always = app.buttons["home.cloud.diagnostics.always"]
+        reveal(always, in: app, towardTop: true)
+        always.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue(control("integrity.cloud.inProgress", in: app).exists)
+        XCTAssertTrue(control("integrity.cloud.inProgress", in: app).waitForNonExistence(timeout: 14))
+        XCTAssertTrue(title.exists)
+        app.buttons["integrity.done"].tap()
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        let settings = app.buttons["fixture.settings"]
+        reveal(settings, in: app)
+        settings.tap()
+        let settingsDiagnostics = app.buttons["settings.cloud.diagnostics"]
+        reveal(settingsDiagnostics, in: app)
+        settingsDiagnostics.tap()
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertTrue(lastError.exists)
+        app.buttons["integrity.done"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].exists)
+    }
+
+    @MainActor
     func testLibraryReentryKeepsFreshCatalogWithoutNetworkRequests() {
         let app = launch()
         for _ in 0..<2 {
@@ -1072,6 +1130,84 @@ final class KodaComponentSmokeTests: XCTestCase {
         guard let count = UInt64(original) else { XCTFail("Missing real Player seek counter"); return }
         expectState(number, matching: NSPredicate(format: "label == %@", String(count + 1)))
         XCTAssertTrue(settings.exists, "An explicit seek must not also toggle controls")
+    }
+
+    @MainActor
+    func testImmersivePlainLyricsScrollWithoutSeekingAndReclaimDockSpace() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = openPlainReading(lineCount: 20)
+        let settings = app.buttons["immersive.settings"]
+        let counter = app.staticTexts["immersive.test.seekCount"]
+        XCTAssertTrue(counter.waitForExistence(timeout: 5))
+        let initialSeek = counter.label
+        let transcript = app.scrollViews["immersive.region.lyrics"]
+        let lyrics = control("immersive.region.lyrics", in: app)
+        let spectrum = control("immersive.region.spectrum", in: app)
+        XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(lyrics.frame.maxY, spectrum.frame.minY + 1)
+        let visibleContentHeight = lyrics.frame.height + spectrum.frame.height
+        captureLandscape("immersive-plain-reading-controls")
+        transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
+        XCTAssertGreaterThan(lyrics.frame.height + spectrum.frame.height, visibleContentHeight + 44)
+        let last = control("immersive.plain.row.19", in: app)
+        for _ in 0..<16 {
+            if last.isHittable { break }
+            transcript.swipeUp(velocity: .fast)
+        }
+        XCTAssertTrue(last.isHittable)
+        XCTAssertEqual(counter.label, initialSeek, "Scrolling and snapping plain lyrics never seek")
+        captureLandscape("immersive-plain-reading-end")
+        last.doubleTap()
+        last.press(forDuration: 0.65)
+        XCTAssertEqual(counter.label, initialSeek, "Double taps and long presses on plain lyrics never seek")
+    }
+
+    @MainActor
+    func testImmersivePlainReadingSupportsShortAndLongTranscripts() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for lineCount in [1, 2, 5, 100] {
+            let app = openPlainReading(lineCount: lineCount)
+            let transcript = app.scrollViews["immersive.region.lyrics"]
+            XCTAssertTrue(transcript.waitForExistence(timeout: 5))
+            let first = control("immersive.plain.row.0", in: app)
+            XCTAssertTrue(first.isHittable, "The first row of a \(lineCount)-line transcript is readable")
+            let counter = app.staticTexts["immersive.test.seekCount"]
+            XCTAssertTrue(counter.waitForExistence(timeout: 5))
+            let initialSeek = counter.label
+            let last = control("immersive.plain.row.\(lineCount - 1)", in: app)
+            for _ in 0..<(lineCount == 100 ? 40 : 5) {
+                if last.isHittable { break }
+                transcript.swipeUp(velocity: .fast)
+            }
+            XCTAssertTrue(last.isHittable, "The last row of a \(lineCount)-line transcript is readable")
+            captureLandscape("immersive-plain-reading-\(lineCount)-lines")
+            if lineCount == 100 {
+                for _ in 0..<40 {
+                    if first.isHittable { break }
+                    transcript.swipeDown(velocity: .fast)
+                }
+                XCTAssertTrue(first.isHittable, "A long transcript can scroll back to its opening row")
+            }
+            XCTAssertEqual(counter.label, initialSeek, "Reading never seeks, irrespective of transcript length")
+        }
+    }
+
+    @MainActor
+    private func openPlainReading(lineCount: Int) -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launch(extraArguments: ["-KodaUITestCompactLyrics", "-KodaUITestImmersiveMatrix",
+                                          "-KodaUITestPlainReading=\(lineCount)", "-KodaUITestLyricGestures"])
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["immersive.settings"].waitForExistence(timeout: 10))
+        return app
     }
 
     @MainActor

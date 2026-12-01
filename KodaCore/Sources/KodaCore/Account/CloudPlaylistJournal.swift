@@ -84,6 +84,23 @@ public actor CloudPlaylistJournal {
         }
     }
 
+    public func loadCatalogHistory(in directory: URL) -> CloudPlaylistCatalogHistory {
+        guard let data = try? Data(contentsOf: catalogHistoryFile(in: directory)), data.count <= 256_000,
+              let history = try? JSONDecoder().decode(CloudPlaylistCatalogHistory.self, from: data) else { return .init() }
+        return history
+    }
+
+    public func recordCatalogAttempt(_ attempt: CloudPlaylistCatalogAttempt, in directory: URL) throws {
+        var history = loadCatalogHistory(in: directory)
+        history.record(attempt)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(history).write(to: catalogHistoryFile(in: directory), options: .atomic)
+        } catch {
+            throw Failure.storageUnavailable
+        }
+    }
+
     /// Complete display snapshots only. These are never accepted as proof that a
     /// cloud mutation succeeded or that its current permissions still allow it.
     public func loadSnapshots(in directory: URL) -> [CloudPlaylistSnapshot] {
@@ -111,6 +128,10 @@ public actor CloudPlaylistJournal {
 
     private func catalogFile(in directory: URL) -> URL {
         directory.appending(path: "cloud-playlists-cache.json")
+    }
+
+    private func catalogHistoryFile(in directory: URL) -> URL {
+        directory.appending(path: "cloud-playlists-diagnostics.json")
     }
 
     private func snapshotFile(in directory: URL) -> URL {

@@ -6,14 +6,15 @@ actor LyricsRequestGate {
     enum Rejection: Error {
         case cooled(Date)
         case limited(String?)
-        case serverBusy(String?)
-        case unavailableUntil(Date)
+        case serverBusy(String?, status: Int? = nil)
+        case unavailableUntil(Date, status: Int?)
     }
 
     private struct Cooldown {
         var until: Date
         var strikes: Int
         var rateLimited: Bool
+        var status: Int?
     }
 
     private struct Key: Hashable, Sendable {
@@ -36,7 +37,7 @@ actor LyricsRequestGate {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             if let active = cooling[source], active.until > Date() {
-                throw active.rateLimited ? Rejection.cooled(active.until) : Rejection.unavailableUntil(active.until)
+                throw active.rateLimited ? Rejection.cooled(active.until) : Rejection.unavailableUntil(active.until, status: active.status)
             }
             return try await withCheckedThrowingContinuation { continuation in
                 if flights[key] != nil {
@@ -75,8 +76,8 @@ actor LyricsRequestGate {
             switch error {
             case .limited(let header):
                 result = .failure(applyCooldown(source: key.source, retryAfter: header, rateLimited: true))
-            case .serverBusy(let header):
-                result = .failure(applyCooldown(source: key.source, retryAfter: header, rateLimited: false))
+            case .serverBusy(let header, let status):
+                result = .failure(applyCooldown(source: key.source, retryAfter: header, rateLimited: false, status: status))
             default: break
             }
         case .success:
@@ -86,7 +87,7 @@ actor LyricsRequestGate {
         for continuation in flight.listeners.values { continuation.resume(with: result) }
     }
 
-    private func applyCooldown(source: String, retryAfter: String?, rateLimited: Bool) -> Rejection {
+    private func applyCooldown(source: String, retryAfter: String?, rateLimited: Bool, status: Int? = nil) -> Rejection {
         let now = Date()
         let past = cooling[source]
         let stillRateLimited = past.map { $0.rateLimited && $0.until > now } ?? false
@@ -99,8 +100,8 @@ actor LyricsRequestGate {
             for key in expired { cooling[key] = nil }
         }
         let limited = rateLimited || stillRateLimited
-        cooling[source] = Cooldown(until: until, strikes: strikes, rateLimited: limited)
-        return limited ? .cooled(until) : .unavailableUntil(until)
+        cooling[source] = Cooldown(until: until, strikes: strikes, rateLimited: limited, status: status)
+        return limited ? .cooled(until) : .unavailableUntil(until, status: status)
     }
 
     static func retryDelay(_ value: String?, now: Date) -> TimeInterval? {

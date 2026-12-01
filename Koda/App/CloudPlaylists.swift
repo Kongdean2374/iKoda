@@ -51,6 +51,9 @@ final class CloudPlaylistCoordinator {
     private(set) var isFromCache = false
     private(set) var isCatalogComplete = false
     private(set) var lastCatalogRead: CloudPlaylistCatalogResult?
+    private(set) var catalogHistory = CloudPlaylistCatalogHistory()
+    private(set) var catalogProgress: CloudPlaylistCatalogDiagnostics?
+    private(set) var catalogHistorySaveFailed = false
     private(set) var catalogFailedAt: Date?
     private(set) var operation: CloudPlaylistOperationState?
     private(set) var readProgress: [String: Int] = [:]
@@ -100,6 +103,7 @@ final class CloudPlaylistCoordinator {
     @ObservationIgnored private var testingLike: (@Sendable (Song) async throws -> Song)?
     @ObservationIgnored private var testingDirectory: URL?
     @ObservationIgnored private var testingCatalogReader: (@Sendable () async throws -> [PlaylistSummary])?
+    @ObservationIgnored private var testingCatalogResultReader: (@Sendable () async throws -> CloudPlaylistCatalogResult)?
     private(set) var catalogRequestCount = 0
     private(set) var snapshotRequestCounts: [String: Int] = [:]
     #endif
@@ -141,6 +145,12 @@ final class CloudPlaylistCoordinator {
     var availabilityMessage: String? {
         guard !hasSession else { return nil }
         return (app?.roster.active.isExpired == true ? CloudAccountAccessError.expired : .signedOut).localizedDescription
+    }
+    var catalogRetryAt: Date? { catalogHistory.lastFailure?.failure?.retryAt }
+    var isCatalogCoolingDown: Bool { catalogRetryAt.map { $0 > Date() } ?? false }
+    var catalogAccountStatus: CloudPlaylistCatalogAttempt.Account {
+        if hasSession { return .signedIn }
+        return app?.roster.active.isExpired == true ? .expired : .signedOut
     }
     var pendingCreationTitle: String? {
         guard let checkpoint, checkpoint.playlistID == nil,
@@ -184,9 +194,10 @@ final class CloudPlaylistCoordinator {
         snapshotFailedAt = [:]; snapshotFailures = [:]; catalogFailedAt = nil
         checkpoint = nil; operation = nil; damagedReceipt = false
         isRefreshing = false; refreshError = nil; lastRefreshed = nil; isFromCache = false; lastCatalogRead = nil
+        catalogHistory = .init(); catalogProgress = nil; catalogHistorySaveFailed = false
         #if DEBUG
         testingTransport = nil; testingCatalog = nil; testingLike = nil; testingDirectory = nil
-        testingCatalogReader = nil; catalogRequestCount = 0; snapshotRequestCounts = [:]
+        testingCatalogReader = nil; testingCatalogResultReader = nil; catalogRequestCount = 0; snapshotRequestCounts = [:]
         #endif
     }
 
@@ -200,8 +211,10 @@ final class CloudPlaylistCoordinator {
         }
         let app = context.app, profileID = context.profileID
         switch CloudPlaylistCachePolicy.catalog.decision(fetchedAt: lastRefreshed, failedAt: catalogFailedAt,
-                                                         force: force, isInFlight: catalogTask != nil) {
-        case .useCache: return
+                                                         force: force, isInFlight: catalogTask != nil, serverRetryAt: catalogRetryAt) {
+        case .useCache:
+            if isCatalogCoolingDown { refreshError = catalogHistory.lastFailure?.failure?.localizedDescription }
+            return
         case .join:
             await catalogTask?.value
             return
@@ -211,23 +224,32 @@ final class CloudPlaylistCoordinator {
         // asking for this catalog must not cancel a pending whole-library refresh.
         catalogRevision &+= 1
         let revision = catalogRevision, generation = context.generation
+        let startedAt = Date(), start = ContinuousClock.now
         isRefreshing = true
-        refreshError = nil
+        catalogProgress = .init()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
                 if self.isCurrent(profileID, generation), self.catalogRevision == revision {
                     self.isRefreshing = false
                     self.catalogTask = nil
+                    self.catalogProgress = nil
                 }
             }
+            let progress: @Sendable (CloudPlaylistCatalogDiagnostics) async -> Void = { [weak self] update in
+                await self?.acceptCatalogProgress(update, profileID: profileID, generation: generation, revision: revision)
+            }
+            var startedRequest = false
             do {
                 try await app.withCloudAccountWork {
                     try await self.validate(profileID: profileID, generation: generation)
+                    startedRequest = true
                     let result: CloudPlaylistCatalogResult
                     #if DEBUG
                     self.catalogRequestCount += 1
-                    if let reader = self.testingCatalogReader {
+                    if let reader = self.testingCatalogResultReader {
+                        result = try await reader()
+                    } else if let reader = self.testingCatalogReader {
                         result = CloudPlaylistCatalogResult(playlists: try await reader())
                     } else if let catalog = self.testingCatalog {
                         result = CloudPlaylistCatalogResult(playlists: catalog)
@@ -236,10 +258,10 @@ final class CloudPlaylistCoordinator {
                         // cache reset, including catalog queries made by Siri.
                         result = try await accountCatalog(profileID)
                     } else {
-                        result = try await app.music.libraryPlaylistCatalog()
+                        result = try await app.music.libraryPlaylistCatalog(onProgress: progress)
                     }
                     #else
-                    result = try await app.music.libraryPlaylistCatalog()
+                    result = try await app.music.libraryPlaylistCatalog(onProgress: progress)
                     #endif
                     try await self.validate(profileID: profileID, generation: generation)
                     guard self.isCurrent(profileID, generation), self.catalogRevision == revision else { return }
@@ -256,15 +278,21 @@ final class CloudPlaylistCoordinator {
                         self.catalogFailedAt = Date()
                         self.refreshError = result.displayMessage
                     }
+                    await self.recordCatalogAttempt(
+                        startedAt: startedAt, start: start, outcome: result.isComplete ? .complete : .partial,
+                        diagnostics: result.diagnostics, issues: result.issues, profileID: profileID, generation: generation)
                 }
                 await self.reloadReceiptAfterRefresh(profileID: profileID, generation: generation)
             } catch {
                 guard self.isCurrent(profileID, generation), self.catalogRevision == revision else { return }
                 if !(error is CancellationError) {
                     self.catalogFailedAt = Date()
-                    self.lastCatalogRead = nil
                     self.isFromCache = self.lastRefreshed != nil
-                    self.refreshError = Self.message(error)
+                    var diagnostics = self.catalogProgress ?? .init()
+                    if diagnostics.failure == nil { diagnostics.recordFailure(error, page: startedRequest ? 1 : nil) }
+                    self.refreshError = diagnostics.failure?.localizedDescription
+                    await self.recordCatalogAttempt(startedAt: startedAt, start: start, outcome: .failed,
+                        diagnostics: diagnostics, profileID: profileID, generation: generation)
                 }
             }
         }
@@ -272,6 +300,31 @@ final class CloudPlaylistCoordinator {
         // The coordinator owns this read. Navigating away cancels a view's wait,
         // not the shared work needed by Home, Library, and the next visit.
         await task.value
+    }
+
+    private func acceptCatalogProgress(_ progress: CloudPlaylistCatalogDiagnostics, profileID: UUID,
+                                       generation: UInt64, revision: UInt64) {
+        guard isCurrent(profileID, generation), catalogRevision == revision else { return }
+        catalogProgress = progress
+    }
+
+    private func recordCatalogAttempt(startedAt: Date, start: ContinuousClock.Instant,
+                                      outcome: CloudPlaylistCatalogAttempt.Outcome,
+                                      diagnostics: CloudPlaylistCatalogDiagnostics, issues: [CloudPlaylistCatalogIssue] = [],
+                                      profileID: UUID, generation: UInt64) async {
+        guard isCurrent(profileID, generation), let directory = storageDirectory(for: profileID) else { return }
+        let elapsed = start.duration(to: .now).components
+        let attempt = CloudPlaylistCatalogAttempt(startedAt: startedAt, outcome: outcome,
+            account: diagnostics.failure?.kind == .authentication ? .expired : catalogAccountStatus,
+            usedCache: isFromCache, elapsedSeconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18,
+            diagnostics: diagnostics, issues: issues)
+        catalogHistory.record(attempt)
+        do {
+            try await journal.recordCatalogAttempt(attempt, in: directory)
+            if isCurrent(profileID, generation) { catalogHistorySaveFailed = false }
+        } catch {
+            if isCurrent(profileID, generation) { catalogHistorySaveFailed = true }
+        }
     }
 
     /// A complete snapshot for display in the current account, never mutation proof.
@@ -637,11 +690,18 @@ final class CloudPlaylistCoordinator {
             let directory = app.roster.folder(for: id)
             restoration = Task { @MainActor [weak self, journal] in
                 let cache = await journal.loadCatalog(in: directory)
+                let history = await journal.loadCatalogHistory(in: directory)
                 let cachedSnapshots = await journal.loadSnapshots(in: directory)
                 let saved: Result<CloudPlaylistCheckpoint?, Error>
                 do { saved = .success(try await journal.load(in: directory)) }
                 catch { saved = .failure(error) }
                 guard let self, self.isCurrent(id, generation), !Task.isCancelled else { return }
+                self.catalogHistory = history
+                if let latest = history.attempts.first, latest.outcome != .complete,
+                   latest.completedAt >= (cache?.fetchedAt ?? .distantPast) {
+                    self.catalogFailedAt = latest.completedAt
+                    self.refreshError = latest.failure?.localizedDescription ?? latest.issues.first?.localizedDescription
+                }
                 if let cache, self.lastRefreshed == nil {
                     self.catalog = cache.playlists
                     self.lastRefreshed = cache.fetchedAt
@@ -864,13 +924,15 @@ final class CloudPlaylistCoordinator {
                            like: (@Sendable (Song) async throws -> Song)? = nil,
                            testingDirectory: URL? = nil,
                            catalogFetchedAt: Date? = Date(),
-                           catalogReader: (@Sendable () async throws -> [PlaylistSummary])? = nil) {
+                           catalogReader: (@Sendable () async throws -> [PlaylistSummary])? = nil,
+                           catalogResultReader: (@Sendable () async throws -> CloudPlaylistCatalogResult)? = nil) {
         invalidateSession()
         profileID = app?.roster.activeID
         testingTransport = transport
         testingCatalog = catalog
         testingLike = like
         testingCatalogReader = catalogReader
+        testingCatalogResultReader = catalogResultReader
         self.testingDirectory = testingDirectory ?? FileManager.default.temporaryDirectory.appending(path: "KodaCloudUI-\(UUID())")
         self.catalog = catalog
         authoritativeCatalogIDs = Set(catalog.map(\.id))
