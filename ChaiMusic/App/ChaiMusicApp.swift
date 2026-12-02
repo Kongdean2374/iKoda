@@ -122,6 +122,15 @@ extension View {
             .environment(model.library)
             .environment(model.downloads)
             .environment(model.lastFM)
-            .tint(model.settings.appearanceTint)
+            .modifier(ChaiAppearanceTint(settings: model.settings))
+    }
+}
+
+private struct ChaiAppearanceTint: ViewModifier {
+    @Environment(\.colorScheme) private var appearance
+    let settings: AppSettings
+
+    func body(content: Content) -> some View {
+        content.tint(settings.appearanceTint(for: appearance))
     }
 }

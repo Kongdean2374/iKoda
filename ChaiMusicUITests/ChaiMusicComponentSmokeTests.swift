@@ -263,7 +263,8 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
 
     @MainActor
     func testChaiThemeSurvivesRelaunchAndAboutOpensPackagedLicense() {
-        let app = launch()
+        let arguments = ["-ChaiMusicUITestAppearance"]
+        let app = launch(extraArguments: arguments)
         openAppearance(in: app)
         let picker = app.buttons["appearance.brand"]
         let preview = control("appearance.preview", in: app)
@@ -275,20 +276,20 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
             XCTAssertTrue(choice.waitForExistence(timeout: 6))
             choice.tap()
             reveal(preview, in: app)
-            XCTAssertTrue(preview.staticTexts[theme].exists)
+            XCTAssertTrue(themeTitle(theme, in: preview).exists)
             capture(app, "theme-" + slug)
         }
 
-        let reopened = launch()
+        let reopened = launch(extraArguments: arguments)
         openAppearance(in: reopened)
         let restoredPreview = control("appearance.preview", in: reopened)
         reveal(restoredPreview, in: reopened)
-        XCTAssertTrue(restoredPreview.staticTexts["Chai Ocean"].exists)
+        XCTAssertTrue(themeTitle("Chai Ocean", in: restoredPreview).exists)
         let reset = reopened.buttons["appearance.reset"]
         reveal(reset, in: reopened, towardTop: true)
         reset.tap()
         reveal(restoredPreview, in: reopened)
-        XCTAssertTrue(restoredPreview.staticTexts["Chai Midnight"].exists)
+        XCTAssertTrue(themeTitle("Chai Midnight", in: restoredPreview).exists)
 
         reopened.navigationBars.buttons.element(boundBy: 0).tap()
         let about = reopened.buttons["settings.about"]
@@ -302,6 +303,11 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let text = reopened.staticTexts["about.license.text"]
         XCTAssertTrue(text.waitForExistence(timeout: 8))
         XCTAssertTrue(text.label.contains("GNU GENERAL PUBLIC LICENSE"))
+    }
+
+    @MainActor
+    private func themeTitle(_ title: String, in preview: XCUIElement) -> XCUIElement {
+        preview.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
     }
 
     @MainActor

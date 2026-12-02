@@ -159,8 +159,8 @@ final class AppSettings {
     var brandAccent: UInt32 { didSet { defaults.set(Int(brandAccent), forKey: Keys.brandAccent) } }
     var usesAlbumColours: Bool { didSet { defaults.set(usesAlbumColours, forKey: Keys.albumColours) } }
 
-    var appearanceTint: Color {
-        brand == .custom ? ChaiBrand.color(brandAccent) : brand.tint
+    func appearanceTint(for appearance: ColorScheme) -> Color {
+        brand == .custom ? ChaiBrand.color(brandAccent) : brand.tint(for: appearance)
     }
 
     func playbackPalette(album: Palette) -> Palette {
@@ -168,7 +168,7 @@ final class AppSettings {
         let canvas = ChaiBrand.color(brand.canvas)
         let surface = ChaiBrand.color(brand.surface)
         return Palette(mesh: [surface, canvas, surface, canvas, surface, canvas, canvas, canvas, surface],
-                       accent: brand == .custom ? appearanceTint : ChaiBrand.color(brand.primary), isLight: false)
+                       accent: ChaiBrand.color(brand == .custom ? brandAccent : brand.primary), isLight: false)
     }
 
     var theme: Theme { didSet { defaults.set(theme.rawValue, forKey: Keys.theme) } }

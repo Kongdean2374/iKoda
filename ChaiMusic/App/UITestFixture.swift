@@ -80,7 +80,7 @@ struct ChaiMusicUITestFixture: View {
                 .accessibilityIdentifier("fixture.sleep")
                 NavigationLink { HomeView() } label: { Text(verbatim: "Cloud home") }
                     .accessibilityIdentifier("fixture.home")
-                if testsCatalogDiagnostics {
+                if testsCatalogDiagnostics || ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestAppearance") {
                     Button { sheet = .settings } label: { Text(verbatim: "Open Settings") }
                         .accessibilityIdentifier("fixture.settings")
                 }

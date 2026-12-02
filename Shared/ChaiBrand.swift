@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import UIKit
 
 enum ChaiBrand: String, CaseIterable, Identifiable, Sendable {
     case midnight, original, ocean, pureBlack, custom
@@ -53,21 +52,13 @@ enum ChaiBrand: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    var tint: Color {
-        let dark = primary, light = lightAccent
-        return Color(uiColor: UIColor { traits in
-            UIColor(chaiRGB: traits.userInterfaceStyle == .dark ? dark : light)
-        })
+    func tint(for appearance: ColorScheme) -> Color {
+        Self.color(appearance == .dark ? primary : lightAccent)
     }
 
-    static func color(_ rgb: UInt32) -> Color { Color(uiColor: UIColor(chaiRGB: rgb)) }
-}
-
-private extension UIColor {
-    convenience init(chaiRGB rgb: UInt32) {
-        self.init(red: CGFloat((rgb >> 16) & 255) / 255,
-                  green: CGFloat((rgb >> 8) & 255) / 255,
-                  blue: CGFloat(rgb & 255) / 255, alpha: 1)
+    static func color(_ rgb: UInt32) -> Color {
+        Color(.sRGB, red: Double((rgb >> 16) & 255) / 255,
+              green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }
 
