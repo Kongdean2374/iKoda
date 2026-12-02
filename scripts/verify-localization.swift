@@ -34,12 +34,12 @@ for (key, translated) in [("Sound Center", "音效中心"), ("Smart Shuffle", "�
 let permissions = app.localizedString(forKey: "NSMicrophoneUsageDescription", value: nil, table: "InfoPlist")
 require(permissions.contains("語音搜尋"), "Localized permission text is missing")
 require(permissions.contains("辨識") && permissions.contains("麥克風"), "Music recognition microphone purpose is missing")
-guard let widget = Bundle(path: path + "/PlugIns/KodaWidgets.appex") else { fatalError("Missing widget extension") }
+guard let widget = Bundle(path: path + "/PlugIns/ChaiMusicWidgets.appex") else { fatalError("Missing widget extension") }
 require(widget.preferredLocalizations.first == "zh-Hant", "Widget locale fallback failed")
 require(widget.localizedString(forKey: "Quick Play", value: nil, table: nil) == "快速播放", "Widget translation missing")
 let enumerator = FileManager.default.enumerator(atPath: path)!
 var coreFound = false
-for case let relative as String in enumerator where relative.hasSuffix("KodaCore_KodaCore.bundle") {
+for case let relative as String in enumerator where relative.hasSuffix("ChaiMusicCore_ChaiMusicCore.bundle") {
     guard let core = Bundle(path: path + "/" + relative) else { continue }
     require(core.localizations.contains("zh-Hant"), "Core lacks zh-Hant")
     require(core.preferredLocalizations.first == "zh-Hant", "Core locale fallback failed")
@@ -55,5 +55,5 @@ for case let relative as String in enumerator where relative.hasSuffix("KodaCore
     require(core.localizedString(forKey: "This playlist is read-only for this account.", value: nil, table: nil) == "這個帳號只能讀取此播放清單。", "Core cloud permission translation missing")
     coreFound = true
 }
-require(coreFound, "Packaged KodaCore resource bundle missing")
-print("PASS: packaged app, widget and KodaCore select zh-Hant for zh-Hant-TW; translated UI and permission strings load.")
+require(coreFound, "Packaged ChaiMusicCore resource bundle missing")
+print("PASS: packaged app, widget and ChaiMusicCore select zh-Hant for zh-Hant-TW; translated UI and permission strings load.")

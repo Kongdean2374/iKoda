@@ -34,7 +34,7 @@ class VersionTests(unittest.TestCase):
         last = versions.identity("0.4.0", 10000, 25, 99)
         following = versions.identity("0.4.0", 10000, 26, 1)
         self.assertEqual(first["build_number"], "12501")
-        self.assertEqual(first["ipa_name"], "Koda-0.4.0-build12501.ipa")
+        self.assertEqual(first["ipa_name"], "ChaiMusic-0.4.0.ipa")
         self.assertLess(int(first["build_number"]), int(rerun["build_number"]))
         self.assertLess(int(last["build_number"]), int(following["build_number"]))
         self.assertNotEqual(first["artifact_name"], rerun["artifact_name"])
@@ -72,25 +72,25 @@ class IPATests(unittest.TestCase):
                 app_info=None, widget_info=None):
         files = {}
         for root, name, identifier, build in (
-            ("Payload/Koda.app", "Koda", "ivors.Koda", "10501"),
-            ("Payload/Koda.app/PlugIns/KodaWidgets.appex", "KodaWidgets", "ivors.Koda.Widgets", widget_build),
+            ("Payload/ChaiMusic.app", "ChaiMusic", "cc.chaihome.ChaiMusic", "10501"),
+            ("Payload/ChaiMusic.app/PlugIns/ChaiMusicWidgets.appex", "ChaiMusicWidgets", "cc.chaihome.ChaiMusic.Widgets", widget_build),
         ):
             info = {"CFBundleShortVersionString": "0.4.0", "CFBundleVersion": build,
                     "CFBundleExecutable": name, "CFBundleIdentifier": identifier,
                     "CFBundleSupportedPlatforms": ["iPhoneOS"]}
-            info.update((app_info if name == "Koda" else widget_info) or {})
+            info.update((app_info if name == "ChaiMusic" else widget_info) or {})
             files[f"{root}/Info.plist"] = (plistlib.dumps(info, fmt=plistlib.FMT_BINARY), 0o644)
             files[f"{root}/{name}"] = ((b"NOPE" if bad_binary else b"\xcf\xfa\xed\xfe") + bytes(60), 0o755)
             localized = {"Immersive Listening": "沉浸式聽歌", "Unlock Touch Controls": "解除觸控鎖定"}
             files[f"{root}/zh-Hant.lproj/Localizable.strings"] = (plistlib.dumps(localized), 0o644)
             files[f"{root}/en.lproj/Localizable.strings"] = (b"compiled English", 0o644)
-        files["Payload/Koda.app/Metadata.appintents/extract.actionsdata"] = (b"general metadata", 0o644)
-        files["Payload/Koda.app/zh-Hant.lproj/InfoPlist.strings"] = (b"compiled purposes", 0o644)
-        files["Payload/Koda.app/KodaCore_KodaCore.bundle/zh-Hant.lproj/Localizable.strings"] = (b"compiled core table", 0o644)
-        files["Payload/Koda.app/KodaCore_KodaCore.bundle/en.lproj/Localizable.strings"] = (b"compiled English", 0o644)
+        files["Payload/ChaiMusic.app/Metadata.appintents/extract.actionsdata"] = (b"general metadata", 0o644)
+        files["Payload/ChaiMusic.app/zh-Hant.lproj/InfoPlist.strings"] = (b"compiled purposes", 0o644)
+        files["Payload/ChaiMusic.app/ChaiMusicCore_ChaiMusicCore.bundle/zh-Hant.lproj/Localizable.strings"] = (b"compiled core table", 0o644)
+        files["Payload/ChaiMusic.app/ChaiMusicCore_ChaiMusicCore.bundle/en.lproj/Localizable.strings"] = (b"compiled English", 0o644)
         if omit:
             files.pop(omit)
-        path = self.root / "Koda-0.4.0-build10501.ipa"
+        path = self.root / "ChaiMusic-0.4.0-build10501.ipa"
         with zipfile.ZipFile(path, "w") as archive:
             for name, (data, mode) in files.items():
                 item = zipfile.ZipInfo(name)
@@ -107,8 +107,8 @@ class IPATests(unittest.TestCase):
 
     def test_checks_actual_plists_executables_and_resources(self):
         app = self.verify(self.fixture())
-        self.assertTrue((app / "Koda").is_file())
-        self.assertTrue((app / "PlugIns/KodaWidgets.appex/KodaWidgets").stat().st_mode & stat.S_IXUSR)
+        self.assertTrue((app / "ChaiMusic").is_file())
+        self.assertTrue((app / "PlugIns/ChaiMusicWidgets.appex/ChaiMusicWidgets").stat().st_mode & stat.S_IXUSR)
 
     def test_checks_retired_carplay_is_not_compiled(self):
         self.verify(self.fixture(), immersive_release=True)
@@ -126,7 +126,7 @@ class IPATests(unittest.TestCase):
 
     def test_rejects_missing_zh_hant_resource(self):
         with self.assertRaisesRegex(ValueError, "Missing compiled Traditional Chinese"):
-            self.verify(self.fixture(omit="Payload/Koda.app/KodaCore_KodaCore.bundle/zh-Hant.lproj/Localizable.strings"))
+            self.verify(self.fixture(omit="Payload/ChaiMusic.app/ChaiMusicCore_ChaiMusicCore.bundle/zh-Hant.lproj/Localizable.strings"))
 
     def test_rejects_non_executable_binary(self):
         with self.assertRaisesRegex(ValueError, "Not a Mach-O"):
@@ -134,7 +134,7 @@ class IPATests(unittest.TestCase):
 
     def test_rejects_missing_executable(self):
         with self.assertRaisesRegex(ValueError, "Missing executable"):
-            self.verify(self.fixture(omit="Payload/Koda.app/Koda"))
+            self.verify(self.fixture(omit="Payload/ChaiMusic.app/ChaiMusic"))
 
     def test_rejects_path_traversal_before_extracting(self):
         with self.assertRaisesRegex(ValueError, "Unsafe IPA member"):

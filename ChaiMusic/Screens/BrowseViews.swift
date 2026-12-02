@@ -1,0 +1,389 @@
+import ChaiMusicCore
+import SwiftUI
+
+/// A mood or genre's page of shelves.
+struct MoodView: View {
+    let mood: Mood
+    @Environment(AppModel.self) private var app
+    @Environment(Player.self) private var player
+    @State private var state: LoadState<[Shelf]> = .loading
+
+    var body: some View {
+        if Platform.isMac {
+            MacPage {
+                MacPageTitle(title: mood.title, subtitle: String(localized: "Browse"))
+                AsyncContent(state: state, retry: load) { shelves in
+                    ForEach(shelves) { MacItemShelf(shelf: $0) }
+                }
+            }
+            .navigationTitle(mood.title)
+            .task { if state.value == nil { await load() } }
+        } else {
+            phoneBody
+        }
+    }
+
+    private var phoneBody: some View {
+        ScrollView {
+            AsyncContent(state: state, retry: load) { shelves in
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    ForEach(shelves) { shelf in
+                        ItemShelf(shelf: shelf) { player.startRadio(from: $0) }
+                    }
+                }
+                .padding(.vertical, 12)
+            }
+        }
+        .navigationTitle(mood.title)
+        .task { if state.value == nil { await load() } }
+    }
+
+    private func load() async {
+        state = .loading
+        do {
+            state = .loaded(try await app.music.mood(mood).shelves)
+        } catch {
+            state = .failed(error.friendlyMessage)
+        }
+    }
+}
+
+/// Every item of a shelf, in a grid.
+struct ShelfGridView: View {
+    let shelf: Shelf
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        if Platform.isMac {
+            MacPage(spacing: 24) {
+                MacPageTitle(title: shelf.title, subtitle: shelf.strapline)
+                MacGrid(items: shelf.items) { item, side in MacItemCard(item: item, width: side) }
+            }
+            .navigationTitle(shelf.title)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 16, alignment: .top)], spacing: 20) {
+                    ForEach(shelf.items) { item in
+                        ItemCard(item: item, width: 160) { player.startRadio(from: $0) }
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle(shelf.title)
+        }
+    }
+}
+
+/// Liked songs or recently played, from the library on this phone.
+struct SavedSongsView: View {
+    let title: String
+    let source: Route.SongSource
+    @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var app
+    @Environment(Library.self) private var library
+    @Environment(Downloads.self) private var downloads
+    @AppStorage("chaimusic.likedSort") private var sort: SongSort = .recent
+    @State private var query = ""
+    @State private var toolbox: PlaylistToolboxRequest?
+
+    private var songs: [Song] {
+        switch source {
+        case .recent: return library.recent
+        case .downloaded: return downloads.songs
+        case .offline: return downloads.readyOfflineSongs
+        case .liked: break
+        }
+        let liked = library.liked
+        switch sort {
+        case .recent: return liked
+        case .title: return liked.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .artist: return liked.sorted { $0.artistLine.localizedStandardCompare($1.artistLine) == .orderedAscending }
+        case .mostPlayed:
+            // Stable for ties: songs played as often keep the order they were liked in.
+            return liked.enumerated().sorted { a, b in
+                let pa = library.plays(of: a.element), pb = library.plays(of: b.element)
+                return pa != pb ? pa > pb : a.offset < b.offset
+            }.map(\.element)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if Platform.isMac { macBody } else { phoneBody }
+        }
+        .sheet(item: $toolbox) { PlaylistToolboxView(request: $0).appEnvironment(app) }
+    }
+
+    private var symbol: (String, Color) {
+        switch source {
+        case .liked: ("heart.fill", .pink)
+        case .recent: ("clock.fill", .orange)
+        case .downloaded: ("arrow.down.circle.fill", .blue)
+        case .offline: ("airplane.circle.fill", .green)
+        }
+    }
+
+    /// The Mac's list: a symbol cover beside the title and count, then the songs in columns.
+    private var macBody: some View {
+        let songs = songs
+        return MacPage(spacing: 28) {
+            MacCollectionHeader(
+                kind: String(localized: "Library"),
+                title: title,
+                detail: songs.isEmpty ? nil : songListDetail(songs),
+                canPlay: !songs.isEmpty,
+                play: { player.play(songs) },
+                shuffle: { player.play(songs, startAt: Int.random(in: 0..<max(songs.count, 1)), shuffled: true) }
+            ) { side in
+                MacSymbolCover(systemImage: symbol.0, tint: symbol.1, size: side)
+            } actions: {
+                if !songs.isEmpty {
+                    Button("Select Songs", systemImage: "checklist") {
+                        toolbox = PlaylistToolboxRequest(source: .songs(title: title, songs: songs))
+                    }.buttonStyle(MacIconButtonStyle())
+                }
+                if source == .liked, !songs.isEmpty {
+                    DownloadButton(songs: songs).buttonStyle(MacIconButtonStyle())
+                }
+                if source == .liked, songs.count > 1 {
+                    Picker(String(localized: "Sort By"), selection: $sort) {
+                        ForEach(SongSort.allCases) { Text($0.title).tag($0) }
+                    }
+                    .fixedSize()
+                }
+                if source == .recent, !songs.isEmpty {
+                    Button(String(localized: "Clear History"), role: .destructive) {
+                        library.clearHistory()
+                        player.clearSmartShuffleHistory()
+                    }
+                        .buttonStyle(.glass)
+                        .controlSize(.large)
+                }
+            }
+            if songs.isEmpty {
+                emptyState.frame(maxWidth: .infinity, minHeight: 300)
+            } else {
+                MacTrackList(songs: songs, play: { player.play(songs, startAt: $0) }, rowMenu: { index in
+                    let song = songs[index]
+                    switch source {
+                    case .liked:
+                        return AnyView(Button(String(localized: "Remove from Liked"), systemImage: "heart.slash", role: .destructive) { library.toggleLike(song) })
+                    case .downloaded:
+                        return AnyView(Button(String(localized: "Remove Download"), systemImage: "trash", role: .destructive) { downloads.remove([song]) })
+                    case .recent, .offline:
+                        return AnyView(EmptyView())
+                    }
+                })
+            }
+        }
+        .navigationTitle(title)
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        switch source {
+        case .liked:
+            ContentUnavailableView(String(localized: "No Liked Songs"), systemImage: "heart", description: Text(String(localized: "Songs you like appear here.")))
+        case .recent:
+            ContentUnavailableView(String(localized: "Nothing Played Yet"), systemImage: "clock", description: Text(String(localized: "Songs you play appear here.")))
+        case .downloaded:
+            ContentUnavailableView(String(localized: "No Downloads"), systemImage: "arrow.down.circle",
+                                   description: Text(String(localized: "Download songs, albums and playlists to play them without a connection.")))
+        case .offline:
+            ContentUnavailableView(String(localized: "Nothing Ready Offline"), systemImage: "airplane",
+                                   description: Text(SavedSongsView.offlineNote))
+        }
+    }
+
+    /// What Ready Offline holds, said where the list is.
+    static let offlineNote = String(localized: "Only songs you choose to download and that have finished downloading appear here. Songs kept automatically while listening stay in the playback cache.")
+
+    private var phoneBody: some View {
+        let songs = songs
+        // Finding plays the matches, as Music does from a filtered list.
+        let shown = LibrarySearch.songs(songs, matching: query)
+        return List {
+            if !shown.isEmpty {
+                PlayShuffleButtons(play: { player.play(shown) }, shuffle: {
+                    player.play(shown, startAt: Int.random(in: 0..<shown.count), shuffled: true)
+                })
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, song in
+                SongRow(song: song) { player.play(shown, startAt: index) }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 12))
+                    .swipeActions(edge: .leading) {
+                        Button(String(localized: "Play Next"), systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext([song]) }
+                            .tint(.indigo)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        switch source {
+                        case .liked:
+                            Button(String(localized: "Unlike"), systemImage: "heart.slash", role: .destructive) { library.toggleLike(song) }
+                        case .downloaded:
+                            Button(String(localized: "Remove Download"), systemImage: "trash", role: .destructive) { downloads.remove([song]) }
+                        case .recent, .offline:
+                            Button(String(localized: "Add to Queue"), systemImage: "text.line.last.and.arrowtriangle.forward") { player.addToQueue([song]) }
+                                .tint(.orange)
+                        }
+                    }
+            }
+        }
+        .listStyle(.plain)
+        .searchable(text: $query, placement: .navigationBarDrawer, prompt: String(localized: "Find in \(title)"))
+        .overlay {
+            if !songs.isEmpty, shown.isEmpty {
+                ContentUnavailableView.search(text: query)
+            }
+            if songs.isEmpty {
+                switch source {
+                case .liked:
+                    ContentUnavailableView(String(localized: "No Liked Songs"), systemImage: "heart", description: Text(String(localized: "Songs you like appear here.")))
+                case .recent:
+                    ContentUnavailableView(String(localized: "Nothing Played Yet"), systemImage: "clock", description: Text(String(localized: "Songs you play appear here.")))
+                case .downloaded:
+                    ContentUnavailableView(String(localized: "No Downloads"), systemImage: "arrow.down.circle",
+                                           description: Text(String(localized: "Download songs, albums and playlists to play them without a connection.")))
+                case .offline:
+                    ContentUnavailableView(String(localized: "Nothing Ready Offline"), systemImage: "airplane",
+                                           description: Text(SavedSongsView.offlineNote))
+                }
+            }
+        }
+        .toolbar {
+            if !songs.isEmpty {
+                Menu("Song Tools", systemImage: "ellipsis") {
+                    Button("Select Songs", systemImage: "checklist") {
+                        toolbox = PlaylistToolboxRequest(source: .songs(title: title, songs: shown))
+                    }
+                    Button("Check Duplicate Songs", systemImage: "square.on.square") {
+                        toolbox = PlaylistToolboxRequest(source: .songs(title: title, songs: shown), checksDuplicates: true)
+                    }
+                }
+            }
+            if source == .recent, !songs.isEmpty {
+                Button(String(localized: "Clear"), role: .destructive) {
+                        library.clearHistory()
+                        player.clearSmartShuffleHistory()
+                    }
+            }
+            if source == .liked, !songs.isEmpty {
+                DownloadButton(songs: songs)
+            }
+            if source == .liked, songs.count > 1 {
+                Menu(String(localized: "Sort"), systemImage: "arrow.up.arrow.down") {
+                    Picker(String(localized: "Sort By"), selection: $sort) {
+                        ForEach(SongSort.allCases) { option in
+                            Label(option.title, systemImage: option.systemImage).tag(option)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(title)
+    }
+}
+
+/// How liked songs are ordered.
+enum SongSort: String, CaseIterable, Identifiable {
+    case recent, title, artist, mostPlayed
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .recent: String(localized: "Recently Liked")
+        case .title: String(localized: "Title")
+        case .artist: String(localized: "Artist")
+        case .mostPlayed: String(localized: "Most Played")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .recent: "clock"
+        case .title: "textformat"
+        case .artist: "music.mic"
+        case .mostPlayed: "flame"
+        }
+    }
+}
+
+/// A list of songs the app put together, with play and shuffle.
+struct SongListView: View {
+    let title: String
+    let subtitle: String?
+    let songs: [Song]
+    @Environment(Player.self) private var player
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        if Platform.isMac {
+            MacPage(spacing: 28) {
+                MacCollectionHeader(
+                    kind: String(localized: "Mix"),
+                    title: title,
+                    detail: [subtitle, songs.isEmpty ? nil : songListDetail(songs)].compactMap { $0 }.joined(separator: " · "),
+                    canPlay: !songs.isEmpty,
+                    play: { player.play(songs) },
+                    shuffle: { player.play(songs, startAt: Int.random(in: 0..<max(songs.count, 1)), shuffled: true) }
+                ) { side in
+                    PlaylistMosaic(songs: songs, size: side, cornerRadius: 12)
+                } actions: {
+                    MacMoreMenu {
+                        Button(String(localized: "Add to Queue"), systemImage: "text.line.last.and.arrowtriangle.forward") { player.addToQueue(songs) }
+                        AddToPlaylistMenu(songs: songs)
+                    }
+                }
+                MacTrackList(songs: songs) { player.play(songs, startAt: $0) }
+            }
+            .navigationTitle(title)
+        } else {
+            phoneBody
+        }
+    }
+
+    private var phoneBody: some View {
+        List {
+            VStack(alignment: .leading, spacing: 14) {
+                if let subtitle {
+                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+                }
+                PlayShuffleButtons(play: { player.play(songs) }, shuffle: {
+                    player.play(songs, startAt: Int.random(in: 0..<max(songs.count, 1)), shuffled: true)
+                })
+            }
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                SongRow(song: song) { player.play(songs, startAt: index) }
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 12))
+                    .swipeActions(edge: .leading) {
+                        Button(String(localized: "Play Next"), systemImage: "text.line.first.and.arrowtriangle.forward") { player.playNext([song]) }
+                            .tint(.indigo)
+                    }
+                    .swipeActions(edge: .trailing) {
+                        Button(String(localized: "Add to Queue"), systemImage: "text.line.last.and.arrowtriangle.forward") { player.addToQueue([song]) }
+                            .tint(.orange)
+                    }
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(title)
+        .toolbar {
+            Menu(String(localized: "More"), systemImage: "ellipsis") {
+                Button(String(localized: "Add to Queue"), systemImage: "text.line.last.and.arrowtriangle.forward") { player.addToQueue(songs) }
+                AddToPlaylistMenu(songs: songs)
+            }
+        }
+    }
+}
+
+/// "42 songs · 2 hr 31 min", under a list's title on the Mac.
+func songListDetail(_ songs: [Song]) -> String {
+    var parts = [songs.count == 1 ? String(localized: "1 song") : String(localized: "\(songs.count) songs")]
+    let minutes = Int(songs.compactMap(\.duration).reduce(0, +) / 60)
+    if minutes > 0 { parts.append(minutes >= 60 ? String(localized: "\(minutes / 60) hr \(minutes % 60) min") : String(localized: "\(minutes) min")) }
+    return parts.joined(separator: " · ")
+}

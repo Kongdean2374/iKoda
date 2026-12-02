@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -13,7 +16,7 @@ concurrency:
 jobs:
   build:
     # Xcode 27 (preview image): the iOS 27 SDK has the audio schemas the new Siri uses
-    # (Koda/Intents/SiriSchemas.swift). Without it that file is left out and the app still builds.
+    # (ChaiMusic/Intents/SiriSchemas.swift). Without it that file is left out and the app still builds.
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -21,7 +24,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 19804 --github-output "$GITHUB_OUTPUT"
 
       - name: Show toolchain
         run: |
@@ -31,11 +34,13 @@ jobs:
       - name: Test release tooling
         run: python3 -m unittest discover -s scripts/tests -v
 
-      - name: Validate localization catalogs
-        run: python3 scripts/validate-localization.py
+      - name: Validate localization and branding
+        run: |
+          python3 scripts/validate-localization.py
+          python3 scripts/audit-brand.py
 
-      - name: Test KodaCore
-        working-directory: KodaCore
+      - name: Test ChaiMusicCore
+        working-directory: ChaiMusicCore
         run: |
           set -o pipefail
           swift test 2>&1 | tee ../core-tests.log
@@ -53,7 +58,7 @@ jobs:
           for attempt in range(10):
               found = [p for p in reports.glob("*")
                        if p.is_file() and p.suffix in (".ips", ".crash")
-                       and ("swiftpm-testing" in p.name or "KodaCoreTests" in p.name)
+                       and ("swiftpm-testing" in p.name or "ChaiMusicCoreTests" in p.name)
                        and p.stat().st_mtime >= time.time() - 3600]
               if found:
                   for report in found:
@@ -70,7 +75,7 @@ jobs:
         run: |
           # Without pipefail the job passes on tail's exit status even when the build fails.
           set -o pipefail
-          xcodebuild -project Koda.xcodeproj -scheme Koda -configuration Release \
+          xcodebuild -project ChaiMusic.xcodeproj -scheme ChaiMusic -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ steps.version.outputs.build_number }}" \
@@ -82,7 +87,7 @@ jobs:
       - name: Package .ipa
         run: |
           mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/Koda.app Payload/
+          cp -R build/Build/Products/Release-iphoneos/ChaiMusic.app Payload/
           zip -qry "${{ steps.version.outputs.ipa_name }}" Payload
           ls -lh "${{ steps.version.outputs.ipa_name }}"
 
@@ -92,7 +97,7 @@ jobs:
             --version "${{ steps.version.outputs.version }}" \
             --build "${{ steps.version.outputs.build_number }}" \
             --output localization-check --apple-tools --immersive-release
-          bash scripts/verify-localization.sh localization-check/Payload/Koda.app
+          bash scripts/verify-localization.sh localization-check/Payload/ChaiMusic.app
           shasum -a 256 "${{ steps.version.outputs.ipa_name }}"
 
       - name: Upload build log
@@ -107,11 +112,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+      - name: Record corresponding source
+        env:
+          SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          {
+            printf 'ChaiMusic is distributed under GNU GPL version 3.\n'
+            printf 'Build revision %s\n' "$(git rev-parse HEAD)"
+            printf 'Source revision https://github.com/Kongdean2374/iKoda/tree/%s\n' "$SOURCE_HEAD"
+            printf 'Corresponding build instructions are in .github/workflows/build.yml.\n'
+          } > SOURCE.txt
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.version.outputs.artifact_name }}
-          path: ${{ steps.version.outputs.ipa_name }}
-          retention-days: 30
+          path: |
+            ${{ steps.version.outputs.ipa_name }}
+            SOURCE.txt
+          retention-days: 7
 
   mac:
     runs-on: xcode-27
@@ -121,14 +139,14 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 19804 --github-output "$GITHUB_OUTPUT"
 
       # One binary for Apple silicon and Intel. Ad-hoc signed: Apple silicon refuses to run
       # unsigned code, and without a Developer ID there is nothing better to sign with.
       - name: Build universal Mac app
         run: |
           set -o pipefail
-          xcodebuild -project Koda.xcodeproj -scheme Koda -configuration Release \
+          xcodebuild -project ChaiMusic.xcodeproj -scheme ChaiMusic -configuration Release \
             -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath build \
             ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
@@ -136,20 +154,20 @@ jobs:
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="-" DEVELOPMENT_TEAM="" \
             build 2>&1 | tee build.log | tail -n 40 \
             || { echo "::group::Errors"; grep -E "error:" build.log | sort -u | head -100; echo "::endgroup::"; exit 1; }
-          lipo -info build/Build/Products/Release-maccatalyst/Koda.app/Contents/MacOS/Koda
+          lipo -info build/Build/Products/Release-maccatalyst/ChaiMusic.app/Contents/MacOS/ChaiMusic
 
-      # The usual disk image: Koda beside a link to Applications, to drag across.
+      # The usual disk image: ChaiMusic beside a link to Applications, to drag across.
       - name: Package .dmg
         run: |
           mkdir dmg
-          cp -R build/Build/Products/Release-maccatalyst/Koda.app dmg/
+          cp -R build/Build/Products/Release-maccatalyst/ChaiMusic.app dmg/
           ln -s /Applications dmg/Applications
           # APFS metadata can exceed hdiutil's automatic source-folder estimate.
           # Leave 25% plus 128 MiB inside the image; empty space compresses away.
           source_kb=$(du -sk dmg | awk '{print $1}')
           image_mb=$(( (source_kb * 5 + 4095) / 4096 + 128 ))
           df -h .
-          hdiutil create -volname Koda -srcfolder dmg -size "${image_mb}m" -fs APFS -format ULFO -ov "${{ steps.version.outputs.dmg_name }}"
+          hdiutil create -volname ChaiMusic -srcfolder dmg -size "${image_mb}m" -fs APFS -format ULFO -ov "${{ steps.version.outputs.dmg_name }}"
           ls -lh "${{ steps.version.outputs.dmg_name }}"
 
       - uses: actions/upload-artifact@v7
@@ -173,12 +191,12 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 19804 --github-output "$GITHUB_OUTPUT"
 
       - name: Validate controls on available iPhone Simulators
         timeout-minutes: 90
         env:
-          KODA_UI_DEVICE: ${{ matrix.device }}
+          CHAIMUSIC_UI_DEVICE: ${{ matrix.device }}
         run: python3 scripts/run-ui-smoke.py
 
       - name: Upload UI results and screenshots
@@ -199,13 +217,13 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 19804 --github-output "$GITHUB_OUTPUT"
 
       - name: Check landscape layout and playback restoration
         timeout-minutes: 40
         env:
-          KODA_UI_DEVICE: compact
-          KODA_UI_FOCUS: immersive
+          CHAIMUSIC_UI_DEVICE: compact
+          CHAIMUSIC_UI_FOCUS: immersive
         run: python3 scripts/run-ui-smoke.py
 
       - name: Upload landscape screenshots and UI results

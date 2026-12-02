@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>cc.chaihome.ChaiMusic</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>chaimusic</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>ChaiMusic uses the microphone only for voice search or when you choose to identify nearby music.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>ChaiMusic turns what you say into a search. On iPhones that support it, this happens on the device.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>ChaiMusic saves lyric cards you choose to save to your photos.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>ChaiMusic uses a photo you pick as your profile picture. It stays on this iPhone.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+	</dict>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+</dict>
+</plist>

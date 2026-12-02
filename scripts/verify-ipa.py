@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path, PurePosixPath
 import plistlib
 import stat
+import struct
 import subprocess
 import zipfile
 
@@ -57,7 +58,7 @@ def inspect_bundle(root: Path, version: str, build: str, apple_tools: bool = Fal
 
 
 def verify_immersive_release(app: Path, main: dict, widget: dict) -> None:
-    widget_bundle = app / "PlugIns/KodaWidgets.appex"
+    widget_bundle = app / "PlugIns/ChaiMusicWidgets.appex"
     for bundle, info in ((app, main), (widget_bundle, widget)):
         manifest = info.get("UIApplicationSceneManifest", {})
         scenes = manifest.get("UISceneConfigurations", {})
@@ -82,6 +83,27 @@ def verify_immersive_release(app: Path, main: dict, widget: dict) -> None:
     print("PASS: general widgets and App Intent metadata retained, with no retired CarPlay or lyrics AI integration.")
 
 
+def verify_brand(app: Path, main: dict, widget: dict) -> None:
+    require(main.get("CFBundleDisplayName") == "ChaiMusic" and main.get("CFBundleName") == "ChaiMusic",
+            "The app must use the ChaiMusic display and bundle names")
+    require(widget.get("CFBundleDisplayName") == "ChaiMusic", "Widget display name does not match")
+    icons = main.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})
+    require(icons.get("CFBundleIconName") == "AppIcon" and (app / "Assets.car").is_file(),
+            "ChaiMusic application icon resources are missing")
+    require(main.get("CFBundleURLTypes") == [
+        {"CFBundleURLName": "cc.chaihome.ChaiMusic", "CFBundleURLSchemes": ["chaimusic"]}
+    ], "Unexpected deep-link scheme")
+    require((app / "GPL-3.0.txt").read_bytes() == (Path(__file__).resolve().parents[1] / "LICENSE").read_bytes(),
+            "Packaged GPL text is missing or differs from the source license")
+    require(not any(app.rglob("*.xctest")), "Test bundle must remain outside the IPA")
+    for root, info in ((app, main), (app / "PlugIns/ChaiMusicWidgets.appex", widget)):
+        binary = (root / info["CFBundleExecutable"]).read_bytes()
+        require(binary[:4] == b"\xcf\xfa\xed\xfe" and struct.unpack_from("<I", binary, 4)[0] == 0x0100000C,
+                f"Expected a thin arm64 mach-o for {root.name}")
+        require(b"ivors.Koda" not in binary and not (root / "_CodeSignature").exists(),
+                f"Unexpected legacy identity or signature for {root.name}")
+    print("PASS: ChaiMusic identity, icon, deep links, corresponding GPL and unsigned arm64 binaries.")
+
 def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool = False,
            immersive_release: bool = False) -> Path:
     require(not output.exists(), f"Verification output already exists: {output}")
@@ -95,7 +117,7 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
             require(item.filename not in names, f"Duplicate IPA member: {item.filename}")
             require(not stat.S_ISLNK(item.external_attr >> 16), f"Unexpected IPA symlink: {item.filename}")
             names.add(item.filename)
-        require("Payload/Koda.app/Info.plist" in names, "IPA does not contain Payload/Koda.app")
+        require("Payload/ChaiMusic.app/Info.plist" in names, "IPA does not contain Payload/ChaiMusic.app")
         output.mkdir(parents=True)
         archive.extractall(output)
         # Python's ZIP extraction does not preserve Unix executable permissions.
@@ -103,12 +125,14 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
             mode = item.external_attr >> 16
             if stat.S_ISREG(mode):
                 (output / item.filename).chmod(mode & 0o777)
-    app = output / "Payload/Koda.app"
+    app = output / "Payload/ChaiMusic.app"
     main = inspect_bundle(app, version, build, apple_tools)
-    require(main.get("CFBundleIdentifier") == "ivors.Koda", "App bundle identifier changed")
+    require(main.get("CFBundleIdentifier") == "cc.chaihome.ChaiMusic", "App bundle identifier changed")
     require("iPhoneOS" in main.get("CFBundleSupportedPlatforms", []), "IPA is not an iOS device build")
-    widget = inspect_bundle(app / "PlugIns/KodaWidgets.appex", version, build, apple_tools)
-    require(widget.get("CFBundleIdentifier") == "ivors.Koda.Widgets", "Widget bundle identifier changed")
+    widget = inspect_bundle(app / "PlugIns/ChaiMusicWidgets.appex", version, build, apple_tools)
+    require(widget.get("CFBundleIdentifier") == "cc.chaihome.ChaiMusic.Widgets", "Widget bundle identifier changed")
+    if tuple(map(int, version.split("."))) >= (0, 9, 0):
+        verify_brand(app, main, widget)
     if immersive_release:
         verify_immersive_release(app, main, widget)
         if tuple(map(int, version.split("."))) >= (0, 8, 1):
@@ -126,8 +150,8 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
                                                        "Segmented LED", "Lyric Interaction")),
                         "Missing Audio Visualization Overhaul localization resources")
     localized_file(app, "InfoPlist.strings")
-    core = list(app.rglob("KodaCore_KodaCore.bundle"))
-    require(len(core) == 1, "Expected one packaged KodaCore resource bundle")
+    core = list(app.rglob("ChaiMusicCore_ChaiMusicCore.bundle"))
+    require(len(core) == 1, "Expected one packaged ChaiMusicCore resource bundle")
     localized_file(core[0], "Localizable.strings")
     print(f"PASS: {ipa.name}; app/widget version {version} build {build}; valid executables and compiled zh-Hant resources.")
     return app
