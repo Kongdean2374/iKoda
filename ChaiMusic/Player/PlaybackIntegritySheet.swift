@@ -46,16 +46,18 @@ struct IntegrityReadout: View {
                         }
                     }
                 }
-                Button("Copy Diagnostics", systemImage: "doc.on.doc") {
+                Button {
                     UIPasteboard.general.string = sections.flatMap { $0.1 }.map { "\($0.label) — \($0.value)" }
                         .joined(separator: "\n")
                     copied = true
+                } label: {
+                    if copied {
+                        Label("Diagnostics Copied", systemImage: "checkmark")
+                    } else {
+                        Label("Copy Diagnostics", systemImage: "doc.on.doc")
+                    }
                 }
                 .accessibilityIdentifier("integrity.copy")
-                if copied {
-                    Label("Diagnostics Copied", systemImage: "checkmark")
-                        .accessibilityIdentifier("integrity.copied")
-                }
             }
             .navigationTitle(title)
             .accessibilityIdentifier(reportIdentifier)

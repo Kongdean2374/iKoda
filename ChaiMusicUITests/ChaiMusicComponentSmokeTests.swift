@@ -233,7 +233,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let copy = app.buttons["integrity.copy"]
         reveal(copy, in: app)
         copy.tap()
-        XCTAssertTrue(control("integrity.copied", in: app).waitForExistence(timeout: 5))
+        expectState(copy, matching: NSPredicate(format: "label == %@", "Diagnostics Copied"))
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "SAPISID=")).firstMatch.exists)
         app.buttons["integrity.done"].tap()
         XCTAssertFalse(report.exists)

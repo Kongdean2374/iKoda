@@ -6,7 +6,7 @@ struct ChaiMusicAvatarTests {
     // Golden values: a profile's default avatar must not change between
     // launches, builds or platforms, so these are fixed, not recomputed.
     @Test func seededAvatarsAreFixed() {
-        #expect(ChaiMusicAvatar.seeded("chaimusic") == ChaiMusicAvatar(shape: 6, color: 9, eyes: 0, mouth: 1, extra: 5, blush: false))
+        #expect(ChaiMusicAvatar.seeded("koda") == ChaiMusicAvatar(shape: 6, color: 9, eyes: 0, mouth: 1, extra: 5, blush: false))
         #expect(ChaiMusicAvatar.seeded("8d1f2c4e-0b7a-4c55-9e36-5f0a2b1c9d77")
             == ChaiMusicAvatar(shape: 1, color: 9, eyes: 0, mouth: 0, extra: 2, blush: true))
         #expect(ChaiMusicAvatar.seeded("Ivor") == ChaiMusicAvatar(shape: 5, color: 4, eyes: 3, mouth: 1, extra: 5, blush: true))
