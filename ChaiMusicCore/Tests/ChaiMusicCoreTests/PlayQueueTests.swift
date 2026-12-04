@@ -129,6 +129,25 @@ func ids(_ items: some Sequence<QueueItem>) -> [String] { items.map(\.song.id) }
         #expect(q.history.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func enablingShuffleAfterAdvancingPreservesActualListeningHistory(smart: Bool) throws {
+        var queue = PlayQueue()
+        var rng = SeededGenerator(state: 7)
+        queue.replace(with: songs(6), startAt: 2)
+        queue.retainCurrentCollection()
+        let consumed = try #require(queue.current?.id)
+        queue.advance(automatic: true)
+        let current = queue.current
+
+        if smart { queue.setSmartShuffle(true, settings: .init(), context: .init(), using: &rng) }
+        else { queue.setShuffle(true, using: &rng) }
+
+        #expect(queue.current == current)
+        #expect(queue.session?.outcomes[consumed] == .finished)
+        #expect(queue.upcoming.count == 2)
+        #expect(queue.upcoming.allSatisfy { $0.id != consumed })
+    }
+
     @Test func shuffleTwiceIsANoOp() {
         var rng = SeededGenerator(state: 9)
         var q = PlayQueue()

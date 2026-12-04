@@ -5,6 +5,11 @@ on:
     branches: [main, beta]
   pull_request:
   workflow_dispatch:
+    inputs:
+      ios_only:
+        description: Re-run the iOS Release and Core tests after a runner cancellation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -132,6 +137,7 @@ jobs:
           retention-days: 7
 
   mac:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -177,6 +183,7 @@ jobs:
           retention-days: 30
 
   simulator:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -210,6 +217,7 @@ jobs:
 
 
   immersive-screenshots:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:

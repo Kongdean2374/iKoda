@@ -39,7 +39,7 @@ The baseline is [Koda 0.8.4 PR #20](https://github.com/Kongdean2374/iKoda/pull/2
 
 ## Playback fixes after device feedback
 
-- Tapping a track in a playlist with shuffle enabled starts a new cycle at the chosen track. The rest of the complete playlist follows in shuffled order. The explicit Play and Shuffle commands still select their respective modes.
+- Tapping a track in a playlist with shuffle enabled starts a new cycle at the chosen track. The rest of the complete playlist follows in shuffled order. Turning on shuffle immediately after a sequential selection also makes the bypassed tracks eligible, while preserving the current occurrence and position.
 - The player retries a stall when the current item unexpectedly pauses before its end while the listener still wants playback. It holds the same occurrence and position and uses the existing bounded retry policy. Local PCM files can recover offline. Settings for manual pause, interruptions and the sleep timer still apply.
 - The audio information screen records buffering timeouts, unexpected pauses and media-service resets. The AutoMix log uses recoverable file operations and rotates during playback.
 - A new Core test covers track 522 in a 526-track playlist, in both shuffle modes, and verifies that the captured order and 525 upcoming tracks survive a cold restore. The local audio integration test forces AVFoundation to pause and checks recovery without network. The cause of the reported process restart still requires device diagnostics.

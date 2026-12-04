@@ -157,12 +157,15 @@ struct PlayerPlaylistLoadingTests {
         #expect(!h.player.isShuffled)
     }
 
-    @Test(arguments: [false, true])
-    func selectingRow522WithShuffleStartsANew526SongCycle(smart: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func selectingRow522AndShufflingStartsANew526SongCycle(smart: Bool, shuffleBeforeSelection: Bool) async throws {
         let h = try Harness()
         defer { h.cleanUp() }
         let player = h.player
-        if smart { player.setSmartShuffle(true) } else { player.setShuffle(true) }
+        func enableShuffle() {
+            if smart { player.setSmartShuffle(true) } else { player.setShuffle(true) }
+        }
+        if shuffleBeforeSelection { enableShuffle() }
         player.setRepeat(.all)
         let pages = Pages()
         player.playlistPageLoader = { try await pages.load($0) }
@@ -174,7 +177,16 @@ struct PlayerPlaylistLoadingTests {
         let task = player.playPlaylist(songs(0..<523), continuation: "rest", startAt: 521, sourceID: "large")
         try await waitForRequest("rest", pages: pages)
         await pages.complete("rest", songs: songs(523..<526), next: nil)
-        #expect(await task.value)
+        let started = await task.value
+        #expect(started)
+        if !shuffleBeforeSelection {
+            let selected = player.queue.current?.id
+            let session = player.queue.session?.id
+            #expect(player.queue.currentIndex == 521)
+            enableShuffle()
+            #expect(player.queue.current?.id == selected)
+            #expect(player.queue.session?.id == session)
+        }
 
         let queue = player.queue
         #expect(queue.current?.song.id == "song-521")

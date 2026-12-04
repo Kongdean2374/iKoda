@@ -572,11 +572,11 @@ public struct PlayQueue: Codable, Sendable, Equatable {
     public mutating func setSmartShuffle<R: RandomNumberGenerator>(_ on: Bool, settings: SmartShuffleSettings,
                                                                   context: SmartShuffleContext, using rng: inout R) {
         guard on != isSmartShuffled else { return }
+        if on, !isShuffled { prepareFirstShuffle() }
         let base = (currentIndex ?? -1) + 1
         let slots = shuffleSlots(startingAt: base)
         changedOrdering(.strategyChanged)
         if on {
-            if !isShuffled { unshuffledOrder = items.map(\.id) }
             let candidates = slots.map { items[$0] }
             let ranked = SmartShuffle.order(candidates, after: current?.song, settings: settings, context: context, using: &rng)
             for (slot, item) in zip(slots, ranked) { items[slot] = item }
@@ -631,9 +631,9 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             return
         }
         guard on != isShuffled else { return }
+        if on { prepareFirstShuffle() }
         changedOrdering(.strategyChanged)
         if on {
-            unshuffledOrder = items.map(\.id)
             guard let currentIndex else {
                 items.shuffle(using: &rng)
                 isShuffled = true
@@ -669,6 +669,20 @@ public struct PlayQueue: Codable, Sendable, Equatable {
             unshuffledOrder = []
         }
         isShuffled = on
+    }
+
+    private mutating func prepareFirstShuffle() {
+        unshuffledOrder = items.map(\.id)
+        // Starting a sequential playlist at a later row bypasses its prefix. If shuffle
+        // opens before playback advances, those bypassed rows have still never played.
+        guard let currentIndex, currentIndex > 0, let session, session.cycleNumber == 1,
+              session.orderingReason == .sourceSelected, session.manualReplays == 0,
+              session.outcomes.count == currentIndex,
+              items.prefix(currentIndex).allSatisfy({ session.outcomes[$0.id] == .inferred }) else { return }
+        self.session?.outcomes.removeAll()
+        let selected = items.remove(at: currentIndex)
+        items.insert(selected, at: 0)
+        self.currentIndex = 0
     }
 
     private func shuffleSlots(startingAt base: Int) -> [Int] {
