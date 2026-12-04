@@ -366,8 +366,8 @@ public final class Player {
     /// The item AVFoundation played last, to tell a song that finished from one it dropped.
     private var lastAVItem: AVPlayerItem?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var stallWatchdog: Task<Void, Never>?
-    /// How long the player may wait on the network, wanting to play, before the song is reloaded.
+    @ObservationIgnored private var stallWatchdog: Task<Void, Never>?
+    /// How long an unintentional playback stop can last before the current item is reloaded.
     var stallTimeout: Duration = .seconds(15)
     /// Test seam: rewrite a stream before it is played.
     var streamRewriter: ((ResolvedStream) -> ResolvedStream)?
