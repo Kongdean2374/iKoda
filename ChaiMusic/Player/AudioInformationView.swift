@@ -110,6 +110,9 @@ struct AudioInformationView: View {
         case .interruptionBegan: String(localized: "System audio interruption began")
         case .interruptionEnded: String(localized: "System audio interruption ended")
         case .pausedByUser: String(localized: "Playback paused")
+        case .playbackStalled: String(localized: "Audio buffering timed out")
+        case .unexpectedPause: String(localized: "Audio stopped unexpectedly")
+        case .mediaServicesReset: String(localized: "System audio services restarted")
         }
     }
 }

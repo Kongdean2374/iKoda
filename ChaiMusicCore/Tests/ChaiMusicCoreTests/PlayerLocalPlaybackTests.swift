@@ -103,6 +103,37 @@ struct PlayerLocalPlaybackTests {
         #expect(h.player.queue.currentIndex == 1)
     }
 
+    @Test func unexpectedMidSongPauseReloadsTheSameOccurrenceAndPositionOffline() async throws {
+        let h = try Harness()
+        defer { h.cleanUp() }
+        let player = h.player
+        player.stallTimeout = .milliseconds(100)
+        player.networkSnapshotOverride = NetworkSnapshot(status: .offline, interface: .unknown)
+        player.play(h.songs)
+        try await waitFor("playing local item") { player.phase == .ready && player.playbackEngine.timeControlStatus == .playing }
+        player.seek(to: 32)
+        try await waitFor("the explicit seek") { player.playbackEngine.currentTime().seconds >= 31.9 }
+
+        let originalItem = try #require(player.currentPlayerItem)
+        let originalOccurrence = try #require(player.queue.current?.id)
+        let order = player.queue.items.map(\.id)
+        player.playbackEngine.pause() // AVFoundation stopped; listener intent remains Play.
+        try await waitFor("an offline reload of the stopped item") {
+            player.currentPlayerItem !== originalItem && player.playbackEngine.timeControlStatus == .playing
+                && player.diagnosticEvents.contains { $0.kind == .recovered }
+        }
+        #expect(player.diagnosticEvents.contains { $0.kind == .unexpectedPause })
+        #expect(player.diagnosticEvents.contains { $0.kind == .recovered })
+        #expect(player.queue.current?.id == originalOccurrence)
+        #expect(player.queue.items.map(\.id) == order)
+        #expect((31.9..<36).contains(player.position()))
+
+        player.pause()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(player.playbackEngine.timeControlStatus == .paused)
+        #expect(player.diagnosticEvents.filter { $0.kind == .unexpectedPause }.count == 1)
+    }
+
     @Test func manualNextRewindsAStandbyParkedAtAnAutoMixEntryPoint() async throws {
         let h = try Harness()
         defer { h.cleanUp() }

@@ -4829,6 +4829,22 @@
         }
       }
     },
+    "Audio buffering timed out": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio buffering timed out"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音訊緩衝逾時"
+          }
+        }
+      }
+    },
     "Audio Channels": {
       "extractionState": "manual",
       "localizations": {
@@ -4876,6 +4892,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "音訊資訊"
+          }
+        }
+      }
+    },
+    "Audio stopped unexpectedly": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio stopped unexpectedly"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音訊意外停止"
           }
         }
       }
@@ -20414,6 +20446,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "系統音訊中斷結束"
+          }
+        }
+      }
+    },
+    "System audio services restarted": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "System audio services restarted"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系統音訊服務已重新啟動"
           }
         }
       }

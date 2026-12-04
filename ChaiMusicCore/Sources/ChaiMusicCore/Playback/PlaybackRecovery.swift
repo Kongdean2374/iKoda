@@ -104,6 +104,7 @@ public struct RecoveryTicket: Equatable, Sendable {
     public let attempt: Int
     public let delay: TimeInterval
     public let position: TimeInterval
+    public let requiresNetwork: Bool
 }
 
 /// Pure retry policy: no timers, player creation, network calls, or queue advancement.
@@ -145,7 +146,7 @@ public struct PlaybackRecovery: Sendable {
     }
 
     public mutating func request(for id: UUID, at position: TimeInterval, error: Error?,
-                                 wantsToPlay: Bool, network: NetworkSnapshot) -> Decision {
+                                 wantsToPlay: Bool, network: NetworkSnapshot, requiresNetwork: Bool = true) -> Decision {
         guard wantsToPlay else { return .ignore }
         begin(for: id)
         let reason = PlaybackFailureReason.classify(error)
@@ -160,11 +161,11 @@ public struct PlaybackRecovery: Sendable {
         guard pending == nil, !waitingForNetwork else { return .ignore }
         lastFailure = reason
         guard attempts < maximumAttempts else { return .stop(reason) }
-        if network.status != .online {
+        if requiresNetwork, network.status != .online {
             waitingForNetwork = true
             return .waitForNetwork
         }
-        return schedule(for: id, position: position)
+        return schedule(for: id, position: position, requiresNetwork: requiresNetwork)
     }
 
     public mutating func networkRestored(for id: UUID, at position: TimeInterval, wantsToPlay: Bool) -> Decision {
@@ -186,12 +187,12 @@ public struct PlaybackRecovery: Sendable {
         return schedule(for: id, position: position)
     }
 
-    private mutating func schedule(for id: UUID, position: TimeInterval) -> Decision {
+    private mutating func schedule(for id: UUID, position: TimeInterval, requiresNetwork: Bool = true) -> Decision {
         let nextAttempt = attempts + 1
         generation &+= 1
         let ticket = RecoveryTicket(occurrenceID: id, generation: generation, attempt: nextAttempt,
                                     delay: min(maximumDelay, baseDelay * pow(2, Double(nextAttempt - 1))),
-                                    position: position.isFinite ? max(0, position) : 0)
+                                    position: position.isFinite ? max(0, position) : 0, requiresNetwork: requiresNetwork)
         pending = ticket
         return .retry(ticket)
     }
@@ -204,7 +205,7 @@ public struct PlaybackRecovery: Sendable {
     /// the ticket also makes a late timer callback harmless after another restoration.
     @discardableResult
     public mutating func suspendForNetwork(_ ticket: RecoveryTicket) -> Bool {
-        guard isCurrent(ticket) else { return false }
+        guard isCurrent(ticket), ticket.requiresNetwork else { return false }
         pending = nil
         waitingForNetwork = true
         generation &+= 1

@@ -536,6 +536,7 @@ public final class Player {
         artworkTask?.cancel()
         animatedArtworkTask?.cancel()
         for task in channelTasks.values { task.cancel() }
+        stallWatchdog?.cancel()
         networkTask?.cancel()
         recoveryTask?.cancel()
         playlistLoadingTask?.cancel()
@@ -833,7 +834,7 @@ public final class Player {
     }
 
     public func playLocalPlaylist(_ songs: [Song], id: UUID, title: String, startAt: Int) {
-        replacePlaybackQueue(songs, startAt: startAt, shuffled: false, flowSourceID: nil,
+        replacePlaybackQueue(songs, startAt: startAt, shuffled: isShuffled, flowSourceID: nil,
                              source: .init(playlistID: id.uuidString, title: title,
                                            expectedCount: songs.count, kind: .localPlaylist))
     }
@@ -878,12 +879,14 @@ public final class Player {
     /// Prepare the complete ordered source before replacing or shuffling the queue. `songs`
     /// must be an unmodified source prefix paired with its next cursor, not filtered UI rows.
     /// A nil index chooses a random first song from the FULL source when shuffled.
+    /// A selected row inherits the current shuffle setting unless the caller specifies a mode.
     /// The returned task may be awaited by Siri; views can ignore it and navigate away.
     @discardableResult
     public func playPlaylist(_ songs: [Song], continuation: String?, startAt: Int? = nil,
-                             shuffled: Bool = false, sourceID: String? = nil,
+                             shuffled: Bool? = nil, sourceID: String? = nil,
                              completedPageTokens: Set<String> = [],
                              checkpoint evidence: PlaylistQueueLoader.Checkpoint? = nil) -> Task<Bool, Never> {
+        let shuffled = shuffled ?? (startAt != nil && isShuffled)
         acceptExplicitPlayback()
         cancelPlaylistLoading()
         let checkpoint = evidence ?? PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: songs, continuation: continuation),
@@ -1292,6 +1295,7 @@ public final class Player {
                       self.generation == seekGeneration else { return }
                 self.sampleTime()
                 self.updateNowPlaying()
+                self.armStallWatchdog()
             }
         }
     }
@@ -1544,6 +1548,7 @@ public final class Player {
                 phase = .ready
                 restoreStallWaiting()
                 if wantsToPlay && !interruption.isInterrupted { avPlayer.play() }
+                armStallWatchdog()
                 sampleTime()
                 refreshAudioInformation()
                 measureAudioFormat(of: playerItem, occurrence: item.id, generation: token)
@@ -2255,6 +2260,7 @@ public final class Player {
         try? await Task.sleep(for: .seconds(wait + min(0.6, max(0.1, overlap / 2))))
         guard !Task.isCancelled else { return }
         scheduledStart = nil
+        if avPlayer === incoming { armStallWatchdog() }
         let outNow = outgoingItem.currentTime().seconds
         let inNow = incomingItem.currentTime().seconds
         // With no overlap the old song has already stopped at its end; there is nothing to compare.
@@ -2667,7 +2673,7 @@ public final class Player {
         guard status == avPlayer.timeControlStatus else { return }
         trace("timeControl \(status.rawValue) t=\(avPlayer.currentTime().seconds)")
         // An AutoMix start scheduled on the clock waits by design, a moment; that isn't buffering.
-        let awaitingStart = scheduledStart.map { Date() < $0.addingTimeInterval(0.25) } ?? false
+        let awaitingStart = isAwaitingScheduledStart
         // Stopped or stuck while the listener wants sound is what a silence is; the log says
         // why, and for how long, since nothing on screen does.
         if wantsToPlay, status != .playing, !awaitingStart, phase == .ready {
@@ -2680,7 +2686,7 @@ public final class Player {
             AutoMixLog.note("playing again after \(Date().timeIntervalSince(since).s1) s")
         }
         isBuffering = wantsToPlay && !awaitingStart && (status == .waitingToPlayAtSpecifiedRate || phase == .loading)
-        if !awaitingStart { armStallWatchdog(status) }
+        armStallWatchdog()
         if status == .playing, phase == .ready,
            let item = avPlayer.currentItem, occurrences[ObjectIdentifier(item)] == queue.current?.id {
             reportStart()
@@ -2731,17 +2737,40 @@ public final class Player {
         }
     }
 
-    /// Waiting on the network for too long while the listener wants sound: reload the song where it was.
-    private func armStallWatchdog(_ status: AVPlayer.TimeControlStatus) {
+    private var isAwaitingScheduledStart: Bool {
+        scheduledStart.map { Date() < $0.addingTimeInterval(0.25) } ?? false
+    }
+
+    private var stalledPlaybackStatus: AVPlayer.TimeControlStatus? {
+        guard wantsToPlay, !interruption.isInterrupted, !isAwaitingScheduledStart, phase == .ready,
+              recovery.pending == nil, !recovery.waitingForNetwork else { return nil }
+        let status = avPlayer.timeControlStatus
+        if status == .waitingToPlayAtSpecifiedRate { return status }
+        // A scheduled or buffering player can settle at .paused without posting a failure.
+        // Require a current item that stopped early, so normal endings and sleep still win.
+        guard status == .paused, let item = avPlayer.currentItem, item.status == .readyToPlay,
+              occurrences[ObjectIdentifier(item)] == queue.current?.id, stoppedEarly(item) else { return nil }
+        return status
+    }
+
+    /// Reload an item that stays stalled at its current position, with the same finite retry budget.
+    private func armStallWatchdog() {
         stallWatchdog?.cancel()
-        guard status == .waitingToPlayAtSpecifiedRate, wantsToPlay, !interruption.isInterrupted,
-              recovery.pending == nil, !recovery.waitingForNetwork, phase == .ready, let id = queue.current?.id else { return }
+        stallWatchdog = nil
+        guard let status = stalledPlaybackStatus, let id = queue.current?.id else { return }
+        let source = ObjectIdentifier(avPlayer)
+        let token = generation
+        let item = avPlayer.currentItem.map(ObjectIdentifier.init)
         // A song that never got going is broken sooner than one that stalled mid-way on a slow network.
         let timeout = avPlayer.currentItem?.status == .readyToPlay ? stallTimeout : stallTimeout * 0.5
         stallWatchdog = Task { [weak self] in
             try? await Task.sleep(for: timeout)
-            guard !Task.isCancelled, let self, self.wantsToPlay, self.queue.current?.id == id,
-                  self.avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.stallWatchdog = nil
+            guard self.generation == token, ObjectIdentifier(self.avPlayer) == source,
+                  self.avPlayer.currentItem.map(ObjectIdentifier.init) == item, self.queue.current?.id == id,
+                  self.stalledPlaybackStatus == status, !self.isPlaybackSessionFinished, !self.evaluateSleepTimer() else { return }
+            self.recordDiagnostic(status == .paused ? .unexpectedPause : .playbackStalled)
             trace("stalled, reloading")
             self.recover(id, at: self.position())
         }
@@ -2771,7 +2800,8 @@ public final class Player {
         }
         let decision = isRejectedLocalItem
             ? recovery.requestLocalReplacement(for: id, at: seconds, wantsToPlay: true, network: recoveryNetwork)
-            : recovery.request(for: id, at: seconds, error: error, wantsToPlay: true, network: recoveryNetwork)
+            : recovery.request(for: id, at: seconds, error: error, wantsToPlay: true, network: recoveryNetwork,
+                               requiresNetwork: error != nil || currentStream?.url.isFileURL != true)
         guard decision != .ignore else { return }
         recordDiagnostic(.playbackFailed, reason: isRejectedLocalItem ? .unavailable : PlaybackFailureReason.classify(error))
         applyRecovery(decision, position: seconds)
@@ -2828,22 +2858,23 @@ public final class Player {
                       !self.interruption.isInterrupted, self.recovery.isCurrent(ticket),
                       !self.isPlaybackSessionFinished, !self.evaluateSleepTimer() else { return }
                 self.recoveryTask = nil
-                if self.recoveryNetwork.status != .online {
+                if ticket.requiresNetwork, self.recoveryNetwork.status != .online {
                     if self.recovery.suspendForNetwork(ticket) {
                         self.applyRecovery(.waitForNetwork, position: ticket.position)
                     }
                     return
                 }
                 // Forget the expired/failed URL, not the identity or a valid offline file.
-                guard let song = self.queue.current?.song else { return }
-                await self.music.invalidateStream(song.id)
+                if ticket.requiresNetwork, let song = self.queue.current?.song {
+                    await self.music.invalidateStream(song.id)
+                }
                 guard !Task.isCancelled, self.generation == token,
                       self.queue.current?.id == ticket.occurrenceID, self.wantsToPlay,
                       !self.interruption.isInterrupted, self.recovery.isCurrent(ticket),
                       !self.isPlaybackSessionFinished, !self.evaluateSleepTimer() else { return }
                 // Network may have changed during URL invalidation. A scheduled timer is not
                 // an attempt: charge the budget only immediately before this actual reload.
-                guard self.recoveryNetwork.status == .online else {
+                guard !ticket.requiresNetwork || self.recoveryNetwork.status == .online else {
                     if self.recovery.suspendForNetwork(ticket) {
                         self.applyRecovery(.waitForNetwork, position: ticket.position)
                     }
@@ -2902,6 +2933,7 @@ public final class Player {
         playlistRecoveryRevision &+= 1
         networkChanged(networkSnapshotOverride ?? NetworkPath.shared.snapshot)
         resumePlaylistLoadingIfAllowed()
+        if stallWatchdog == nil || stallWatchdog?.isCancelled == true { armStallWatchdog() }
         refreshAudioInformation()
     }
 
@@ -3041,6 +3073,7 @@ public final class Player {
     /// Media-server resets invalidate AVFoundation objects. Rebuild the one main pipeline
     /// without treating the reset as a next-song request or as permission to resume a pause.
     func handleMediaServicesReset() {
+        recordDiagnostic(.mediaServicesReset)
         _ = evaluateSleepTimer()
         if isPlaybackSessionFinished {
             // The server invalidated even an empty player. Rebuild only when the listener

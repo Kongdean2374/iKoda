@@ -157,6 +157,44 @@ struct PlayerPlaylistLoadingTests {
         #expect(!h.player.isShuffled)
     }
 
+    @Test(arguments: [false, true])
+    func selectingRow522WithShuffleStartsANew526SongCycle(smart: Bool) async throws {
+        let h = try Harness()
+        defer { h.cleanUp() }
+        let player = h.player
+        if smart { player.setSmartShuffle(true) } else { player.setShuffle(true) }
+        player.setRepeat(.all)
+        let pages = Pages()
+        player.playlistPageLoader = { try await pages.load($0) }
+        player.playlistRandomIndex = { _ in
+            Issue.record("A selected source row must determine the first song")
+            return 0
+        }
+
+        let task = player.playPlaylist(songs(0..<523), continuation: "rest", startAt: 521, sourceID: "large")
+        try await waitForRequest("rest", pages: pages)
+        await pages.complete("rest", songs: songs(523..<526), next: nil)
+        #expect(await task.value)
+
+        let queue = player.queue
+        #expect(queue.current?.song.id == "song-521")
+        #expect(queue.currentIndex == 0)
+        #expect(queue.session?.cycleNumber == 1)
+        #expect(queue.session?.outcomes.isEmpty == true)
+        #expect(queue.session?.sourceOrder.count == 526)
+        #expect(queue.isShuffled)
+        #expect(queue.isSmartShuffled == smart)
+        #expect(queue.repeatMode == .all)
+        #expect(queue.upcoming.count == 525)
+        #expect(Set(queue.upcoming.map(\.song.id)) == Set(songs(0..<526).map(\.id)).subtracting(["song-521"]))
+
+        player.persistQueueNow()
+        let restored = Player(music: YouTubeMusic(defaultsSuite: h.suite), storageDirectory: h.directory, defaults: h.defaults)
+        #expect(restored.queue.items.map(\.id) == queue.items.map(\.id))
+        #expect(restored.queue.current?.id == queue.current?.id)
+        #expect(restored.upcoming.count == 525)
+    }
+
     @Test func failedLaterPageKeepsOldQueueAndRetryDoesNotDuplicateAcceptedPages() async throws {
         let h = try Harness()
         defer { h.cleanUp() }

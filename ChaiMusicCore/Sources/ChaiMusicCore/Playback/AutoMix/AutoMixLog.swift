@@ -13,6 +13,7 @@ public enum AutoMixLog {
     private static let queue = DispatchQueue(label: "chaimusic.automix.log", qos: .utility)
     nonisolated(unsafe) private static var file: URL?
     private static let started = Date()
+    private static let maximumBytes: UInt64 = 2_000_000
 
     /// Where the log file is, once the player has a folder.
     public static var fileURL: URL? { queue.sync { file } }
@@ -20,14 +21,7 @@ public enum AutoMixLog {
     static func configure(directory: URL?) {
         guard let directory else { return }
         let url = directory.appending(path: "automix.log")
-        queue.async {
-            file = url
-            // Kept short: past 2 MB the older half goes.
-            if let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int, size > 2_000_000,
-               let data = try? Data(contentsOf: url) {
-                try? data.suffix(1_000_000).write(to: url, options: .atomic)
-            }
-        }
+        queue.async { file = url }
     }
 
     static func note(_ message: @autoclosure () -> String) {
@@ -38,14 +32,29 @@ public enum AutoMixLog {
         queue.async {
             guard let file else { return }
             let data = Data("\(Date().formatted(.iso8601)) \(line)\n".utf8)
-            if let handle = try? FileHandle(forWritingTo: file) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                try? handle.close()
-            } else {
-                try? data.write(to: file)
-            }
+            // Diagnostics stay best-effort when the file is protected, removed, or storage is full.
+            try? append(data, to: file)
         }
+    }
+
+    private static func append(_ data: Data, to file: URL) throws {
+        guard FileManager.default.fileExists(atPath: file.path) else {
+            try data.write(to: file, options: .atomic)
+            return
+        }
+        let handle = try FileHandle(forUpdating: file)
+        defer { try? handle.close() }
+        let end = try handle.seekToEnd()
+        guard end + UInt64(data.count) > maximumBytes else {
+            try handle.write(contentsOf: data)
+            return
+        }
+        // Keep complete recent lines using bounded I/O, even after a long background session.
+        try handle.seek(toOffset: end - min(end, maximumBytes / 2))
+        var recent = try handle.read(upToCount: Int(maximumBytes / 2)) ?? Data()
+        if let firstLineEnd = recent.firstIndex(of: 10) { recent.removeSubrange(recent.startIndex...firstLineEnd) }
+        recent.append(data)
+        try recent.write(to: file, options: .atomic)
     }
 
     private static func stamp() -> String {

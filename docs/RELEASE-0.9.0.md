@@ -37,6 +37,13 @@ The baseline is [Koda 0.8.4 PR #20](https://github.com/Kongdean2374/iKoda/pull/2
 | 27 | Core, two iPhone sizes, immersive report, unsigned iOS Release and universal Catalyst workflow. |
 | 28 | Current README, original icon vectors and historical release notes retained. |
 
+## Playback fixes after device feedback
+
+- Tapping a track in a playlist with shuffle enabled starts a new cycle at the chosen track. The rest of the complete playlist follows in shuffled order. The explicit Play and Shuffle commands still select their respective modes.
+- The player retries a stall when the current item unexpectedly pauses before its end while the listener still wants playback. It holds the same occurrence and position and uses the existing bounded retry policy. Local PCM files can recover offline. Settings for manual pause, interruptions and the sleep timer still apply.
+- The audio information screen records buffering timeouts, unexpected pauses and media-service resets. The AutoMix log uses recoverable file operations and rotates during playback.
+- A new Core test covers track 522 in a 526-track playlist, in both shuffle modes, and verifies that the captured order and 525 upcoming tracks survive a cold restore. The local audio integration test forces AVFoundation to pause and checks recovery without network. The cause of the reported process restart still requires device diagnostics.
+
 ## Compatibility and limits
 
 `koda-backup` and `koda-ios-library` are interchange format identifiers. Android import and source credits keep the upstream project name. Upstream LRCLIB / Last.fm request identification strings and the existing Discord application identifier preserve service compatibility. The repository and historical documentation retain their name. The App Group only publishes a preset identifier, never account state. See [signing instructions](../Signing/README.md).

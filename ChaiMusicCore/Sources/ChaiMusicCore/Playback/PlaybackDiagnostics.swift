@@ -66,7 +66,8 @@ public struct PlaybackDiagnosticEvent: Codable, Sendable, Equatable, Identifiabl
     public enum Kind: String, Codable, Sendable {
         case networkChanged, streamInitializationFailed, playbackFailed, retryScheduled,
              retryStarted, waitingForNetwork, recovered, recoveryStopped,
-             interruptionBegan, interruptionEnded, pausedByUser
+             interruptionBegan, interruptionEnded, pausedByUser, playbackStalled,
+             unexpectedPause, mediaServicesReset
     }
     public let id: UUID
     public let date: Date
