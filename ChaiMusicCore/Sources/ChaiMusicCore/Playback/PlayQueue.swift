@@ -117,6 +117,22 @@ public struct PlayQueue: Codable, Sendable, Equatable {
         })[...]
     }
 
+    /// Lyrics may look into a committed playback plan. Reading a preview must never
+    /// simulate a departure or generate a shuffle for a future cycle.
+    func lyricsLookahead(pending: ArraySlice<QueueItem>) -> [Song] {
+        let candidates: [QueueItem]
+        if pending.isEmpty, let plan = session?.nextCycle {
+            let prefix = plan.order.prefix(6)
+            let ids = Set(prefix)
+            let byID = Dictionary(uniqueKeysWithValues: items.lazy.filter { ids.contains($0.id) }.map { ($0.id, $0) })
+            candidates = prefix.compactMap { byID[$0] }
+        } else {
+            candidates = Array(pending.prefix(6))
+        }
+        var seen = Set(current.map { [$0.song.id] } ?? [])
+        return Array(candidates.compactMap { seen.insert($0.song.id).inserted ? $0.song : nil }.prefix(5))
+    }
+
     /// What already played, oldest first.
     public var history: ArraySlice<QueueItem> {
         guard let currentIndex else { return [] }

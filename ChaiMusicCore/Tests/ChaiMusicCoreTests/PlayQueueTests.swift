@@ -129,6 +129,33 @@ func ids(_ items: some Sequence<QueueItem>) -> [String] { items.map(\.song.id) }
         #expect(q.history.isEmpty)
     }
 
+    @Test func lyricsLookaheadAtTheEndOfALargeSmartShuffleUsesOnlyThePlaybackPlan() throws {
+        var queue = PlayQueue()
+        var rng = SeededGenerator(state: 24)
+        queue.replaceSmart(with: songs(526), startAt: 0, settings: .init(), context: .init(), using: &rng)
+        queue.retainCurrentCollection()
+        queue.repeatMode = .all
+        for _ in 0..<521 { queue.advance(automatic: true) }
+        let endOfRound = queue
+        #expect(queue.upcoming.count == 4)
+        for _ in 0..<100 {
+            #expect(queue.lyricsLookahead(pending: queue.upcoming) == queue.upcoming.map(\.song))
+        }
+        #expect(queue == endOfRound)
+        #expect(queue.session?.nextCycle == nil)
+
+        for _ in 0..<4 { queue.advance(automatic: true) }
+        #expect(queue.lyricsLookahead(pending: queue.upcoming).isEmpty)
+        let prepared = queue.prepareNextCycle(using: &rng)
+        #expect(prepared)
+        let playbackPlan = queue
+        let next = try #require(queue.session?.nextCycle)
+        let byID = Dictionary(uniqueKeysWithValues: queue.items.map { ($0.id, $0.song) })
+        let expected = next.order.prefix(6).compactMap { byID[$0] }.filter { $0.id != queue.current?.song.id }.prefix(5)
+        #expect(queue.lyricsLookahead(pending: queue.upcoming) == Array(expected))
+        #expect(queue == playbackPlan)
+    }
+
     @Test(arguments: [false, true])
     func enablingShuffleAfterAdvancingPreservesActualListeningHistory(smart: Bool) throws {
         var queue = PlayQueue()

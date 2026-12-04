@@ -17,6 +17,7 @@ struct ChaiMusicUITestFixture: View {
     @State private var showsPlayer = false
     @State private var showsPlaybackIntegrity = false
     @State private var demoAudio: URL?
+    @State private var backgroundAudio: URL?
     @State private var accountSync: UITestAccountSyncBoundary?
 
     private enum FixtureSheet: String, Identifiable {
@@ -45,6 +46,12 @@ struct ChaiMusicUITestFixture: View {
                 if testsQueueRestoration {
                     NavigationLink { queueRestorationFixture } label: { Text(verbatim: "Queue restoration") }
                         .accessibilityIdentifier("fixture.session.open")
+                }
+                if testsBackgroundPlayback, let backgroundAudio {
+                    NavigationLink { backgroundPlaybackFixture(audio: backgroundAudio) } label: {
+                        Text(verbatim: "Background playback")
+                    }
+                    .accessibilityIdentifier("fixture.background.open")
                 }
                 if let demoAudio, let song = songs.first {
                     Button {
@@ -243,6 +250,11 @@ struct ChaiMusicUITestFixture: View {
         let second = Song(id: "ui-smoke-b", title: "Second Song", artistLine: "Fixture Artist", duration: 210)
         let third = Song(id: "ui-smoke-c", title: "Third Song (Live)", artistLine: "Fixture Artist", duration: 240)
         songs = [first, second, third]
+        if testsBackgroundPlayback {
+            backgroundAudio = try? await Task.detached(priority: .utility) {
+                try Self.makeUITestWave(tone: true, seconds: 300, sampleRate: 8_000)
+            }.value
+        }
         if testsQueueRestoration {
             app.player.resumePlaybackOnLaunch = false
             if let file = try? await Task.detached(priority: .utility, operation: { try Self.makeUITestWave() }).value {
@@ -412,9 +424,48 @@ struct ChaiMusicUITestFixture: View {
         .sheet(isPresented: $showsPlaybackIntegrity) { PlaybackIntegritySheet().environment(player) }
     }
 
-    private nonisolated static func makeUITestWave(tone: Bool = false, wideband: Bool = false) throws -> URL {
-        let sampleRate = tone ? 44_100 : 8_000
-        let bytes = 180 * sampleRate * 2
+    private var testsBackgroundPlayback: Bool {
+        ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestBackgroundPlayback")
+    }
+
+    private func backgroundPlaybackFixture(audio: URL) -> some View {
+        let player = app.player
+        return List {
+            Button("Start Background Audio") {
+                let songs = (0..<526).map {
+                    Song(id: "background-\($0)", title: "Background \($0)", artistLine: "Fixture Artist", duration: 300)
+                }
+                player.useUITestAudio(at: audio, duration: 300)
+                player.autoplay = false
+                player.setRepeat(.off)
+                player.setSmartShuffle(true)
+                player.playPlaylist(songs, continuation: nil, shuffled: true, sourceID: "background-fixture")
+                player.advanceUITestQueue(by: 521)
+                player.setRepeat(.all)
+            }
+            .accessibilityIdentifier("fixture.background.start")
+            Text(verbatim: String(ProcessInfo.processInfo.processIdentifier))
+                .accessibilityIdentifier("fixture.background.process")
+            Text(verbatim: player.audioInformation.state.rawValue)
+                .accessibilityIdentifier("fixture.background.playing")
+            Text(verbatim: player.current?.id ?? "none")
+                .accessibilityIdentifier("fixture.background.song")
+            Text(verbatim: String(player.upcoming.count))
+                .accessibilityIdentifier("fixture.background.upcoming")
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                Text(verbatim: String(player.uiTestAudioPosition))
+                    .accessibilityIdentifier("fixture.background.position")
+                Text(verbatim: String(app.lyricsPreparation.observedInputPasses))
+                    .accessibilityIdentifier("fixture.background.inputPasses")
+            }
+        }
+        .navigationTitle("Background Playback")
+    }
+
+    private nonisolated static func makeUITestWave(tone: Bool = false, wideband: Bool = false,
+                                                  seconds: Int = 180, sampleRate: Int? = nil) throws -> URL {
+        let sampleRate = sampleRate ?? (tone ? 44_100 : 8_000)
+        let bytes = seconds * sampleRate * 2
         var data = Data()
         func append<T: FixedWidthInteger>(_ value: T) {
             var littleEndian = value.littleEndian
@@ -447,11 +498,12 @@ struct ChaiMusicUITestFixture: View {
                 return Int16(32767 * envelope * sample).littleEndian
             }
             let chunk = pattern.withUnsafeBytes { Data($0) }
-            for _ in 0..<180 { data.append(chunk) }
+            for _ in 0..<seconds { data.append(chunk) }
         } else {
             data.append(Data(count: bytes))
         }
-        let file = wideband ? "chaimusic-ui-immersive-wideband.wav" : tone ? "chaimusic-ui-immersive-tone.wav" : "chaimusic-ui-lyric-silence.wav"
+        let file = seconds == 300 ? "chaimusic-ui-background-tone.wav"
+            : wideband ? "chaimusic-ui-immersive-wideband.wav" : tone ? "chaimusic-ui-immersive-tone.wav" : "chaimusic-ui-lyric-silence.wav"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
         try data.write(to: url, options: .atomic)
         return url

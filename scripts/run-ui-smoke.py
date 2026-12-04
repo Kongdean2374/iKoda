@@ -25,6 +25,7 @@ IMMERSIVE_TESTS = (
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
     "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",
 )
+BACKGROUND_TESTS = ("testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",)
 
 
 def command(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -100,7 +101,7 @@ def main() -> int:
     inventory = json.loads(command("xcrun", "simctl", "list", "--json").stdout)
     device_group = os.environ.get("CHAIMUSIC_UI_DEVICE", "all")
     focus = os.environ.get("CHAIMUSIC_UI_FOCUS", "full")
-    if focus not in {"full", "immersive"}:
+    if focus not in {"full", "immersive", "background"}:
         raise ValueError(f"Unknown CHAIMUSIC_UI_FOCUS selection: {focus}")
     devices = select_devices(inventory, device_group)
     if not devices:
@@ -126,8 +127,8 @@ def main() -> int:
                      "-destination-timeout", "120", "-derivedDataPath", "build-ui-smoke",
                      "-resultBundlePath", str(bundle), "-parallel-testing-enabled", "NO",
                      "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY="]
-        if focus == "immersive":
-            arguments.extend(f"-only-testing:ChaiMusicUITests/ChaiMusicComponentSmokeTests/{test}" for test in IMMERSIVE_TESTS)
+        tests = {"immersive": IMMERSIVE_TESTS, "background": BACKGROUND_TESTS}.get(focus, ())
+        arguments.extend(f"-only-testing:ChaiMusicUITests/ChaiMusicComponentSmokeTests/{test}" for test in tests)
         print(f"Testing on {device['name']} ({device['runtime']})", flush=True)
         with log.open("w") as handle:
             completed = subprocess.run(arguments, cwd=ROOT, text=True, stdout=handle, stderr=subprocess.STDOUT)

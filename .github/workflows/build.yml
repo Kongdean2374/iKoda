@@ -10,6 +10,10 @@ on:
         description: Re-run the iOS Release and Core tests after a runner cancellation
         type: boolean
         default: false
+      background_validation:
+        description: Run the focused iPhone background playback test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -217,7 +221,7 @@ jobs:
 
 
   immersive-screenshots:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only }}
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only || inputs.background_validation }}
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
@@ -227,18 +231,18 @@ jobs:
         id: version
         run: python3 scripts/build-version.py --after-build 19804 --github-output "$GITHUB_OUTPUT"
 
-      - name: Check landscape layout and playback restoration
+      - name: Check iPhone playback and presentation
         timeout-minutes: 40
         env:
           CHAIMUSIC_UI_DEVICE: compact
-          CHAIMUSIC_UI_FOCUS: immersive
+          CHAIMUSIC_UI_FOCUS: ${{ inputs.background_validation && 'background' || 'immersive' }}
         run: python3 scripts/run-ui-smoke.py
 
       - name: Upload landscape screenshots and UI results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.version.outputs.artifact_name }}-immersive-screenshots
+          name: ${{ steps.version.outputs.artifact_name }}-${{ inputs.background_validation && 'background-playback' || 'immersive-screenshots' }}
           path: ui-smoke-results/
           if-no-files-found: warn
           retention-days: 30

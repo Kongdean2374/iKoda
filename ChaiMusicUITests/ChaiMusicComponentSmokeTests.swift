@@ -990,6 +990,43 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle() async throws {
+        let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback"])
+        let open = app.buttons["fixture.background.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        open.tap()
+        app.buttons["fixture.background.start"].tap()
+        expectState(app.staticTexts["fixture.background.playing"], matching: NSPredicate(format: "label == %@", "playing"))
+        XCTAssertEqual(app.staticTexts["fixture.background.upcoming"].label, "4")
+        let process = app.staticTexts["fixture.background.process"].label
+        let song = app.staticTexts["fixture.background.song"].label
+        let previousPosition = try XCTUnwrap(Int(app.staticTexts["fixture.background.position"].label))
+        let passes = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
+
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.launch()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 15))
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        for _ in 0..<13 {
+            try await Task.sleep(for: .seconds(15))
+            guard app.state == .runningBackground else {
+                return XCTFail("ChaiMusic stopped running in the background during playback. State: \(app.state)")
+            }
+        }
+
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+        XCTAssertEqual(app.staticTexts["fixture.background.process"].label, process)
+        XCTAssertEqual(app.staticTexts["fixture.background.song"].label, song)
+        XCTAssertEqual(app.staticTexts["fixture.background.playing"].label, "playing")
+        let position = try XCTUnwrap(Int(app.staticTexts["fixture.background.position"].label))
+        XCTAssertGreaterThanOrEqual(position - previousPosition, 180)
+        let resumedPasses = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
+        XCTAssertLessThan(resumedPasses - passes, 50, "Background playback must not spin the lyric observer")
+        capture(app, "background-playback-same-process")
+    }
+
+    @MainActor
     func testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination() {
         let arguments = ["-ChaiMusicUITestQueueSession=\(UUID().uuidString)"]
         func open(_ app: XCUIApplication) {

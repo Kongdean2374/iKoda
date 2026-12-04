@@ -45,6 +45,7 @@ public final class Player {
     public private(set) var current: Song?
     /// What plays after the current song, in order.
     public private(set) var upcoming: [QueueItem] = []
+    public private(set) var upcomingLyricsSongs: [Song] = []
     public private(set) var isShuffled = false
     public private(set) var repeatMode: RepeatMode = .off
     public private(set) var flowSourceID: String?
@@ -385,6 +386,21 @@ public final class Player {
                            duration: duration, loudnessDb: nil, expiresAt: nil)
         }
     }
+
+    /// Mark earlier fixture occurrences complete without starting hundreds of AV items.
+    public func advanceUITestQueue(by count: Int) {
+        var progressed = queue
+        for _ in 0..<count {
+            guard progressed.advance(automatic: true) != nil else { return }
+        }
+        queue = progressed
+        loadCurrent(at: 0)
+    }
+
+    public var uiTestAudioPosition: Int {
+        let seconds = avPlayer.currentTime().seconds
+        return seconds.isFinite && (0..<100_000).contains(seconds) ? Int(seconds) : 0
+    }
     #endif
     var networkSnapshotOverride: NetworkSnapshot?
     private var recoveryNetwork: NetworkSnapshot { networkSnapshotOverride ?? latestNetwork }
@@ -561,6 +577,8 @@ public final class Player {
         if flowSourceID != queue.flowContext?.sourceID { flowSourceID = queue.flowContext?.sourceID }
         let next = queue.upcoming
         if !upcoming.elementsEqual(next) { upcoming = Array(next) }
+        let lyrics = queue.lyricsLookahead(pending: next)
+        if upcomingLyricsSongs != lyrics { upcomingLyricsSongs = lyrics }
     }
 
     public var isMuted = false {

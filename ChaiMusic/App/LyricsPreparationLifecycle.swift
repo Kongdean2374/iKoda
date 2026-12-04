@@ -24,7 +24,11 @@ final class LyricsPreparationLifecycle {
     private var resourceRevision = 0
     private var memoryPressure = false
     @ObservationIgnored private var resourceObservers: [Task<Void, Never>] = []
+    @ObservationIgnored private var lastInput: Input?
     private var background = false
+    #if DEBUG
+    @ObservationIgnored private(set) var observedInputPasses = 0
+    #endif
 
     init(player: Player, library: Library, settings: AppSettings, coordinator: LyricsTranslationCoordinator) {
         self.player = player
@@ -52,7 +56,8 @@ final class LyricsPreparationLifecycle {
                 }
             })
         }
-        observe()
+        observeInputs()
+        observeCurrentWork()
     }
 
     deinit {
@@ -94,51 +99,50 @@ final class LyricsPreparationLifecycle {
         coordinator.setPlaybackSessionFinished(false)
     }
 
-    private func observe() {
+    private func observeInputs() {
+        #if DEBUG
+        observedInputPasses += 1
+        #endif
+        // The request's inputs and the coordinator's output have separate observers.
+        // Publishing a translation or changing its work state must not resubmit it.
         let input = withObservationTracking {
             let current = player.current
             _ = resourceRevision
-            _ = coordinator.translationSnapshot
-            _ = coordinator.lyricsRevision
-            _ = coordinator.versions.editRevision
             let constrained = network.isConstrained || network.isExpensive
             var limited = memoryPressure
             if ProcessInfo.processInfo.isLowPowerModeEnabled { limited = true }
             if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue { limited = true }
-            let headroom = !limited
-            // The queue itself intentionally is not observable; these projections are.
-            _ = player.upcoming
-            _ = player.repeatMode
-            var queue = player.queue
-            var upcoming: [Song] = []
-            var seen = Set(current.map { [$0.id] } ?? [])
-            for _ in 0..<min(queue.items.count, 6) {
-                guard let next = queue.advance(automatic: false) else { break }
-                if seen.insert(next.song.id).inserted { upcoming.append(next.song) }
-                if upcoming.count == 5 { break }
-            }
-            return Input(current: current, instrumentals: Set(library.instrumentalSongs.keys), upcoming: upcoming, sources: settings.lyricsSources,
+            return Input(current: current, instrumentals: Set(library.instrumentalSongs.keys),
+                upcoming: player.upcomingLyricsSongs, sources: settings.lyricsSources,
                 customSources: settings.customLyricsSources, automaticEnabled: settings.automaticLyricsTranslation,
                 showsTranslation: settings.showsLyricsTranslation || settings.immersiveTranslationsVisible, foreground: foreground,
-                background: background, hasCurrentWork: coordinator.hasCurrentWork,
+                background: background, lyricsRevision: coordinator.lyricsRevision, editRevision: coordinator.versions.editRevision,
                 sessionFinished: player.isPlaybackSessionFinished, prefetchTranslation: settings.prefetchTranslations,
                 prefetchLimit: settings.lyricsPrefetchLimit, cacheMegabytes: settings.lyricsCacheMegabytes, online: network.status != .offline,
-                headroom: headroom, constrained: constrained, buffering: player.isBuffering,
-                permitsForegroundLookup: foreground)
+                headroom: !limited, constrained: constrained, buffering: player.isBuffering)
         } onChange: { [weak self] in
             // Observation fires before the property mutation. Read the committed values
             // on the next main-actor turn and rearm the one-shot observation once.
-            Task { @MainActor [weak self] in self?.observe() }
+            Task { @MainActor [weak self] in self?.observeInputs() }
         }
+        guard input != lastInput else { return }
+        lastInput = input
         if input.sessionFinished { finishPlaybackSession() } else { resumePlaybackSession() }
         coordinator.versions.setInstrumentals(input.instrumentals)
         coordinator.update(current: input.current, upcoming: input.upcoming, sources: input.sources,
             customSources: input.customSources, automaticEnabled: input.automaticEnabled,
             showsTranslation: input.showsTranslation, isForeground: input.foreground, prefetchTranslation: input.prefetchTranslation,
-            prefetchLimit: input.prefetchLimit, allowed: input.permitsForegroundLookup && input.online,
+            prefetchLimit: input.prefetchLimit, allowed: input.foreground && input.online,
             hasHeadroom: input.headroom, constrained: input.constrained, buffering: input.buffering)
         coordinator.setCacheCapacity(megabytes: input.cacheMegabytes)
         updateBackgroundTask(isBackground: input.background, hasWork: coordinator.hasCurrentWork)
+    }
+
+    private func observeCurrentWork() {
+        let hasWork = withObservationTracking { coordinator.hasCurrentWork } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeCurrentWork() }
+        }
+        updateBackgroundTask(isBackground: background, hasWork: hasWork)
     }
 
     /// Acquire time while current-song work is active, before suspension can begin.
@@ -188,7 +192,7 @@ final class LyricsPreparationLifecycle {
         UIApplication.shared.endBackgroundTask(task)
     }
 
-    private struct Input {
+    private struct Input: Equatable {
         let current: Song?
         let instrumentals: Set<String>
         let upcoming: [Song]
@@ -198,7 +202,8 @@ final class LyricsPreparationLifecycle {
         let showsTranslation: Bool
         let foreground: Bool
         let background: Bool
-        let hasCurrentWork: Bool
+        let lyricsRevision: Int
+        let editRevision: Int
         let sessionFinished: Bool
         let prefetchTranslation: Bool
         let prefetchLimit: Int
@@ -207,6 +212,5 @@ final class LyricsPreparationLifecycle {
         let headroom: Bool
         let constrained: Bool
         let buffering: Bool
-        let permitsForegroundLookup: Bool
     }
 }
