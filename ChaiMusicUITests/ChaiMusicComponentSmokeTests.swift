@@ -990,6 +990,60 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioEnginePersistsModeAndCopiesDiagnostics() {
+        let arguments = ["-ChaiMusicUITestQueueSession=\(UUID().uuidString)"]
+        func openEngine(_ app: XCUIApplication) {
+            let sound = app.buttons["fixture.sound"]
+            reveal(sound, in: app)
+            sound.tap()
+            let engine = app.buttons["sound.enhancement"]
+            reveal(engine, in: app)
+            engine.tap()
+            XCTAssertTrue(app.navigationBars["Audio Engine Pro"].waitForExistence(timeout: 10))
+        }
+        var app = launch(extraArguments: arguments)
+        openEngine(app)
+        let mode = app.buttons["enhancement.mode"]
+        mode.tap()
+        app.buttons["Balanced Audio"].tap()
+        let comparison = app.segmentedControls["enhancement.comparison"]
+        reveal(comparison, in: app)
+        comparison.buttons["Original Audio"].tap()
+        XCTAssertTrue(comparison.buttons["Original Audio"].isSelected)
+        comparison.buttons["Enhanced Audio"].tap()
+        XCTAssertTrue(comparison.buttons["Enhanced Audio"].isSelected)
+        let amount = app.sliders["enhancement.amount"]
+        reveal(amount, in: app)
+        amount.adjust(toNormalizedSliderPosition: 0.37)
+        let selectedAmount = amount.value as? String
+        capture(app, "audio-engine-controls")
+
+        let diagnostics = app.buttons["enhancement.diagnostics"]
+        reveal(diagnostics, in: app)
+        diagnostics.tap()
+        XCTAssertTrue(app.navigationBars["Audio Engine Diagnostics"].waitForExistence(timeout: 10))
+        let copy = app.buttons["integrity.copy"]
+        reveal(copy, in: app)
+        copy.tap()
+        expectState(copy, matching: NSPredicate(format: "label == %@", "Diagnostics Copied"))
+        capture(app, "audio-engine-diagnostics")
+        app.buttons["integrity.done"].tap()
+        XCTAssertTrue(app.navigationBars["Audio Engine Pro"].waitForExistence(timeout: 10))
+
+        app = launch(extraArguments: arguments)
+        openEngine(app)
+        let restoredAmount = app.sliders["enhancement.amount"]
+        reveal(restoredAmount, in: app)
+        XCTAssertNotNil(selectedAmount)
+        XCTAssertEqual(restoredAmount.value as? String, selectedAmount)
+        let reset = app.buttons["enhancement.reset"]
+        reveal(reset, in: app)
+        reset.tap()
+        app.buttons["Reset"].tap()
+        XCTAssertFalse(restoredAmount.exists)
+    }
+
+    @MainActor
     func testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle() async throws {
         let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback"])
         let open = app.buttons["fixture.background.open"]
@@ -1002,6 +1056,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let song = app.staticTexts["fixture.background.song"].label
         let previousPosition = try XCTUnwrap(Int(app.staticTexts["fixture.background.position"].label))
         let passes = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
+        let mode = app.staticTexts["fixture.background.enhancementMode"]
+        expectState(mode, matching: NSPredicate(format: "label != %@", "inactive"))
+        let initialBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
 
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch()
@@ -1023,6 +1080,8 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(position - previousPosition, 180)
         let resumedPasses = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
         XCTAssertLessThan(resumedPasses - passes, 50, "Background playback must not spin the lyric observer")
+        let resumedBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
+        XCTAssertGreaterThan(resumedBlocks - initialBlocks, 100, "The production audio tap must keep processing in the background")
         capture(app, "background-playback-same-process")
     }
 

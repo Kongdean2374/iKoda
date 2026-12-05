@@ -56,6 +56,7 @@ struct AudioEngineProView: View {
                 Picker("Enhancement Mode", selection: $player.soundSettings.enhancement.mode) {
                     ForEach(AudioEnhancementMode.allCases) { Text($0.displayName).tag($0) }
                 }
+                .pickerStyle(.menu)
                 .accessibilityIdentifier("enhancement.mode")
                 Menu("Listening Presets", systemImage: "slider.horizontal.3") {
                     ForEach(AudioEnhancementPreset.allCases, id: \.self) { preset in

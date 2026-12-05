@@ -252,7 +252,7 @@ struct ChaiMusicUITestFixture: View {
         songs = [first, second, third]
         if testsBackgroundPlayback {
             backgroundAudio = try? await Task.detached(priority: .utility) {
-                try Self.makeUITestWave(tone: true, seconds: 300, sampleRate: 8_000)
+                try Self.makeUITestWave(tone: true, seconds: 300, sampleRate: 48_000)
             }.value
         }
         if testsQueueRestoration {
@@ -436,6 +436,7 @@ struct ChaiMusicUITestFixture: View {
                     Song(id: "background-\($0)", title: "Background \($0)", artistLine: "Fixture Artist", duration: 300)
                 }
                 player.useUITestAudio(at: audio, duration: 300)
+                player.soundSettings.enhancement = AudioEnhancementPreset.naturalDetail.settings
                 player.autoplay = false
                 player.setRepeat(.off)
                 player.setSmartShuffle(true)
@@ -457,6 +458,11 @@ struct ChaiMusicUITestFixture: View {
                     .accessibilityIdentifier("fixture.background.position")
                 Text(verbatim: String(app.lyricsPreparation.observedInputPasses))
                     .accessibilityIdentifier("fixture.background.inputPasses")
+                let audio = player.audioEnhancementTelemetry
+                Text(verbatim: String(audio.measuredBlocks))
+                    .accessibilityIdentifier("fixture.background.enhancementBlocks")
+                Text(verbatim: audio.active ? audio.mode.rawValue : "inactive")
+                    .accessibilityIdentifier("fixture.background.enhancementMode")
             }
         }
         .navigationTitle("Background Playback")

@@ -115,8 +115,10 @@ public enum SoundSettingsStore {
 /// The same PCM processing used by the audio tap and unit tests. New filter designs crossfade
 /// over 30 ms instead of discarding filter history or restarting an AVPlayerItem.
 struct SoundProcessor {
-    private var stages = [Biquad]()
-    private var previousStages = [Biquad]()
+    private var stages = [Biquad](repeating: Biquad(), count: SoundSettings.frequencies.count)
+    private var previousStages = [Biquad](repeating: Biquad(), count: SoundSettings.frequencies.count)
+    private var sectionCount = 0
+    private var previousSectionCount = 0
     private var gain: Float = 1
     private var previousGain: Float = 1
     private var remaining = 0
@@ -128,10 +130,15 @@ struct SoundProcessor {
     }
 
     mutating func configure(design: Equalizer.Design, sampleRate: Double, smooth: Bool = true) {
-        previousStages = stages
+        previousSectionCount = sectionCount
+        for index in 0..<sectionCount { previousStages[index] = stages[index] }
         previousGain = gain
-        if stages.count != design.sections.count { stages = Array(repeating: Biquad(), count: design.sections.count) }
-        for i in stages.indices { stages[i].coefficients = design.sections[i] }
+        let newCount = min(stages.count, design.sections.count)
+        for index in 0..<newCount {
+            if newCount != sectionCount { stages[index] = Biquad() }
+            stages[index].coefficients = design.sections[index]
+        }
+        sectionCount = newCount
         gain = design.preamp
         let rate = sampleRate.isFinite && (8_000...384_000).contains(sampleRate) ? sampleRate : 48_000
         rampFrames = max(1, Int(rate * 0.03))
@@ -141,11 +148,11 @@ struct SoundProcessor {
     mutating func run(_ sample: Float) -> Float {
         guard sample.isFinite else { return 0 }
         var current = sample
-        for i in stages.indices { current = stages[i].run(current) }
+        for index in 0..<sectionCount { current = stages[index].run(current) }
         current *= gain
         guard remaining > 0 else { return current.isFinite ? current : 0 }
         var previous = sample
-        for i in previousStages.indices { previous = previousStages[i].run(previous) }
+        for index in 0..<previousSectionCount { previous = previousStages[index].run(previous) }
         previous *= previousGain
         let fraction = 1 - Float(remaining) / Float(rampFrames)
         remaining -= 1

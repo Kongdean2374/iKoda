@@ -413,10 +413,12 @@ struct AudioEnhancementProcessor {
         let presenceRatio = bands[2] / max(sourceEnergy, 0.000_001)
         let correlation = stats.cross / max(sqrt(stats.source * stats.right), 0.000_001)
         smoothedCorrelation += (max(-1, min(1, correlation)) - smoothedCorrelation) * 0.2
-        let confidence: Float = allowDetail && rms > 0.015 && presenceRatio > 0.035 && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
+        let phaseCompatible = channels == 1 || smoothedCorrelation >= -0.15
+        let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && presenceRatio > 0.035
+            && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
         telemetry.confidence += (confidence - telemetry.confidence) * 0.065
         telemetry.bandwidthHz = rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
-        desiredDetail = telemetry.confidence > 0.45 ? min(0.32, telemetry.confidence * 0.32) : 0
+        desiredDetail = phaseCompatible && telemetry.confidence > 0.45 ? min(0.32, telemetry.confidence * 0.32) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
         desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)
         desiredPresence = rms < 0.009 ? 0 : min(0.13, max(-0.12, (0.11 - presenceRatio) * 0.6 - highRatio * 0.45))

@@ -51,23 +51,42 @@ final class TransitionDSP: @unchecked Sendable {
     private var version = -1
     private var sampleRate: Double = 44_100
     private var isFloat = true
-    private var highPassStages: [[Biquad]] = []
+    private struct HighPassStages {
+        var first = Biquad()
+        var second = Biquad()
+    }
+    private var highPassStages: [HighPassStages] = []
     private var lowPassStage: [Biquad] = []
     private var highPassOn = false
     private var lowPassOn = false
     private var lastHighPass: Float = 0
     private var lastLowPass: Float = 0
     private var formatNoted = false
-    private var equalizerVersion = -1
-    private var soundRequestSerial = 0
     private var appliedSoundSerial = -1
     private struct PreparedSound: Sendable {
         var serial: Int
-        var sampleRate: Double
         var design: Equalizer.Design
         var protects: Bool
     }
-    private let preparedSound = OSAllocatedUnfairLock<PreparedSound?>(initialState: nil)
+    private struct EqualizerConfiguration: Sendable {
+        var settings = SoundSettings()
+        var preset = EqualizerPreset.off
+        var revision = 0
+
+        func prepare(at rate: Double) -> PreparedSound {
+            PreparedSound(serial: revision, design: Equalizer.soundDesign(settings, preset: preset, sampleRate: rate),
+                          protects: settings.requiresProcessing(preset: preset))
+        }
+    }
+    private struct EqualizerPreparation: Sendable {
+        var configuration = EqualizerConfiguration()
+        var rates = [Double: Int]()
+        var prepared = [Double: PreparedSound]()
+        var scheduled = false
+    }
+    private static let equalizerPreparation = OSAllocatedUnfairLock(initialState: EqualizerPreparation())
+    private static let equalizerWorker = DispatchQueue(label: "ChaiMusic.EqualizerPreparation", qos: .userInitiated)
+    private var registeredEqualizerRate: Double?
     private var soundProcessors: [SoundProcessor] = []
     private var protectsSound = false
     private var soundProtectionRequested = false
@@ -106,9 +125,6 @@ final class TransitionDSP: @unchecked Sendable {
 
     // MARK: Equalizer
 
-    /// One curve for every channel: a change reaches the playing song at its next block.
-    private static let equalizerGains = OSAllocatedUnfairLock(initialState: (settings: SoundSettings(), preset: EqualizerPreset.off, version: 0))
-
     static func setEqualizer(_ gains: [Float]) {
         var settings = SoundSettings()
         settings.customEnabled = true
@@ -117,10 +133,69 @@ final class TransitionDSP: @unchecked Sendable {
     }
 
     static func setSoundSettings(_ settings: SoundSettings, preset: EqualizerPreset) {
-        equalizerGains.withLock {
-            $0.settings = settings.normalized
-            $0.preset = preset
-            $0.version += 1
+        var legacy = settings.normalized
+        legacy.enhancement = .init()
+        let configuration = legacy
+        let needsWork = equalizerPreparation.withLock { state in
+            guard state.configuration.settings != configuration || state.configuration.preset != preset else { return false }
+            state.configuration.settings = configuration
+            state.configuration.preset = preset
+            state.configuration.revision += 1
+            return Self.scheduleEqualizer(&state)
+        }
+        if needsWork { equalizerWorker.async { prepareEqualizerChanges() } }
+    }
+
+    private static func scheduleEqualizer(_ state: inout EqualizerPreparation) -> Bool {
+        guard !state.scheduled, !state.rates.isEmpty else { return false }
+        state.scheduled = true
+        return true
+    }
+
+    private static func prepareEqualizerChanges() {
+        while true {
+            let (configuration, rates) = equalizerPreparation.withLock { ($0.configuration, Array($0.rates.keys)) }
+            let designs = rates.map { ($0, configuration.prepare(at: $0)) }
+            let finished = equalizerPreparation.withLock { state in
+                guard state.configuration.revision == configuration.revision else { return false }
+                for (rate, design) in designs where state.rates[rate] != nil { state.prepared[rate] = design }
+                guard state.rates.keys.allSatisfy({ state.prepared[$0]?.serial == configuration.revision }) else { return false }
+                state.scheduled = false
+                return true
+            }
+            if finished { return }
+        }
+    }
+
+    private func registerEqualizerRate() -> PreparedSound {
+        unregisterEqualizerRate()
+        let rate = sampleRate
+        registeredEqualizerRate = rate
+        let snapshot = Self.equalizerPreparation.withLock { state in
+            state.rates[rate, default: 0] += 1
+            return (state.configuration, state.prepared[rate])
+        }
+        let prepared: PreparedSound
+        if let cached = snapshot.1, cached.serial == snapshot.0.revision { prepared = cached }
+        else { prepared = snapshot.0.prepare(at: rate) }
+        let needsWork = Self.equalizerPreparation.withLock { state in
+            guard state.configuration.revision == prepared.serial else { return Self.scheduleEqualizer(&state) }
+            state.prepared[rate] = prepared
+            return false
+        }
+        if needsWork { Self.equalizerWorker.async { Self.prepareEqualizerChanges() } }
+        return prepared
+    }
+
+    private func unregisterEqualizerRate() {
+        guard let rate = registeredEqualizerRate else { return }
+        registeredEqualizerRate = nil
+        Self.equalizerPreparation.withLock { state in
+            let clients = state.rates[rate, default: 1] - 1
+            if clients == 0 {
+                state.rates[rate] = nil
+                state.prepared[rate] = nil
+            } else { state.rates[rate] = clients }
         }
     }
 
@@ -195,7 +270,7 @@ final class TransitionDSP: @unchecked Sendable {
     // MARK: Rendering
 
     private func prepare(_ format: AudioStreamBasicDescription) {
-        sampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44_100
+        sampleRate = format.mSampleRate.isFinite && format.mSampleRate > 0 ? format.mSampleRate : 44_100
         isFloat = format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
         let channels = Int(format.mChannelsPerFrame)
@@ -206,12 +281,15 @@ final class TransitionDSP: @unchecked Sendable {
         enhancementFormat = enhancement?.telemetry ?? .init(limit: .unsupportedPCM, sampleRate: format.mSampleRate,
                                                               channels: channels, isInterleaved: interleaved)
         _ = enhancementReport.withLockIfAvailable { $0 = (enhancementFormat, enhancementTiming) }
-        highPassStages = (0..<channels).map { _ in [Biquad(), Biquad()] }
+        highPassStages = Array(repeating: HighPassStages(), count: channels)
         lowPassStage = (0..<channels).map { _ in Biquad() }
+        soundProcessors = (0..<channels).map { _ in SoundProcessor() }
         highPassOn = false
         lowPassOn = false
-        // Redesigned for this rate at the next block.
-        equalizerVersion = -1
+        lastHighPass = 0
+        lastLowPass = 0
+        appliedSoundSerial = -1
+        applyPreparedSound(registerEqualizerRate())
         if !formatNoted {
             formatNoted = true
             let line = "tap \(label): \(Int(sampleRate)) Hz, \(channels) ch, float \(isFloat), interleaved \(interleaved)"
@@ -220,6 +298,7 @@ final class TransitionDSP: @unchecked Sendable {
     }
 
     private func unprepare() {
+        unregisterEqualizerRate()
         enhancement = nil
         enhancementTiming = AudioEnhancementTiming()
         _ = enhancementReport.withLockIfAvailable { $0 = (.init(limit: .prepared), enhancementTiming) }
@@ -270,8 +349,8 @@ final class TransitionDSP: @unchecked Sendable {
                             let index = (frame + i) * stride + ch
                             var x = data[index]
                             if highPassOn {
-                                x = highPassStages[channel][0].run(x)
-                                x = highPassStages[channel][1].run(x)
+                                x = highPassStages[channel].first.run(x)
+                                x = highPassStages[channel].second.run(x)
                             }
                             if lowPassOn { x = lowPassStage[channel].run(x) }
                             let g = gainFrom + (gainTo - gainFrom) * Float(i) / Float(count)
@@ -335,8 +414,8 @@ final class TransitionDSP: @unchecked Sendable {
         }
         guard (interleaved || planar), stride > 0, (channels == 1 || right != nil),
               Int(primary.mDataByteSize) / MemoryLayout<Float>.stride / stride >= frames else {
-            var unsupported = enhancementFormat
-            unsupported.limit = .unsupportedPCM
+            let unsupported = AudioEnhancementTelemetry(limit: .unsupportedPCM, sampleRate: enhancementFormat.sampleRate,
+                                                        channels: enhancementFormat.channels, isInterleaved: enhancementFormat.isInterleaved)
             _ = enhancementReport.withLockIfAvailable { $0 = (unsupported, enhancementTiming) }
             return false
         }
@@ -353,37 +432,19 @@ final class TransitionDSP: @unchecked Sendable {
         return false
     }
 
-    /// Runs the equalizer's sections over the block in place. The curve is redesigned only when
-    /// it or the sample rate changed; the filters keep their state across a change, so moving
-    /// between presets mid-song doesn't click.
+    private func applyPreparedSound(_ prepared: PreparedSound) {
+        let smooth = appliedSoundSerial != -1
+        appliedSoundSerial = prepared.serial
+        for channel in soundProcessors.indices {
+            soundProcessors[channel].configure(design: prepared.design, sampleRate: sampleRate, smooth: smooth)
+        }
+        soundProtectionRequested = prepared.protects
+    }
+
+    /// Installs precomputed coefficients without scheduling work or allocating on the tap.
     private func applyEqualizer(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int) {
-        if let fresh = Self.equalizerGains.withLockIfAvailable({ $0.version == equalizerVersion ? nil : $0 }), let fresh {
-            equalizerVersion = fresh.version
-            soundRequestSerial += 1
-            let serial = soundRequestSerial
-            let rate = sampleRate
-            let mailbox = preparedSound
-            // Response analysis is never performed on the render callback. A serial prevents
-            // a slow older design from replacing a newer setting or a changed sample rate.
-            DispatchQueue.global(qos: .userInitiated).async {
-                let design = Equalizer.soundDesign(fresh.settings, preset: fresh.preset, sampleRate: rate)
-                let update = PreparedSound(serial: serial, sampleRate: rate, design: design,
-                                           protects: fresh.settings.requiresProcessing(preset: fresh.preset))
-                mailbox.withLock { if ($0?.serial ?? -1) < serial { $0 = update } }
-            }
-        }
-        if let prepared = preparedSound.withLockIfAvailable({ $0 }), let prepared,
-           prepared.serial == soundRequestSerial, prepared.serial != appliedSoundSerial,
-           prepared.sampleRate == sampleRate {
-            let firstConfiguration = appliedSoundSerial == -1
-            appliedSoundSerial = prepared.serial
-            let channels = lowPassStage.count
-            if soundProcessors.count != channels { soundProcessors = Array(repeating: SoundProcessor(), count: channels) }
-            for c in soundProcessors.indices {
-                soundProcessors[c].configure(design: prepared.design, sampleRate: sampleRate, smooth: !firstConfiguration)
-            }
-            soundProtectionRequested = prepared.protects
-        }
+        if let prepared = Self.equalizerPreparation.withLockIfAvailable({ $0.prepared[sampleRate] }),
+           let prepared, prepared.serial > appliedSoundSerial { applyPreparedSound(prepared) }
         // Keep the guard only through the crossfade when switching back to bypass.
         protectsSound = soundProtectionRequested || soundProcessors.contains { $0.isTransitioning }
         for (c, buffer) in buffers.enumerated() {
@@ -406,20 +467,22 @@ final class TransitionDSP: @unchecked Sendable {
         let wantsHighPass = highPass > Automation.highPassOff
         if wantsHighPass, !highPassOn {
             // From a standstill; a few hertz above off this settles in well under a beat.
-            for c in highPassStages.indices { highPassStages[c] = [Biquad(), Biquad()] }
+            for c in highPassStages.indices { highPassStages[c] = HighPassStages() }
+            lastHighPass = 0
         }
         highPassOn = wantsHighPass
         if wantsHighPass, highPass != lastHighPass {
             let coefficients = Biquad.Coefficients.highPass(highPass, sampleRate: sampleRate)
             for c in highPassStages.indices {
-                highPassStages[c][0].coefficients = coefficients
-                highPassStages[c][1].coefficients = coefficients
+                highPassStages[c].first.coefficients = coefficients
+                highPassStages[c].second.coefficients = coefficients
             }
             lastHighPass = highPass
         }
         let wantsLowPass = lowPass < Automation.lowPassOff
         if wantsLowPass, !lowPassOn {
             for c in lowPassStage.indices { lowPassStage[c] = Biquad(primed: true) }
+            lastLowPass = 0
         }
         lowPassOn = wantsLowPass
         if wantsLowPass, lowPass != lastLowPass {
