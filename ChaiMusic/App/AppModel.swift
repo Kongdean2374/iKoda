@@ -122,8 +122,11 @@ final class AppModel {
         var directory = URL.applicationSupportDirectory.appending(path: "ChaiMusic")
         var playbackDefaults = UserDefaults.standard
         #if DEBUG
-        if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("-ChaiMusicUITestQueueSession=") }),
-           let id = UUID(uuidString: String(argument.dropFirst("-ChaiMusicUITestQueueSession=".count))) {
+        let isolatedPlaybackArguments = ["-ChaiMusicUITestQueueSession=", "-ChaiMusicUITestPlaybackScope="]
+        if let argument = ProcessInfo.processInfo.arguments.first(where: { argument in
+            isolatedPlaybackArguments.contains { argument.hasPrefix($0) }
+        }), let identifier = argument.split(separator: "=", maxSplits: 1).last,
+           let id = UUID(uuidString: String(identifier)) {
             directory = directory.appending(path: "UITest-" + id.uuidString)
             playbackDefaults = UserDefaults(suiteName: "ChaiMusic.UITest." + id.uuidString) ?? .standard
         }

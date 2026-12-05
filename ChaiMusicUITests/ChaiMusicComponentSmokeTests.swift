@@ -1045,7 +1045,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
 
     @MainActor
     func testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle() async throws {
-        let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback"])
+        // This scenario enables Audio Engine Pro. Keep its sound profile and
+        // 526-item working queue out of the suite's other simulator processes.
+        let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback", "-ChaiMusicUITestPlaybackScope=\(UUID().uuidString)"])
         let open = app.buttons["fixture.background.open"]
         XCTAssertTrue(open.waitForExistence(timeout: 15))
         open.tap()
