@@ -231,6 +231,38 @@ import Testing
         #expect(!tap.enhancementTelemetry.active)
     }
 
+    @Test(arguments: [40, 60, 100, 440, 1_000, 10_000])
+    func singleTonesRetainEnergyWithinTheBoundedGainBudget(frequency: Int) throws {
+        let input = (0..<48_000).map { Float(sin(2 * .pi * Double(frequency * $0) / 48_000)) * 0.28 }
+        let (output, _) = try render(input, mode: .balanced, stereo: false, aacBitrate: nil)
+        let gain = 20 * log10(rms(output.suffix(12_000)) / rms(input.suffix(12_000)))
+        #expect((-2...2).contains(gain))
+        #expect(output.allSatisfy { $0.isFinite && abs($0) <= 1 })
+    }
+
+    @Test func sweepNoiseAndImpulseRemainBoundedWithoutInventedAudioDuringSilence() throws {
+        let rate = 48_000
+        var seed: UInt64 = 1
+        var pink: Float = 0
+        let active = (0..<rate).map { sample -> Float in
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1
+            let white = Float(seed >> 48) / 32_767.5 - 1
+            pink = pink * 0.965 + white * 0.035
+            let t = Double(sample) / Double(rate)
+            let sweep = Float(sin(2 * .pi * (35 * t + 8_000 * t * t)))
+            let impulse: Float = sample == 13_369 ? 0.96 : 0
+            return 0.24 * sweep + 0.15 * white + 0.14 * pink + impulse
+        }
+        let input = [Float](repeating: 0, count: 12_000) + active + [Float](repeating: 0, count: 24_000)
+        let (output, _) = try render(input, mode: .maximum, stereo: false,
+                                     aacBitrate: nil)
+        #expect(output.count == input.count)
+        #expect(output.allSatisfy { $0.isFinite && abs($0) <= 1 })
+        #expect(output.prefix(12_000).allSatisfy { $0 == 0 })
+        #expect(output.suffix(12_000).allSatisfy { abs($0) < 0.000_1 })
+        #expect(rms(output.suffix(36_000).prefix(12_000)) > 0.08)
+    }
+
     @Test(arguments: [44_100, 48_000])
     func harmonicDetailAddsABoundedBandWithoutChangingTheDryFundamental(rate: Int) throws {
         let source = (0..<(rate * 2)).map { Float(sin(2 * .pi * 3_020 * Double($0) / Double(rate))) * 0.40 }
