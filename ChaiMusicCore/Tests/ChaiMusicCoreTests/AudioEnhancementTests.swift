@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import ChaiMusicCore
@@ -5,15 +6,18 @@ import Testing
 @Suite struct AudioEnhancementTests {
     private func render(_ original: [Float], rate: Int = 48_000, mode: AudioEnhancementMode,
                         amount: Float = 1, frames: Int = 256, stereo: Bool = true,
-                        interleaved: Bool = true) throws -> ([Float], AudioEnhancementTelemetry) {
+                        interleaved: Bool = true, aacBitrate: Int? = 96_000,
+                        adjust: (inout AudioEnhancementSettings) -> Void = { _ in }) throws -> ([Float], AudioEnhancementTelemetry) {
         let channels = stereo ? 2 : 1
+        let metadata = aacBitrate.map { AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2", bitrate: $0, channels: channels) }
         var processor = try #require(AudioEnhancementProcessor(rate: Double(rate), channels: channels,
-            isInterleaved: interleaved, source: .init(metadata: .init(mimeType: "audio/mp4; codecs=mp4a.40.2", bitrate: 96_000, channels: channels))))
+            isInterleaved: interleaved, source: .init(metadata: metadata)))
         var samples = original
         var config = AudioEnhancementConfiguration()
         config.settings.mode = mode
         config.settings.amount = amount
         config.settings.width = 0.18
+        adjust(&config.settings)
         let total = samples.count / channels
         samples.withUnsafeMutableBufferPointer { storage in
             guard let base = storage.baseAddress else { return }
@@ -93,6 +97,111 @@ import Testing
         #expect(report.measuredBlocks == 3 && report.overloads == 3)
         #expect(report.averageMicroseconds == 7_000)
         #expect(report.p99Microseconds == 8_000)
+    }
+
+    @Test(arguments: [64_000, 192_000])
+    func stereoAACRoundTripUsesRealDecodedSamples(bitrate: Int) throws {
+        let rate = 48_000.0
+        let length: AVAudioFrameCount = 96_000
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length))
+        let planes = try #require(buffer.floatChannelData)
+        buffer.frameLength = length
+        var reference = [Float]()
+        reference.reserveCapacity(Int(length) * 2)
+        for frame in 0..<Int(length) {
+            let time = Double(frame) / rate
+            let beat = exp(-Double(frame % 12_000) / 510)
+            let bass = sin(2 * .pi * 59 * time) * (0.16 + 0.24 * beat)
+            let vocal = sin(2 * .pi * 440 * time) * 0.12 + sin(2 * .pi * 3_380 * time) * 0.044
+            let cymbal = (sin(2 * .pi * 7_200 * time) + sin(2 * .pi * 10_400 * time)) * beat * 0.033
+            let left = Float(bass + vocal + cymbal)
+            let right = Float(bass - cymbal + vocal * 0.75 + sin(2 * .pi * 625 * time) * 0.07)
+            planes[0][frame] = left
+            planes[1][frame] = right
+            reference.append(contentsOf: [left, right])
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let writer = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: bitrate],
+                commonFormat: .pcmFormatFloat32, interleaved: false)
+            try writer.write(from: buffer)
+        }
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let decoded = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: decoded)
+        let input = try #require(decoded.floatChannelData)
+        let pcm = (0..<Int(decoded.frameLength)).flatMap { [input[0][$0], input[1][$0]] }
+        #expect(decoded.format.channelCount == 2 && decoded.format.sampleRate == rate)
+        #expect(decoded.frameLength >= length - 2_048)
+        #expect(try render(pcm, mode: .original, aacBitrate: bitrate).0 == pcm)
+        let (wet, report) = try render(pcm, mode: .high, aacBitrate: bitrate)
+        #expect(wet.count == pcm.count)
+        #expect(wet.allSatisfy { $0.isFinite && abs($0) <= 1 })
+        #expect(try #require(report.comparisonGain) > 0)
+        let referenceRMS = rms(reference.suffix(48_000))
+        let decodedRMS = rms(pcm.suffix(48_000))
+        let enhancedRMS = rms(wet.suffix(48_000))
+        let differenceDB = 20 * log10(enhancedRMS / decodedRMS)
+        #expect(abs(differenceDB) < 1.5)
+        #expect(zip(wet.suffix(48_000), pcm.suffix(48_000)).contains { abs($0.0 - $0.1) > 0.001 })
+        if bitrate == 192_000 { #expect(!report.detailApplied) }
+        print("Stereo AAC \(bitrate) bits/s requested at 48000 Hz. RMS reference \(referenceRMS), decoded \(decodedRMS), enhanced \(enhancedRMS). Enhanced/decoded \(differenceDB) dB.")
+    }
+
+    @Test func highQualityPCMAndLowFrequencyAACDoNotTriggerHarmonics() throws {
+        let low = (0..<48_000).flatMap { frame -> [Float] in
+            let sample = Float(sin(2 * .pi * 60 * Double(frame) / 48_000)) * 0.25
+            return [sample, sample]
+        }
+        let (filtered, lowReport) = try render(low, mode: .maximum) {
+            $0.bass = 0; $0.dynamics = 0; $0.transient = 0; $0.width = 0
+        }
+        #expect(!lowReport.detailApplied)
+        #expect(lowReport.confidence < 0.01)
+        #expect(zip(filtered, low).allSatisfy { abs($0.0 - $0.1) < 0.000_1 })
+
+        let bright = (0..<24_000).map { Float(sin(2 * .pi * 10_000 * Double($0) / 48_000)) * 0.21 }
+        let (untouched, pcmReport) = try render(bright, mode: .maximum, stereo: false, aacBitrate: nil) {
+            $0.bass = 0; $0.dynamics = 0; $0.transient = 0; $0.protectsHighQuality = false
+        }
+        #expect(!pcmReport.detailApplied)
+        #expect(zip(untouched, bright).allSatisfy { abs($0.0 - $0.1) < 0.000_1 })
+    }
+
+    @Test func elapsedCallbackBudgetForEveryMode() throws {
+        let rate = 48_000
+        let frames = 256
+        var source = [Float](repeating: 0, count: frames * 2)
+        for i in source.indices { source[i] = Float(sin(Double(i) * 0.099) * 0.24 + sin(Double(i) * 0.214) * 0.13) }
+        for mode in AudioEnhancementMode.allCases {
+            var processor = try #require(AudioEnhancementProcessor(rate: Double(rate), channels: 2, isInterleaved: true))
+            var config = AudioEnhancementConfiguration()
+            config.settings.mode = mode
+            var audio = source
+            var timing = AudioEnhancementTiming()
+            audio.withUnsafeMutableBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return }
+                for _ in 0..<1_875 {
+                    for index in source.indices { base[index] = source[index] }
+                    let started = DispatchTime.now().uptimeNanoseconds
+                    processor.process(left: base, stride: 2, right: base + 1, rightStride: 2, frames: frames, configuration: config)
+                    let finished = DispatchTime.now().uptimeNanoseconds
+                    timing.record(nanoseconds: finished - started, frames: frames, rate: Double(rate), now: finished, mode: mode)
+                }
+            }
+            var report = processor.telemetry
+            timing.summarize(&report)
+            #expect(report.measuredBlocks == 1_875)
+            #expect(try #require(report.p99Microseconds) >= #require(report.p95Microseconds))
+            print("Enhancement benchmark \(mode.rawValue), 48000 Hz stereo, 256 frames, \(report.measuredBlocks) blocks. Avg/P95/P99/max µs \(report.averageMicroseconds ?? 0)/\(report.p95Microseconds ?? 0)/\(report.p99Microseconds ?? 0)/\(report.maxMicroseconds ?? 0). Budget exceedances \(report.overloads).")
+        }
+    }
+
+    private func rms(_ samples: ArraySlice<Float>) -> Double {
+        sqrt(samples.reduce(0.0) { energy, sample in energy + Double(sample) * Double(sample) } / Double(samples.count))
     }
 
     @Test func oldProfilesKeepTheirEQAndNewProfilesRoundTripWithTheEngine() throws {

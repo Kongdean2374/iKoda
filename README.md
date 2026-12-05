@@ -19,7 +19,7 @@ The repository is public and retains the historical path [Kongdean2374/iKoda](ht
 - Xcode project and scheme are both `ChaiMusic`. The reusable Swift package is `ChaiMusicCore`.
 - Run `swift test --package-path ChaiMusicCore` with the Apple SDK, and `python3 -m unittest discover -s scripts/tests` for the packaging tools.
 - The [GitHub Actions workflow](.github/workflows/build.yml) builds the unsigned arm64 IPA and universal Mac Catalyst app and verifies the bundled resources. The App Store is outside the distribution scope.
-- See the [0.9.1 release notes](docs/RELEASE-0.9.1.md) and the [0.9.0 acceptance record](docs/RELEASE-0.9.0.md). The vector icon masters are in [docs/brand](docs/brand).
+- See the [1.0.0 Audio Engine Pro notes](docs/RELEASE-1.0.0.md), the [0.9.1 release notes](docs/RELEASE-0.9.1.md) and the [0.9.0 acceptance record](docs/RELEASE-0.9.0.md). The vector icon masters are in [docs/brand](docs/brand).
 
 ## License and attribution
 

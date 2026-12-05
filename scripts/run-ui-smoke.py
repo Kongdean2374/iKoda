@@ -25,7 +25,10 @@ IMMERSIVE_TESTS = (
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
     "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",
 )
-BACKGROUND_TESTS = ("testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",)
+BACKGROUND_TESTS = (
+    "testAudioEnginePersistsModeAndCopiesDiagnostics",
+    "testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",
+)
 
 
 def command(*args: str, check: bool = True) -> subprocess.CompletedProcess:

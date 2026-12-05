@@ -149,6 +149,14 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
                 require(all(key in strings for key in ("PCM Oscilloscope", "Rolling Amplitude",
                                                        "Segmented LED", "Lyric Interaction")),
                         "Missing Audio Visualization Overhaul localization resources")
+            if tuple(map(int, version.split("."))) >= (1, 0, 0):
+                keys = ("Audio Engine Pro", "Audio Engine Diagnostics", "Enhanced Audio", "Harmonic Detail (DSP)")
+                with (app / "en.lproj/Localizable.strings").open("rb") as file:
+                    english = plistlib.load(file)
+                require(all(key in strings and key in english for key in keys),
+                        "Missing Audio Engine Pro localization resources")
+                binary = (app / main["CFBundleExecutable"]).read_bytes()
+                require(b"AudioEnhancementProcessor" in binary, "Missing Audio Engine Pro DSP implementation")
     localized_file(app, "InfoPlist.strings")
     core = list(app.rglob("ChaiMusicCore_ChaiMusicCore.bundle"))
     require(len(core) == 1, "Expected one packaged ChaiMusicCore resource bundle")
