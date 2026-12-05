@@ -1064,7 +1064,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         settings.launch()
         XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        for _ in 0..<13 {
+        for _ in 0..<41 {
             try await Task.sleep(for: .seconds(15))
             guard app.state == .runningBackground else {
                 return XCTFail("ChaiMusic stopped running in the background during playback. State: \(app.state)")
@@ -1077,11 +1077,11 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture.background.song"].label, song)
         XCTAssertEqual(app.staticTexts["fixture.background.playing"].label, "playing")
         let position = try XCTUnwrap(Int(app.staticTexts["fixture.background.position"].label))
-        XCTAssertGreaterThanOrEqual(position - previousPosition, 180)
+        XCTAssertGreaterThanOrEqual(position - previousPosition, 600)
         let resumedPasses = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
         XCTAssertLessThan(resumedPasses - passes, 50, "Background playback must not spin the lyric observer")
         let resumedBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
-        XCTAssertGreaterThan(resumedBlocks - initialBlocks, 100, "The production audio tap must keep processing in the background")
+        XCTAssertGreaterThan(resumedBlocks - initialBlocks, 1_000, "The production audio tap must keep processing in the background")
         capture(app, "background-playback-same-process")
     }
 

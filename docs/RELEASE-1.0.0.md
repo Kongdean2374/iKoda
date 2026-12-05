@@ -59,7 +59,7 @@ AVFoundation 解碼 → 既有 `MTAudioProcessingTap` → 原始 PCM 頻帶與�
 | 27 音質預設 | 待驗證。六套偏好可調整並回到原音。 |
 | 28 模型界線 | 完成。音訊處理完全本機，維持原生 DSP 與 GPL-3.0 架構，保留原授權。 |
 | 29 客觀音訊測試 | 待 CI。Float PCM、聲道與峰值、兩種 AAC 位元率、旁路、自然高頻不足及真實 Tap 整合。 |
-| 30 效能與長播 | 部分。`elapsedCallbackBudgetForEveryMode` 測量各模式的核心 DSP 區塊。至少 195 秒的背景測試使用 48 kHz 測試音。iPhone 長時間耗電、藍牙與熱量仍待實機。 |
+| 30 效能與長播 | 部分。`elapsedCallbackBudgetForEveryMode` 測量各模式的核心 DSP 區塊。背景測試用 48 kHz 測試音，讓系統設定持續在前景 615 秒。iPhone 長時間耗電、藍牙與熱量仍待實機。 |
 | 31 UI 及完整回歸 | 待 CI。沿用小、大尺寸與橫向 UI、Core、iOS Release、Catalyst 工作。 |
 | 32 IPA 與文件 | 待在最終提交完成建置、下載、驗證並計算 SHA-256。 |
 

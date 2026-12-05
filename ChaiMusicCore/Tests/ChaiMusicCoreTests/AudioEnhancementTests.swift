@@ -54,14 +54,16 @@ import Testing
         for i in 0..<36_000 {
             let t = Double(i) / 48_000
             let pulse = i % 6_000 < 60 ? 0.35 : 0
-            source.append(Float(0.55 * sin(2 * .pi * 57 * t) + 0.22 * sin(2 * .pi * 440 * t) + pulse))
-            source.append(Float(0.50 * sin(2 * .pi * 63 * t) + 0.20 * sin(2 * .pi * 711 * t) + pulse))
+            let level = i < 16_000 ? 1.28 : 0.40
+            source.append(Float(level * (0.55 * sin(2 * .pi * 57 * t) + 0.22 * sin(2 * .pi * 440 * t)) + pulse))
+            source.append(Float(level * (0.50 * sin(2 * .pi * 63 * t) + 0.20 * sin(2 * .pi * 711 * t)) + pulse))
         }
         for mode in AudioEnhancementMode.allCases where mode != .original {
             let (output, telemetry) = try render(source, mode: mode)
             #expect(output.count == source.count)
             #expect(output.allSatisfy { $0.isFinite && abs($0) <= 1 })
-            #expect(zip(output.suffix(10_000), source.suffix(10_000)).contains { abs($0.0 - $0.1) > 0.001 })
+            #expect(zip(output.suffix(10_000), source.suffix(10_000)).contains { abs($0.0 - $0.1) > 0.001 },
+                    "\(mode.rawValue) must enhance bass when the input has room")
             #expect(telemetry.active && telemetry.bassApplied)
             #expect(telemetry.measuredAnalysisHz != nil)
             #expect(telemetry.comparisonGain != nil)
@@ -169,6 +171,31 @@ import Testing
         }
         #expect(!pcmReport.detailApplied)
         #expect(zip(untouched, bright).allSatisfy { abs($0.0 - $0.1) < 0.000_1 })
+    }
+
+    @Test(arguments: [44_100, 48_000])
+    func harmonicDetailAddsABoundedBandWithoutChangingTheDryFundamental(rate: Int) throws {
+        let source = (0..<(rate * 2)).map { Float(sin(2 * .pi * 3_020 * Double($0) / Double(rate))) * 0.40 }
+        let (enhanced, report) = try render(source, rate: rate, mode: .maximum, stereo: false) {
+            $0.bass = 0; $0.dynamics = 0; $0.transient = 0; $0.detail = 1
+        }
+        func magnitude(_ signal: ArraySlice<Float>, hz: Double) -> Double {
+            let angle = 2 * Double.pi * hz / Double(rate)
+            var real = 0.0, imaginary = 0.0
+            for (index, sample) in signal.enumerated() {
+                real += Double(sample) * cos(angle * Double(index))
+                imaginary += Double(sample) * sin(angle * Double(index))
+            }
+            return 2 * hypot(real, imaginary) / Double(signal.count)
+        }
+        let window = enhanced.suffix(rate / 2)
+        let harmonic = magnitude(window, hz: 6_040)
+        #expect(report.detailApplied)
+        #expect(abs(magnitude(window, hz: 3_020) - 0.40) < 0.005)
+        #expect((0.001...0.018).contains(harmonic))
+        #expect(magnitude(window, hz: 12_080) < harmonic * 0.1)
+        #expect(abs(window.reduce(0, +) / Float(window.count)) < 0.000_1)
+        print("Harmonic detail at \(rate) Hz, measured second harmonic \(harmonic), 3020 Hz input at 0.4 FS.")
     }
 
     @Test func elapsedCallbackBudgetForEveryMode() throws {
