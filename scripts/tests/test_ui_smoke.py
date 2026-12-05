@@ -11,17 +11,17 @@ SPEC.loader.exec_module(UI)
 
 class SimulatorSelectionTests(unittest.TestCase):
     def test_original_release_scheme_remains_shared_when_ui_scheme_is_added(self):
-        # Xcode stops exposing the implicit Koda scheme once explicit shared schemes
+        # Xcode stops exposing the implicit ChaiMusic scheme once explicit shared schemes
         # exist. Preserve the entry point used by both existing release jobs.
-        schemes = Path(__file__).resolve().parents[2] / "Koda.xcodeproj/xcshareddata/xcschemes"
-        release = ET.parse(schemes / "Koda.xcscheme").getroot()
+        schemes = Path(__file__).resolve().parents[2] / "ChaiMusic.xcodeproj/xcshareddata/xcschemes"
+        release = ET.parse(schemes / "ChaiMusic.xcscheme").getroot()
         entries = release.findall("./BuildAction/BuildActionEntries/BuildActionEntry")
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].get("buildForArchiving"), "YES")
-        self.assertEqual(entries[0].find("BuildableReference").get("BlueprintName"), "Koda")
-        smoke = ET.parse(schemes / "Koda-UI-Smoke.xcscheme").getroot()
+        self.assertEqual(entries[0].find("BuildableReference").get("BlueprintName"), "ChaiMusic")
+        smoke = ET.parse(schemes / "ChaiMusic-UI-Smoke.xcscheme").getroot()
         testables = smoke.findall("./TestAction/Testables/TestableReference/BuildableReference")
-        self.assertEqual([item.get("BlueprintName") for item in testables], ["KodaUITests"])
+        self.assertEqual([item.get("BlueprintName") for item in testables], ["ChaiMusicUITests"])
 
     def test_unsupported_or_unavailable_runtime_is_not_reported_as_testable(self):
         inventory = {
@@ -98,5 +98,5 @@ class SimulatorSelectionTests(unittest.TestCase):
         inventory["devices"]["test.iOS-27"].pop()
         self.assertEqual(UI.select_devices(inventory, "large"), [])
         self.assertEqual([d["udid"] for d in UI.select_devices(inventory, "compact")], ["compact"])
-        with self.assertRaisesRegex(ValueError, "KODA_UI_DEVICE"):
+        with self.assertRaisesRegex(ValueError, "CHAIMUSIC_UI_DEVICE"):
             UI.select_devices(inventory, "unknown")
