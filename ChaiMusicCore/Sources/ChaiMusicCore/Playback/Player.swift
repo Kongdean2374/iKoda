@@ -1881,12 +1881,14 @@ public final class Player {
 
     private func publishEnhancementConfiguration() {
         let settings = soundSettings.normalized
+        let comparisonDry = comparesOriginalAudio
+        let limit = enhancementLimit
         enhancementControl.mailbox.withLock {
             $0.settings = settings.enhancement
             $0.legacyBassDB = settings.enabled ? settings.bassBoostDB : 0
-            $0.comparisonDry = comparesOriginalAudio
-            $0.ceiling = enhancementLimit.mode
-            $0.reason = enhancementLimit.reason
+            $0.comparisonDry = comparisonDry
+            $0.ceiling = limit.mode
+            $0.reason = limit.reason
         }
     }
 
