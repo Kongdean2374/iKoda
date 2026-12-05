@@ -63,6 +63,13 @@ AVFoundation 解碼 → 既有 `MTAudioProcessingTap` → 原始 PCM 頻帶與�
 | 31 UI 及完整回歸 | 待 CI。沿用小、大尺寸與橫向 UI、Core、iOS Release、Catalyst 工作。 |
 | 32 IPA 與文件 | 待在最終提交完成建置、下載、驗證並計算 SHA-256。 |
 
+## 測試證據
+
+- 0.9.1 的 Core、iOS、Catalyst、小尺寸、大尺寸及橫向 UI 已完成。此輪回歸使用當前 1.0.0 的基礎提交。 [0.9.1 完整 CI](https://github.com/Kongdean2374/iKoda/actions/runs/47453930941)
+- 1.0.0 的 iPhone 17e 專項通過音效設定、A/B、診斷複製、重設與重啟，也通過 526 首智慧隨機近輪尾的 615 秒背景測試。測試在背景期間持續確認程序存活，回到 App 時驗證同一個程序、同一首歌、音訊時鐘前進至少 600 秒，新增 Tap 處理逾 1,000 個區塊。 [背景測試及畫面](https://github.com/Kongdean2374/iKoda/actions/runs/47457908114/artifacts/15906847892)
+- Core 以 48 kHz 立體聲合成音訊產生 64 和 192 kbps 目標位元率的 AAC 檔案。讀回解碼樣本後，增強與解碼 PCM 的 RMS 差分別為 +0.020 dB 和 +0.022 dB。這是對照音量與取樣峰值的量測，聽感及硬體輸出待實機。 [AAC 測試日誌](https://github.com/Kongdean2374/iKoda/actions/runs/47457908114/artifacts/15906651442)
+- 逐提交的 Core、iOS、Catalyst 與模擬器結果，以及最後指定 IPA 的版本、建置編號及 SHA-256，記錄於同一個 stacked PR。 [PR #22](https://github.com/Kongdean2374/iKoda/pull/22)
+
 ## iPhone 17 Pro 驗收
 
 1. 保持同一首歌及裝置音量，進入音效中心，以平衡或高品質模式播放，待 RMS 匹配準備完成後切換原音與增強。分別聽低頻、人聲邊緣、齒音及左右聲道平衡，在同一位置檢查音譜和歌詞。

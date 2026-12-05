@@ -219,6 +219,18 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Upload downloadable simulator test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}-ui-logs-${{ matrix.device }}
+          path: |
+            ui-smoke-results/summary.json
+            ui-smoke-results/device-*.log
+            ui-smoke-results/device-*-test-summary.json
+          if-no-files-found: ignore
+          retention-days: 30
+
 
   immersive-screenshots:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only || inputs.background_validation }}
