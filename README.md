@@ -10,7 +10,7 @@ ChaiMusic is a personal-use SwiftUI music and video player for iOS 26 or later a
 
 ## Installation
 
-Download the designated **ChaiMusic-0.9.1.ipa** from the [version PR's GitHub Actions run](https://github.com/Kongdean2374/iKoda/actions). The iOS artifact is unsigned and requires an installer and your own Apple signing identity. Install it as a new app, then sign in and configure it on the device. The legacy bundle can coexist when the installer uses distinct identifiers. Widget theme sharing requires the same authorized group for the app and extension. Playback controls have a fallback when group access is unavailable. [Signing details](Signing/README.md)
+Download the designated **ChaiMusic-1.0.0.ipa** from the [version PR's GitHub Actions run](https://github.com/Kongdean2374/iKoda/actions). The iOS artifact is unsigned and requires an installer and your own Apple signing identity. When updating an existing ChaiMusic installation, keep its signing identity and bundle identifier. Legacy Koda can coexist when the installer uses distinct identifiers. Widget theme sharing requires the same authorized group for the app and extension. Playback controls have a fallback when group access is unavailable. [Signing details](Signing/README.md)
 
 The repository is public and retains the historical path [Kongdean2374/iKoda](https://github.com/Kongdean2374/iKoda). Source, CI logs and artifacts can be accessible to others. ChaiMusic uses Actions artifacts for this personal-use build.
 
