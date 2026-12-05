@@ -84,6 +84,27 @@ struct AudioStoreTests {
         #expect(try Data(contentsOf: file.url) == Data(0..<10))
     }
 
+    @Test func cachedStreamPreservesFormatAcrossLaunchAndInvalidation() throws {
+        let (store, directory) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var source = stream("format", length: 4)
+        source.metadata = AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2",
+                                              bitrate: 131_000, sampleRate: 44_100, channels: 2)
+        store.prepare(source, song: nil)
+        try store.write(Data([1, 2, 3, 4]), at: 0, for: "format")
+        #expect(store.completeStream("format")?.metadata == source.metadata)
+        store.flush()
+        let reopened = AudioStore(directory: directory)
+        #expect(reopened.completeStream("format")?.metadata == source.metadata)
+        var replacement = source
+        replacement.itag = 141
+        replacement.metadata = nil
+        reopened.prepare(replacement, song: nil)
+        #expect(reopened.completeStream("format") == nil)
+        try reopened.write(Data([5, 6, 7, 8]), at: 0, for: "format")
+        #expect(reopened.completeStream("format")?.metadata == nil)
+    }
+
     @Test func remembersWhatItHoldsAcrossLaunches() throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }

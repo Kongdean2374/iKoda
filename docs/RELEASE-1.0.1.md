@@ -1,0 +1,7 @@
+# ChaiMusic 1.0.1 — cache metadata, analysis cadence and emergency digital signal guard
+
+Based on PR #22 head eab4db471ff37451f33a0b54ce1566a03ae7d500. Changes: persist declared source format in AudioStore for newly cached files (legacy unknown values stay unknown); invalidate bytes on known format changes; update enhancement analysis on sample-clock intervals with time-based smoothing; show numeric module values and rounded evidence; mandatory stereo-linked emergency digital signal guard before/after DSP, with exceptional PCM rejection and sustained high-energy rapid-oscillation detection, hold and gradual release. Original mode attempts to attach the same safety tap. No new external API or JIT.
+
+This guard is heuristic, not a medical hearing-protection device: no calibrated SPL, no coverage guarantee for unsupported PCM, missing tap, external playback or downstream mixing/volume. Ordinary loud music can still damage hearing; false positives and negatives are possible. No claim of true-peak limiting, perfect prevention or hardware validation. Existing high-frequency band indicator is not a measured cutoff; FFT redesign and oversampling remain pending. New tests added for metadata round-trip, callback-independent analysis and guard behavior. CI and physical device verification are pending at commit creation.
+
+Existing 1.0.0 Build 22401 remains the verified fallback. No main merge.

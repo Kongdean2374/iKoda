@@ -350,6 +350,7 @@ struct AudioEnhancementProcessor {
             && (source.compressedLowRate || !settings.protectsHighQuality)
         let canWiden = channels == 2 && settings.width != 0 && workingMode.rank >= 2
         let precision = workingMode == .maximum
+        let analysisInterval = max(1, Int(rate / max(1, workingMode.analysisHz)))
         let bassCeiling = max(0, 6 - configuration.legacyBassDB)
         let baseBass = (pow(Float(10), bassCeiling / 20) - 1) * settings.bass
         let width = canWiden && settings.width > 0 ? settings.width * max(0, smoothedCorrelation + 0.15) / 1.15
@@ -399,6 +400,14 @@ struct AudioEnhancementProcessor {
             stats.bands += (leftBands * leftBands + rightBands * rightBands) * 0.5
             stats.peak = max(stats.peak, abs(outL), abs(outR))
             stats.minGain = min(stats.minGain, limiter)
+            // A render block can contain several analysis intervals (e.g. 4096 frames).
+            // Update on the sample clock, independent of AVFoundation's callback size.
+            if stats.frames >= analysisInterval {
+                let started = DispatchTime.now().uptimeNanoseconds
+                updateAnalysis(allowDetail: canDetail)
+                analysisElapsed += Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000
+                telemetry.analysisMicroseconds = analysisElapsed / Double(telemetry.analysisUpdates)
+            }
         }
         telemetry.active = wet > 0
         telemetry.detailApplied = canDetail && detailGain > 0.000_01
@@ -406,14 +415,6 @@ struct AudioEnhancementProcessor {
         telemetry.bassApplied = baseBass > 0
         telemetry.transientApplied = transients
         telemetry.widthApplied = canWiden && abs(widthGain) > 0.000_01
-        let analysisHz = workingMode.analysisHz
-        if analysisHz > 0, stats.frames >= Int(rate / analysisHz) {
-            let started = DispatchTime.now().uptimeNanoseconds
-            updateAnalysis(allowDetail: canDetail)
-            let elapsed = DispatchTime.now().uptimeNanoseconds - started
-            analysisElapsed += Double(elapsed) / 1_000
-            telemetry.analysisMicroseconds = analysisElapsed / Double(telemetry.analysisUpdates)
-        }
     }
 
     private mutating func reset(revision: UInt64) {
@@ -429,17 +430,23 @@ struct AudioEnhancementProcessor {
 
     private mutating func updateAnalysis(allowDetail: Bool) {
         let count = Float(stats.frames)
+        // Match the original 4096/44100-window time constants, rather than changing
+        // the sound simply because analysis runs more often or callback sizes differ.
+        let elapsed = Double(stats.frames) / rate
+        func smoothing(_ original: Double) -> Float {
+            Float(1 - pow(1 - original, elapsed / (4096.0 / 44100.0)))
+        }
         let sourceEnergy = max(0, (stats.source + stats.right) / (2 * count))
         let rms = sqrt(sourceEnergy)
         let bands = stats.bands / count
         let highRatio = bands[3] / max(sourceEnergy, 0.000_001)
         let presenceRatio = bands[2] / max(sourceEnergy, 0.000_001)
         let correlation = stats.cross / max(sqrt(stats.source * stats.right), 0.000_001)
-        smoothedCorrelation += (max(-1, min(1, correlation)) - smoothedCorrelation) * 0.2
+        smoothedCorrelation += (max(-1, min(1, correlation)) - smoothedCorrelation) * smoothing(0.2)
         let phaseCompatible = channels == 1 || smoothedCorrelation >= -0.15
         let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && presenceRatio > 0.035
             && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
-        telemetry.confidence += (confidence - telemetry.confidence) * 0.065
+        telemetry.confidence += (confidence - telemetry.confidence) * smoothing(0.065)
         telemetry.bandwidthHz = rate >= 24_000 && rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
         desiredDetail = phaseCompatible && telemetry.confidence > 0.45 ? min(0.32, telemetry.confidence * 0.32) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
@@ -454,7 +461,7 @@ struct AudioEnhancementProcessor {
         telemetry.analysisFrames &+= UInt64(stats.frames)
         if rms > 0.008, stats.candidate > 0.000_001, telemetry.analysisFrames > UInt64(rate / 2) {
             let ratio = sqrt(sourceEnergy / (stats.candidate / count))
-            desiredMatch += (min(1.12, max(0.84, ratio)) - desiredMatch) * 0.18
+            desiredMatch += (min(1.12, max(0.84, ratio)) - desiredMatch) * smoothing(0.18)
             telemetry.comparisonGain = match
         } else {
             telemetry.comparisonGain = nil

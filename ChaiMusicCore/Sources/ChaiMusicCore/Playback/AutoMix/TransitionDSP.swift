@@ -37,6 +37,7 @@ final class TransitionDSP: @unchecked Sendable {
     private var enhancementConfiguration = AudioEnhancementConfiguration()
     private var enhancement: AudioEnhancementProcessor?
     private var enhancementTiming = AudioEnhancementTiming()
+    private var emergencyGuard = EmergencySignalGuard(rate: 44_100)
     private var enhancementFormat = AudioEnhancementTelemetry(limit: .prepared)
     private let enhancementReport = OSAllocatedUnfairLock(initialState: (AudioEnhancementTelemetry(limit: .prepared), AudioEnhancementTiming()))
     private var reportedEnhancementActive = false
@@ -275,6 +276,7 @@ final class TransitionDSP: @unchecked Sendable {
         isFloat = format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
         let channels = Int(format.mChannelsPerFrame)
+        emergencyGuard = EmergencySignalGuard(rate: sampleRate)
         let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
         enhancementTiming = AudioEnhancementTiming()
         enhancement = isFloat ? AudioEnhancementProcessor(rate: format.mSampleRate, channels: channels, isInterleaved: interleaved,
@@ -321,6 +323,10 @@ final class TransitionDSP: @unchecked Sendable {
         let offset = MemoryLayout<AudioBufferList>.offset(of: \AudioBufferList.mBuffers) ?? MemoryLayout<UInt32>.stride * 2
         let first = UnsafeMutableRawPointer(list).advanced(by: offset).assumingMemoryBound(to: AudioBuffer.self)
         let buffers = UnsafeMutableBufferPointer(start: first, count: Int(list.pointee.mNumberBuffers))
+        // Prevent invalid/very large samples from contaminating recursive DSP filters.
+        if let pcm = emergencyPCM(buffers, frames: frames) {
+            emergencyGuard.sanitize(left: pcm.left, stride: pcm.stride, right: pcm.right, rightStride: pcm.rightStride, frames: frames)
+        }
         let enhanced = processEnhancement(buffers, frames: frames)
         applyEqualizer(buffers, frames: frames)
         let start = range.start.seconds
@@ -384,14 +390,44 @@ final class TransitionDSP: @unchecked Sendable {
                 }
             }
         }
+        // Independent, mandatory guard after enhancement, EQ and transition automation.
+        if let pcm = emergencyPCM(buffers, frames: frames) {
+            emergencyGuard.process(left: pcm.left, stride: pcm.stride, right: pcm.right, rightStride: pcm.rightStride, frames: frames)
+        }
+        // Meter the protected samples, not the pre-guard signal.
+        peak = 0; sumSquares = 0
         var samples = 0
-        for buffer in buffers { samples += Int(buffer.mDataByteSize) / MemoryLayout<Float>.size }
+        for buffer in buffers {
+            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            let count = min(Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride, frames * Int(buffer.mNumberChannels))
+            for i in 0..<count {
+                let x = data[i]
+                if x.isFinite { peak = max(peak, abs(x)); sumSquares += x * x }
+            }
+            samples += count
+        }
         samples = max(1, samples)
         let meter = Meter(peak: peak, rms: (sumSquares / Float(samples)).squareRoot(), time: start,
                           gain: automation.gain(at: start), highPass: highPassOn ? lastHighPass : Automation.highPassOff,
                           lowPass: lowPassOn ? lastLowPass : 20_000)
         _ = shared.withLockIfAvailable { $0.meter = meter }
         visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step, secondsPerFrame: step)
+    }
+
+    private func emergencyPCM(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int)
+        -> (left: UnsafeMutablePointer<Float>, stride: Int, right: UnsafeMutablePointer<Float>?, rightStride: Int)? {
+        guard frames > 0, let first = buffers.first,
+              let left = first.mData?.assumingMemoryBound(to: Float.self) else { return nil }
+        let stride = Int(first.mNumberChannels)
+        guard (1...2).contains(stride),
+              Int(first.mDataByteSize) / MemoryLayout<Float>.stride / stride >= frames else { return nil }
+        if buffers.count == 1 {
+            return (left, stride, stride == 2 ? left + 1 : nil, stride)
+        }
+        guard buffers.count == 2, stride == 1, buffers[1].mNumberChannels == 1,
+              Int(buffers[1].mDataByteSize) / MemoryLayout<Float>.stride >= frames,
+              let right = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return nil }
+        return (left, 1, right, 1)
     }
 
     /// The enhancement is written directly into the same PCM AVFoundation plays. Full stereo
@@ -560,5 +596,107 @@ nonisolated struct Biquad {
         x2 = x1; x1 = x
         y2 = y1; y1 = y
         return y
+    }
+}
+
+ 
+/// Fixed digital-signal emergency guard, not a calibrated hearing-protection device.
+/// Does not normalize ordinary music or infer headphone SPL. No lookahead buffer,
+/// allocation, locks or adjustable parameters. Stereo channels share attenuation.
+struct EmergencySignalGuard {
+    private let rate: Double
+    private let windowFrames: Int
+    private var previousL: Float = 0
+    private var previousR: Float = 0
+    private var count = 0
+    private var energyL: Float = 0
+    private var energyR: Float = 0
+    private var deltaL: Float = 0
+    private var deltaR: Float = 0
+    private var clippedL = 0
+    private var clippedR = 0
+    private var consecutive = 0
+    private var hold = 0
+    private var gain: Float = 1
+    private(set) var events: UInt64 = 0
+
+    init(rate: Double) {
+        self.rate = rate.isFinite && (8_000...384_000).contains(rate) ? rate : 44_100
+        windowFrames = max(1, Int(self.rate * 0.010))
+    }
+
+    private mutating func trip() {
+        if gain > 0 { events &+= 1 }
+        gain = 0
+        hold = Int(rate * 0.35)
+    }
+
+    /// PCM outside this very generous range or NaN/Inf is exceptional. Reject the
+    /// entire affected callback before any filters can propagate the invalid values.
+    mutating func sanitize(left: UnsafeMutablePointer<Float>, stride: Int,
+                           right: UnsafeMutablePointer<Float>?, rightStride: Int, frames: Int) {
+        var bad = false
+        for i in 0..<frames {
+            let a = left[i * stride], b = right?[i * rightStride] ?? a
+            if !a.isFinite || !b.isFinite || abs(a) >= 1.8 || abs(b) >= 1.8 { bad = true; break }
+        }
+        guard bad else { return }
+        trip()
+        for i in 0..<frames {
+            left[i * stride] = 0
+            right?[i * rightStride] = 0
+        }
+    }
+
+    mutating func process(left: UnsafeMutablePointer<Float>, stride: Int,
+                          right: UnsafeMutablePointer<Float>?, rightStride: Int, frames: Int) {
+        guard frames > 0 else { return }
+        sanitize(left: left, stride: stride, right: right, rightStride: rightStride, frames: frames)
+        let recoveryStep = Float(1 / (rate * 0.3))
+        var offset = 0
+        while offset < frames {
+            let length = min(windowFrames - count, frames - offset)
+            for i in offset..<(offset + length) {
+                let a = left[i * stride], b = right?[i * rightStride] ?? a
+                let da = a - previousL, db = b - previousR
+                previousL = a; previousR = b
+                energyL += a * a; energyR += b * b
+                deltaL += da * da; deltaR += db * db
+                if abs(a) >= 0.97 { clippedL += 1 }
+                if abs(b) >= 0.97 { clippedR += 1 }
+            }
+            count += length
+            if count == windowFrames {
+                let n = Float(count)
+                // Very high RMS AND rapid oscillation, or severe clipping with
+                // broadband/rapidly changing energy. Ordinary bass peaks alone
+                // do not qualify. Require consecutive windows to reject transients.
+                func severe(_ energy: Float, _ delta: Float, _ clipped: Int) -> Bool {
+                    let meanSquare = energy / n
+                    let variation = delta / max(energy, 0.000001)
+                    return (meanSquare >= 0.36 && variation >= 1.25)
+                        || (meanSquare >= 0.49 && variation >= 0.65 && Float(clipped) / n >= 0.20)
+                }
+                if severe(energyL, deltaL, clippedL) || severe(energyR, deltaR, clippedR) {
+                    consecutive = min(3, consecutive + 1)
+                    if consecutive >= 3 { trip() }
+                } else {
+                    consecutive = 0
+                }
+                count = 0; energyL = 0; energyR = 0; deltaL = 0; deltaR = 0
+                clippedL = 0; clippedR = 0
+            }
+            // Inspect this window before writing it out. A detected emergency
+            // immediately suppresses the current window and holds across callbacks.
+            if gain < 1 || hold > 0 {
+                for i in offset..<(offset + length) {
+                    if hold > 0 { hold -= 1 }
+                    else { gain = min(1, gain + recoveryStep) }
+                    left[i * stride] *= gain
+                    if let right { right[i * rightStride] *= gain }
+                }
+            }
+            offset += length
+        }
     }
 }

@@ -40,6 +40,51 @@ import Testing
         #expect(try render(original, rate: rate, mode: .maximum, amount: 0, frames: block).0 == original)
     }
 
+    @Test(arguments: [256, 4096])
+    func maximumAnalysisRateIsIndependentOfCallbackSize(block: Int) throws {
+        let samples = (0..<88_200).flatMap { frame -> [Float] in
+            let sample = Float(sin(Double(frame) * 0.02)) * 0.15
+            return [sample, sample]
+        }
+        let (_, report) = try render(samples, rate: 44_100, mode: .maximum, frames: block)
+        let hz = try #require(report.measuredAnalysisHz)
+        #expect(abs(hz - 40) < 0.2)
+    }
+
+    @Test func emergencyGuardLeavesNormalBassUntouchedAndAttenuatesSustainedExtremeNoise() {
+        var guardDSP = EmergencySignalGuard(rate: 44_100)
+        var normal = (0..<4410).map { Float(sin(Double($0) * 2 * .pi * 60 / 44_100)) * 0.8 }
+        let original = normal
+        normal.withUnsafeMutableBufferPointer { b in
+            guardDSP.process(left: b.baseAddress!, stride: 1, right: nil, rightStride: 1, frames: b.count)
+        }
+        #expect(normal == original)
+        var noise = (0..<4410).map { $0.isMultiple(of: 2) ? Float(0.95) : Float(-0.95) }
+        noise.withUnsafeMutableBufferPointer { b in
+            guardDSP.process(left: b.baseAddress!, stride: 1, right: nil, rightStride: 1, frames: b.count)
+        }
+        #expect(noise.suffix(1000).allSatisfy { abs($0) < 0.001 })
+        #expect(guardDSP.events > 0)
+    }
+
+    @Test func emergencyGuardImmediatelyRejectsNonFiniteOrExtremePCMAndRecovers() {
+        var guardDSP = EmergencySignalGuard(rate: 44_100)
+        var left: [Float] = [0.1, .nan, 0.2, 0.3]
+        var right: [Float] = [0.1, 0.1, 0.2, 0.3]
+        left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                guardDSP.process(left: l.baseAddress!, stride: 1, right: r.baseAddress!, rightStride: 1, frames: l.count)
+            }
+        }
+        #expect(left.allSatisfy { $0 == 0 })
+        #expect(right.allSatisfy { $0 == 0 })
+        var safe = [Float](repeating: 0.1, count: 44_100)
+        safe.withUnsafeMutableBufferPointer { b in
+            guardDSP.process(left: b.baseAddress!, stride: 1, right: nil, rightStride: 1, frames: b.count)
+        }
+        #expect(safe.suffix(100).allSatisfy { abs($0 - 0.1) < 0.001 })
+    }
+
     @Test func silentMonoAndStereoStaySilent() throws {
         let silence = [Float](repeating: 0, count: 16_384)
         for mode in AudioEnhancementMode.allCases {

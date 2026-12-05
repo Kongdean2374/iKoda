@@ -126,7 +126,7 @@ struct AudioEngineProView: View {
                         identifier: String? = nil) -> some View {
         VStack(alignment: .leading) {
             LabeledContent {
-                Text(value.wrappedValue, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                Text(abs(value.wrappedValue) < 0.005 ? 0 : value.wrappedValue, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             } label: { Text(title) }
             Slider(value: value, in: range, step: 0.01)
                 .accessibilityLabel(title)
@@ -138,7 +138,12 @@ struct AudioEngineProView: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(title, isOn: Binding(get: { value.wrappedValue > 0 }, set: { value.wrappedValue = $0 ? fallback : 0 }))
             if value.wrappedValue > 0 {
-                Slider(value: value, in: 0.01...1, step: 0.01).accessibilityLabel(title)
+                HStack {
+                    Slider(value: value, in: 0.01...1, step: 0.01).accessibilityLabel(title)
+                    Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit().foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
             }
         }
     }
@@ -188,7 +193,7 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Comparison Gain"), db(t.comparisonGain)),
                     row(String(localized: "Stereo Correlation"), t.correlation?.formatted(.number.precision(.fractionLength(2)))),
                     row(String(localized: "Detected Upper Band"), t.bandwidthHz.map { $0.formatted() + " Hz" }),
-                    row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent))
+                    row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent.precision(.fractionLength(1))))
                 ])
             ], reportIdentifier: "enhancement.report")
         }

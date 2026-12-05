@@ -530,9 +530,8 @@ public final class Player {
     @ObservationIgnored private var visualizationListeners: Set<UUID> = []
     public private(set) var audioVisualizationSeek: UInt64 = 0
 
-    private var usesChannels: Bool {
-        autoMix || !visualizationListeners.isEmpty || soundSettings.enhancement.isEnabled || soundSettings.requiresProcessing(preset: equalizer)
-    }
+    // Attach the emergency digital-signal guard even when all optional effects are off.
+    private var usesChannels: Bool { true }
 
     /// Uses the EQ/AutoMix tap on the current AVPlayerItem, including when EQ is off.
     /// The outgoing overlap is deliberately excluded.
