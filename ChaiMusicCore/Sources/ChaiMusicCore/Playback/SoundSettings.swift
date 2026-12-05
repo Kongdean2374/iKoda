@@ -11,6 +11,7 @@ public struct SoundSettings: Codable, Equatable, Sendable {
     public var preampDB: Float = 0
     /// A linear output gain ceiling belonging to ChaiMusic, not the device's system volume.
     public var outputLimit: Float = 1
+    public var enhancement = AudioEnhancementSettings()
 
     public init() {}
 
@@ -20,6 +21,7 @@ public struct SoundSettings: Codable, Equatable, Sendable {
         value.bassBoostDB = Self.clamp(bassBoostDB, 0...12, fallback: 0)
         value.preampDB = Self.clamp(preampDB, -24...12, fallback: 0)
         value.outputLimit = Self.clamp(outputLimit, 0...1, fallback: 1)
+        value.enhancement = enhancement.normalized
         return value
     }
 
@@ -55,7 +57,7 @@ public struct SoundSettings: Codable, Equatable, Sendable {
         value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
     }
 
-    private enum CodingKeys: String, CodingKey { case enabled, customEnabled, gains, bassBoostDB, preampDB, outputLimit }
+    private enum CodingKeys: String, CodingKey { case enabled, customEnabled, gains, bassBoostDB, preampDB, outputLimit, enhancement }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
@@ -64,6 +66,7 @@ public struct SoundSettings: Codable, Equatable, Sendable {
         bassBoostDB = try c.decodeIfPresent(Float.self, forKey: .bassBoostDB) ?? 0
         preampDB = try c.decodeIfPresent(Float.self, forKey: .preampDB) ?? 0
         outputLimit = try c.decodeIfPresent(Float.self, forKey: .outputLimit) ?? 1
+        enhancement = (try? c.decodeIfPresent(AudioEnhancementSettings.self, forKey: .enhancement)) ?? .init()
         self = normalized
     }
 }

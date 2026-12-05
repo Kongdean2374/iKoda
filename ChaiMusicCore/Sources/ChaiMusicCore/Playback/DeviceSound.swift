@@ -64,6 +64,7 @@ public enum DeviceSoundTarget: Codable, Hashable, Sendable {
             // a stored full sound profile, by contrast, explicitly includes its own ceiling.
             var settings = SoundSettings()
             settings.outputLimit = current.normalized.outputLimit
+            settings.enhancement = current.enhancement
             return (settings, preset)
         case .profile(let id):
             guard let profile = profiles.first(where: { $0.id == id }) else { return nil }

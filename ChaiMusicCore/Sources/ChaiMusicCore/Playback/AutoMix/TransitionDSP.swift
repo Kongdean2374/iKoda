@@ -32,6 +32,19 @@ final class TransitionDSP: @unchecked Sendable {
     private let shared = OSAllocatedUnfairLock(initialState: Shared())
     let visualization = AudioVisualizationInput()
     let label: String
+    private let enhancementControl: AudioEnhancementControl?
+    private let sourceMetadata: AudioStreamMetadata?
+    private var enhancementConfiguration = AudioEnhancementConfiguration()
+    private var enhancement: AudioEnhancementProcessor?
+    private var enhancementTiming = AudioEnhancementTiming()
+    private var enhancementFormat = AudioEnhancementTelemetry(limit: .prepared)
+    private let enhancementReport = OSAllocatedUnfairLock(initialState: (AudioEnhancementTelemetry(limit: .prepared), AudioEnhancementTiming()))
+
+    var enhancementTelemetry: AudioEnhancementTelemetry {
+        var (report, timing) = enhancementReport.withLock { $0 }
+        timing.summarize(&report)
+        return report
+    }
 
     // Render-thread state, touched only by the tap's callbacks.
     private var automation = Automation()
@@ -59,8 +72,10 @@ final class TransitionDSP: @unchecked Sendable {
     private var protectsSound = false
     private var soundProtectionRequested = false
 
-    init(label: String) {
+    init(label: String, enhancementControl: AudioEnhancementControl? = nil, sourceMetadata: AudioStreamMetadata? = nil) {
         self.label = label
+        self.enhancementControl = enhancementControl
+        self.sourceMetadata = sourceMetadata
     }
 
     func set(_ automation: Automation) {
@@ -119,7 +134,8 @@ final class TransitionDSP: @unchecked Sendable {
     /// Give `item` a channel. Needs the asset's audio track, so it waits for the asset to
     /// load that; before the item plays, so attaching never interrupts sound.
     @MainActor
-    static func attach(to item: AVPlayerItem, label: String) async -> TransitionDSP? {
+    static func attach(to item: AVPlayerItem, label: String, enhancement: AudioEnhancementControl? = nil,
+                       sourceMetadata: AudioStreamMetadata? = nil) async -> TransitionDSP? {
         if let existing = of(item) { return existing }
         let asset = item.asset
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first else {
@@ -129,7 +145,7 @@ final class TransitionDSP: @unchecked Sendable {
         // Track loading yields the main actor; another attachment may have completed.
         if let existing = of(item) { return existing }
         guard !Task.isCancelled, item.audioMix == nil else { return nil }
-        let dsp = TransitionDSP(label: label)
+        let dsp = TransitionDSP(label: label, enhancementControl: enhancement, sourceMetadata: sourceMetadata)
         guard let tap = makeTap(dsp) else {
             AutoMixLog.note("tap for \(label): MTAudioProcessingTapCreate failed")
             return nil
@@ -156,7 +172,9 @@ final class TransitionDSP: @unchecked Sendable {
             prepare: { tap, _, format in
                 Unmanaged<TransitionDSP>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue().prepare(format.pointee)
             },
-            unprepare: nil,
+            unprepare: { tap in
+                Unmanaged<TransitionDSP>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue().unprepare()
+            },
             process: { tap, frames, _, buffers, framesOut, flagsOut in
                 var range = CMTimeRange()
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut)
@@ -181,6 +199,13 @@ final class TransitionDSP: @unchecked Sendable {
         isFloat = format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
         let channels = Int(format.mChannelsPerFrame)
+        let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+        enhancementTiming = AudioEnhancementTiming()
+        enhancement = isFloat ? AudioEnhancementProcessor(rate: format.mSampleRate, channels: channels, isInterleaved: interleaved,
+            source: .init(metadata: sourceMetadata, decodedChannels: channels)) : nil
+        enhancementFormat = enhancement?.telemetry ?? .init(limit: .unsupportedPCM, sampleRate: format.mSampleRate,
+                                                              channels: channels, isInterleaved: interleaved)
+        _ = enhancementReport.withLockIfAvailable { $0 = (enhancementFormat, enhancementTiming) }
         highPassStages = (0..<channels).map { _ in [Biquad(), Biquad()] }
         lowPassStage = (0..<channels).map { _ in Biquad() }
         highPassOn = false
@@ -189,10 +214,15 @@ final class TransitionDSP: @unchecked Sendable {
         equalizerVersion = -1
         if !formatNoted {
             formatNoted = true
-            let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
             let line = "tap \(label): \(Int(sampleRate)) Hz, \(channels) ch, float \(isFloat), interleaved \(interleaved)"
             DispatchQueue.global(qos: .utility).async { AutoMixLog.note(line) }
         }
+    }
+
+    private func unprepare() {
+        enhancement = nil
+        enhancementTiming = AudioEnhancementTiming()
+        _ = enhancementReport.withLockIfAvailable { $0 = (.init(limit: .prepared), enhancementTiming) }
     }
 
     /// Coefficients and per-sample interpolation are refreshed every this many frames.
@@ -209,6 +239,7 @@ final class TransitionDSP: @unchecked Sendable {
         let offset = MemoryLayout<AudioBufferList>.offset(of: \AudioBufferList.mBuffers) ?? MemoryLayout<UInt32>.stride * 2
         let first = UnsafeMutableRawPointer(list).advanced(by: offset).assumingMemoryBound(to: AudioBuffer.self)
         let buffers = UnsafeMutableBufferPointer(start: first, count: Int(list.pointee.mNumberBuffers))
+        let enhanced = processEnhancement(buffers, frames: frames)
         applyEqualizer(buffers, frames: frames)
         let start = range.start.seconds
         // Item seconds per frame: faster than 1 / sampleRate while the song plays sped up.
@@ -229,10 +260,13 @@ final class TransitionDSP: @unchecked Sendable {
                     guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
                     // Interleaved buffers hold every channel; non-interleaved, one each.
                     let stride = Int(buffer.mNumberChannels)
+                    guard stride > 0 else { continue }
+                    let availableFrames = Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride / stride
+                    let safeCount = min(count, max(0, availableFrames - frame))
                     for ch in 0..<stride {
                         let channel = buffers.count > 1 ? c : ch
                         guard channel < lowPassStage.count else { continue }
-                        for i in 0..<count {
+                        for i in 0..<safeCount {
                             let index = (frame + i) * stride + ch
                             var x = data[index]
                             if highPassOn {
@@ -260,7 +294,7 @@ final class TransitionDSP: @unchecked Sendable {
                 guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
                 let n = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
                 for i in 0..<n {
-                    let sample = protectsSound ? SoundSafety.limit(data[i], ceiling: 1) : data[i]
+                    let sample = protectsSound || enhanced ? SoundSafety.limit(data[i], ceiling: 1) : data[i]
                     data[i] = sample
                     let m: Float = Swift.abs(sample)
                     if m > peak { peak = m }
@@ -276,6 +310,47 @@ final class TransitionDSP: @unchecked Sendable {
                           lowPass: lowPassOn ? lastLowPass : 20_000)
         _ = shared.withLockIfAvailable { $0.meter = meter }
         visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step, secondsPerFrame: step)
+    }
+
+    /// The enhancement is written directly into the same PCM AVFoundation plays. Full stereo
+    /// geometry must be available before touching either channel. Tests use this same entry.
+    @discardableResult
+    func processEnhancement(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int) -> Bool {
+        guard let enhancementControl else { return false }
+        if let configuration = enhancementControl.mailbox.withLockIfAvailable({ $0 }) { enhancementConfiguration = configuration }
+        guard let channels = enhancement?.channels, (1...16_384).contains(frames), let primary = buffers.first,
+              let left = primary.mData?.assumingMemoryBound(to: Float.self) else { return false }
+        if !enhancementConfiguration.settings.isEnabled && enhancement?.telemetry.active != true { return false }
+        let stride = Int(primary.mNumberChannels)
+        let interleaved = stride == 2 && buffers.count == 1 && channels == 2
+        let planar = stride == 1 && (buffers.count == channels)
+        let right: UnsafeMutablePointer<Float>?
+        if interleaved {
+            right = left + 1
+        } else if planar && channels == 2,
+                  buffers[1].mNumberChannels == 1 && Int(buffers[1].mDataByteSize) / MemoryLayout<Float>.stride >= frames {
+            right = buffers[1].mData?.assumingMemoryBound(to: Float.self)
+        } else {
+            right = nil
+        }
+        guard (interleaved || planar), stride > 0, (channels == 1 || right != nil),
+              Int(primary.mDataByteSize) / MemoryLayout<Float>.stride / stride >= frames else {
+            var unsupported = enhancementFormat
+            unsupported.limit = .unsupportedPCM
+            _ = enhancementReport.withLockIfAvailable { $0 = (unsupported, enhancementTiming) }
+            return false
+        }
+        let started = DispatchTime.now().uptimeNanoseconds
+        let budgetCeiling = enhancementTiming.reducedUntil > started ? enhancementTiming.reducedTo : .maximum
+        enhancement?.process(left: left, stride: stride, right: right, rightStride: interleaved ? 2 : 1, frames: frames,
+                             configuration: enhancementConfiguration, budgetCeiling: budgetCeiling)
+        let end = DispatchTime.now().uptimeNanoseconds
+        if let report = enhancement?.telemetry {
+            enhancementTiming.record(nanoseconds: end - started, frames: frames, rate: sampleRate, now: end, mode: report.mode)
+            _ = enhancementReport.withLockIfAvailable { $0 = (report, enhancementTiming) }
+            return report.active
+        }
+        return false
     }
 
     /// Runs the equalizer's sections over the block in place. The curve is redesigned only when
@@ -314,10 +389,12 @@ final class TransitionDSP: @unchecked Sendable {
         for (c, buffer) in buffers.enumerated() {
             guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let stride = Int(buffer.mNumberChannels)
+            guard stride > 0 else { continue }
+            let safeFrames = min(frames, Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride / stride)
             for ch in 0..<stride {
                 let channel = buffers.count > 1 ? c : ch
                 guard channel < soundProcessors.count else { continue }
-                for i in 0..<frames {
+                for i in 0..<safeFrames {
                     let index = i * stride + ch
                     data[index] = soundProcessors[channel].run(data[index])
                 }
@@ -389,8 +466,13 @@ nonisolated struct Biquad {
     /// rather than ramping up from zero.
     private var primed = false
 
-    init(primed: Bool = false) {
+    init(coefficients: Coefficients = .init(), primed: Bool = false) {
+        self.coefficients = coefficients
         self.primed = primed
+    }
+
+    mutating func reset() {
+        x1 = 0; x2 = 0; y1 = 0; y2 = 0
     }
 
     mutating func run(_ x: Float) -> Float {

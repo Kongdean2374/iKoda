@@ -1,0 +1,439 @@
+import Foundation
+import os
+
+public enum AudioEnhancementMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case original, light, balanced, high, maximum
+
+    public var id: Self { self }
+
+    var rank: Int {
+        switch self {
+        case .original: 0
+        case .light: 1
+        case .balanced: 2
+        case .high: 3
+        case .maximum: 4
+        }
+    }
+
+    var analysisHz: Double {
+        switch self {
+        case .original: 0
+        case .light: 12
+        case .balanced: 20
+        case .high: 28
+        case .maximum: 40
+        }
+    }
+}
+
+public struct AudioEnhancementSettings: Codable, Equatable, Sendable {
+    public var mode: AudioEnhancementMode = .original
+    public var amount: Float = 0.6
+    public var detail: Float = 0.35
+    public var dynamics: Float = 0.45
+    public var bass: Float = 0.35
+    public var transient: Float = 0.25
+    /// Zero is native stereo. Positive and negative settings stay near the source width.
+    public var width: Float = 0
+    public var protectsHighQuality = true
+
+    public init() {}
+
+    public var isEnabled: Bool { mode != .original && amount > 0 }
+
+    public var normalized: Self {
+        var value = self
+        func unit(_ value: Float) -> Float { value.isFinite ? max(0, min(1, value)) : 0 }
+        value.amount = unit(amount)
+        value.detail = unit(detail)
+        value.dynamics = unit(dynamics)
+        value.bass = unit(bass)
+        value.transient = unit(transient)
+        value.width = width.isFinite ? max(-0.2, min(0.2, width)) : 0
+        return value
+    }
+}
+
+public enum AudioEnhancementPreset: String, CaseIterable, Identifiable, Sendable {
+    case original, naturalDetail, richBass, clearVoice, softTreble, balanced
+    public var id: Self { self }
+
+    public var settings: AudioEnhancementSettings {
+        var settings = AudioEnhancementSettings()
+        if self != .original { settings.mode = .balanced }
+        switch self {
+        case .original, .balanced: break
+        case .naturalDetail:
+            settings.mode = .high
+            settings.detail = 0.48
+            settings.transient = 0.35
+        case .richBass:
+            settings.bass = 0.65
+            settings.detail = 0.18
+        case .clearVoice:
+            settings.dynamics = 0.7
+            settings.bass = 0.12
+        case .softTreble:
+            settings.detail = 0
+            settings.transient = 0.08
+            settings.dynamics = 0.62
+        }
+        return settings
+    }
+}
+
+public enum AudioEnhancementLimit: String, Equatable, Sendable {
+    case background, lowPower, thermal, memoryPressure, buffering, externalOutput, callbackBudget
+    case tapUnavailable, unsupportedPCM, noAudio, prepared
+}
+
+/// One control mailbox per Player. Render state and telemetry belong to each actual Tap.
+struct AudioEnhancementConfiguration: Sendable {
+    var settings = AudioEnhancementSettings()
+    var comparisonDry = false
+    var ceiling: AudioEnhancementMode = .maximum
+    var reason: AudioEnhancementLimit?
+    var legacyBassDB: Float = 0
+    var resetRevision: UInt64 = 0
+
+    var mode: AudioEnhancementMode {
+        guard settings.isEnabled else { return .original }
+        return settings.mode.rank <= ceiling.rank ? settings.mode : ceiling
+    }
+}
+
+final class AudioEnhancementControl: Sendable {
+    let mailbox = OSAllocatedUnfairLock(initialState: AudioEnhancementConfiguration())
+}
+
+struct AudioEnhancementSource: Sendable {
+    var compressedLowRate = false
+    var compressed = false
+
+    init(metadata: AudioStreamMetadata? = nil, decodedChannels: Int? = nil) {
+        guard let metadata, let codec = metadata.codec, codec.contains("AAC") else { return }
+        compressed = true
+        if let bitrate = metadata.bitrate, let channels = metadata.channels ?? decodedChannels, (1...2).contains(channels) {
+            compressedLowRate = bitrate / channels <= 72_000
+        }
+    }
+}
+
+public struct AudioEnhancementTelemetry: Equatable, Sendable {
+    public internal(set) var mode: AudioEnhancementMode = .original
+    public internal(set) var limit: AudioEnhancementLimit?
+    public internal(set) var sampleRate: Double?
+    public internal(set) var channels: Int?
+    public internal(set) var isInterleaved: Bool?
+    public internal(set) var frames: Int?
+    public internal(set) var active = false
+    public internal(set) var bandwidthHz: Double?
+    public internal(set) var confidence: Float = 0
+    public internal(set) var correlation: Float?
+    public internal(set) var sourceRMS: Float?
+    public internal(set) var outputRMS: Float?
+    public internal(set) var samplePeak: Float?
+    public internal(set) var limiterGain: Float?
+    public internal(set) var comparisonGain: Float?
+    public internal(set) var detailApplied = false
+    public internal(set) var dynamicsApplied = false
+    public internal(set) var bassApplied = false
+    public internal(set) var transientApplied = false
+    public internal(set) var widthApplied = false
+    public internal(set) var analysisUpdates: UInt64 = 0
+    public internal(set) var analysisFrames: UInt64 = 0
+    public internal(set) var analysisMicroseconds: Double?
+    public internal(set) var measuredBlocks: UInt64 = 0
+    public internal(set) var overloads: UInt64 = 0
+    public internal(set) var averageMicroseconds: Double?
+    public internal(set) var p95Microseconds: Double?
+    public internal(set) var p99Microseconds: Double?
+    public internal(set) var maxMicroseconds: Double?
+
+    public var measuredAnalysisHz: Double? {
+        guard let sampleRate, sampleRate > 0, analysisFrames > 0 else { return nil }
+        return Double(analysisUpdates) * sampleRate / Double(analysisFrames)
+    }
+}
+
+/// Fixed-size timing histogram. Percentiles are upper bounds of logarithmic buckets,
+/// with the measured maximum as the bound for the last (open) bucket.
+struct AudioEnhancementTiming: Sendable {
+    private var histogram = SIMD16<UInt64>(repeating: 0)
+    private(set) var count: UInt64 = 0
+    private var sum = 0.0
+    private var max = 0.0
+    private(set) var overloads: UInt64 = 0
+    private var consecutive = 0
+    private(set) var reducedUntil: UInt64 = 0
+    private(set) var reducedTo: AudioEnhancementMode = .light
+
+    mutating func record(nanoseconds: UInt64, frames: Int, rate: Double, now: UInt64, mode: AudioEnhancementMode = .maximum) {
+        let microseconds = Swift.max(1.0, Double(nanoseconds) / 1_000)
+        let whole = UInt64(microseconds)
+        let bin = Swift.min(15, 63 - whole.leadingZeroBitCount)
+        histogram[bin] &+= 1
+        count &+= 1
+        sum += microseconds
+        max = Swift.max(max, microseconds)
+        if Double(nanoseconds) > Double(frames) / rate * 250_000_000 {
+            overloads &+= 1
+            consecutive = Swift.min(3, consecutive + 1)
+            if consecutive >= 3, mode != .original {
+                reducedTo = mode == .light ? .original : .light
+                reducedUntil = now &+ 15_000_000_000
+                consecutive = 0
+            }
+        } else {
+            consecutive = 0
+        }
+    }
+
+    func summarize(_ telemetry: inout AudioEnhancementTelemetry) {
+        guard count > 0 else { return }
+        func percentile(_ fraction: Double) -> Double {
+            let rank = UInt64((Double(count) * fraction).rounded(.up))
+            var accumulated: UInt64 = 0
+            for i in 0..<16 {
+                accumulated &+= histogram[i]
+                if accumulated >= rank { return i == 15 ? max : Swift.min(max, Double(1 << (i + 1))) }
+            }
+            return max
+        }
+        telemetry.measuredBlocks = count
+        telemetry.overloads = overloads
+        telemetry.averageMicroseconds = sum / Double(count)
+        telemetry.maxMicroseconds = max
+        telemetry.p95Microseconds = percentile(0.95)
+        telemetry.p99Microseconds = percentile(0.99)
+    }
+}
+
+/// In-place stereo/mono DSP shared by the audio tap and objective tests. All filters,
+/// time constants and storage have fixed size. There is no block or lookahead latency.
+struct AudioEnhancementProcessor {
+    private struct Channel {
+        var low, mid, presence, highCut, side: Biquad
+        var detailInputLow, detailInputHigh, detailOutputLow, detailOutputHigh: Biquad
+        var precisionInput, precisionOutput: Biquad
+
+        init(rate: Double) {
+            func lowPass(_ hz: Float) -> Biquad { Biquad(coefficients: .lowPass(hz, sampleRate: rate)) }
+            func highPass(_ hz: Float) -> Biquad { Biquad(coefficients: .highPass(hz, sampleRate: rate)) }
+            low = lowPass(140); mid = lowPass(720); presence = lowPass(4_100); highCut = highPass(10_800); side = highPass(160)
+            detailInputLow = lowPass(4_500); detailInputHigh = highPass(2_000)
+            detailOutputLow = lowPass(12_900); detailOutputHigh = highPass(5_700)
+            precisionInput = lowPass(4_500); precisionOutput = lowPass(12_900)
+        }
+
+        mutating func reset() {
+            low.reset(); mid.reset(); presence.reset(); highCut.reset(); side.reset()
+            detailInputLow.reset(); detailInputHigh.reset(); detailOutputLow.reset(); detailOutputHigh.reset()
+            precisionInput.reset(); precisionOutput.reset()
+        }
+
+        mutating func bands(_ sample: Float) -> SIMD4<Float> {
+            let bass = low.run(sample), lowMid = mid.run(sample), upper = presence.run(sample)
+            return SIMD4(bass, lowMid - bass, upper - lowMid, highCut.run(sample))
+        }
+
+        mutating func harmonic(_ sample: Float, precision: Bool) -> Float {
+            var seed = detailInputLow.run(detailInputHigh.run(sample))
+            if precision { seed = precisionInput.run(seed) }
+            let square = seed * seed
+            let residual = detailOutputLow.run(detailOutputHigh.run(square))
+            return precision ? precisionOutput.run(residual) : residual
+        }
+    }
+
+    private struct Statistics {
+        var frames = 0
+        var source: Float = 0
+        var candidate: Float = 0
+        var output: Float = 0
+        var right: Float = 0
+        var cross: Float = 0
+        var bands = SIMD4<Float>(repeating: 0)
+        var peak: Float = 0
+        var minGain: Float = 1
+    }
+
+    let rate: Double
+    let channels: Int
+    let source: AudioEnhancementSource
+    private var left, right: Channel
+    private var stats = Statistics()
+    private var wet: Float = 0
+    private var match: Float = 1
+    private var desiredMatch: Float = 1
+    private var limiter: Float = 1
+    private var fast: Float = 0
+    private var slow: Float = 0
+    private var bassGain: Float = 0
+    private var bodyGain: Float = 0
+    private var presenceGain: Float = 0
+    private var detailGain: Float = 0
+    private var desiredBass: Float = 0
+    private var desiredBody: Float = 0
+    private var desiredPresence: Float = 0
+    private var desiredDetail: Float = 0
+    private var widthGain: Float = 0
+    private var smoothedCorrelation: Float = 0
+    private var lastMode: AudioEnhancementMode = .original
+    private var lastSettings = AudioEnhancementSettings()
+    private var lastReset: UInt64 = 0
+    private var analysisElapsed = 0.0
+    private let wetCoefficient, dynamicsCoefficient, fastCoefficient, slowCoefficient, limiterRelease: Float
+    private(set) var telemetry: AudioEnhancementTelemetry
+
+    init?(rate: Double, channels: Int, isInterleaved: Bool, source: AudioEnhancementSource = .init()) {
+        guard rate.isFinite, (16_000...192_000).contains(rate), (1...2).contains(channels) else { return nil }
+        self.rate = rate
+        self.channels = channels
+        self.source = source
+        left = Channel(rate: rate)
+        right = Channel(rate: rate)
+        func coefficient(_ time: Double) -> Float { Float(1 - exp(-1 / (rate * time))) }
+        wetCoefficient = coefficient(0.008)
+        dynamicsCoefficient = coefficient(0.045)
+        fastCoefficient = coefficient(0.004)
+        slowCoefficient = coefficient(0.055)
+        limiterRelease = coefficient(0.07)
+        telemetry = .init(limit: .prepared, sampleRate: rate, channels: channels, isInterleaved: isInterleaved)
+    }
+
+    mutating func process(left first: UnsafeMutablePointer<Float>, stride: Int,
+                          right second: UnsafeMutablePointer<Float>?, rightStride: Int, frames: Int,
+                          configuration: AudioEnhancementConfiguration, budgetCeiling: AudioEnhancementMode = .maximum) {
+        guard frames > 0 else { return }
+        if configuration.resetRevision != lastReset { reset(revision: configuration.resetRevision) }
+        let requested = configuration.mode
+        let mode = requested.rank > budgetCeiling.rank ? budgetCeiling : requested
+        let targetWet = configuration.comparisonDry || mode == .original ? 0 : configuration.settings.amount
+        telemetry.limit = mode != requested ? .callbackBudget : configuration.reason
+        telemetry.mode = mode
+        telemetry.frames = frames
+        if targetWet == 0 && wet == 0 {
+            telemetry.active = false
+            return
+        }
+        if mode != .original { lastMode = mode; lastSettings = configuration.settings }
+        let workingMode = lastMode
+        let settings = lastSettings
+        let dynamic = workingMode.rank >= 2 && settings.dynamics > 0
+        let transients = workingMode.rank >= 2 && settings.transient > 0
+        let canDetail = workingMode.rank >= 3 && settings.detail > 0 && rate >= 44_100 && source.compressed
+            && (source.compressedLowRate || !settings.protectsHighQuality)
+        let canWiden = channels == 2 && settings.width != 0 && workingMode.rank >= 2
+        let precision = workingMode == .maximum
+        let bassCeiling = max(0, 6 - configuration.legacyBassDB)
+        let baseBass = (pow(Float(10), bassCeiling / 20) - 1) * settings.bass
+        let width = canWiden && settings.width > 0 ? settings.width * max(0, smoothedCorrelation + 0.15) / 1.15
+            : canWiden ? settings.width : 0
+
+        for frame in 0..<frames {
+            let li = frame * stride, ri = frame * rightStride
+            let a = abs(first[li]) <= 8 ? first[li] : 0
+            let b = second.map { abs($0[ri]) <= 8 ? $0[ri] : 0 } ?? a
+            let level = max(abs(a), abs(b))
+            wet += (targetWet - wet) * wetCoefficient
+            if targetWet == 0, wet < 0.000_01 { wet = 0 }
+            if wet == 0 { continue }
+            fast += (level - fast) * fastCoefficient
+            slow += (level - slow) * slowCoefficient
+            let onset = transients && slow > 0.004
+                ? max(0, min(0.06, (fast - slow * 1.45) * 0.6)) * settings.transient * max(0, 1 - level) : 0
+            bassGain += (desiredBass * baseBass - bassGain) * dynamicsCoefficient
+            bodyGain += ((dynamic ? desiredBody * settings.dynamics : 0) - bodyGain) * dynamicsCoefficient
+            presenceGain += ((dynamic ? desiredPresence * settings.dynamics : 0) - presenceGain) * dynamicsCoefficient
+            detailGain += ((canDetail ? desiredDetail * settings.detail : 0) - detailGain) * dynamicsCoefficient
+            widthGain += (width - widthGain) * dynamicsCoefficient
+            let leftBands = workingMode == .light ? SIMD4(left.low.run(a), 0, 0, 0) : left.bands(a)
+            let rightBands = channels == 2 ? (workingMode == .light ? SIMD4(right.low.run(b), 0, 0, 0) : right.bands(b)) : leftBands
+            let side = channels == 2 && widthGain != 0 ? left.side.run((a - b) * 0.5) * widthGain : 0
+            let detailLeft = detailGain > 0.000_01 ? left.harmonic(a, precision: precision) * detailGain : 0
+            let detailRight = detailGain > 0.000_01 && channels == 2 ? right.harmonic(b, precision: precision) * detailGain : detailLeft
+            let coefficients = SIMD4(bassGain, bodyGain, presenceGain, 0)
+            let l = leftBands * coefficients, r = rightBands * coefficients
+            let rawL = a + l[0] + l[1] + l[2] + detailLeft + onset * leftBands[2] + side
+            let rawR = b + r[0] + r[1] + r[2] + detailRight + onset * rightBands[2] - side
+            match += (desiredMatch - match) * dynamicsCoefficient
+            let candidatePeak = max(abs(rawL * match), abs(rawR * match))
+            let needed: Float = min(1, 0.90 / max(0.90, candidatePeak))
+            limiter = needed < limiter ? needed : min(needed, limiter + (1 - limiter) * limiterRelease)
+            let gain = limiter * match
+            let outL = SoundSafety.limit(a + wet * (rawL * gain - a), ceiling: 1)
+            let outR = SoundSafety.limit(b + wet * (rawR * gain - b), ceiling: 1)
+            first[li] = outL
+            if let second { second[ri] = outR }
+            stats.frames += 1
+            stats.source += a * a
+            stats.right += b * b
+            stats.candidate += (rawL * rawL + rawR * rawR) * 0.5
+            stats.output += (outL * outL + outR * outR) * 0.5
+            stats.cross += a * b
+            stats.bands += (leftBands * leftBands + rightBands * rightBands) * 0.5
+            stats.peak = max(stats.peak, abs(outL), abs(outR))
+            stats.minGain = min(stats.minGain, limiter)
+        }
+        telemetry.active = wet > 0
+        telemetry.detailApplied = canDetail && detailGain > 0.000_01
+        telemetry.dynamicsApplied = dynamic
+        telemetry.bassApplied = baseBass > 0
+        telemetry.transientApplied = transients
+        telemetry.widthApplied = canWiden && abs(widthGain) > 0.000_01
+        let analysisHz = workingMode.analysisHz
+        if analysisHz > 0, stats.frames >= Int(rate / analysisHz) {
+            let started = DispatchTime.now().uptimeNanoseconds
+            updateAnalysis(allowDetail: canDetail)
+            let elapsed = DispatchTime.now().uptimeNanoseconds - started
+            analysisElapsed += Double(elapsed) / 1_000
+            telemetry.analysisMicroseconds = analysisElapsed / Double(telemetry.analysisUpdates)
+        }
+    }
+
+    private mutating func reset(revision: UInt64) {
+        left.reset(); right.reset()
+        stats = Statistics()
+        wet = 0; match = 1; desiredMatch = 1; limiter = 1; fast = 0; slow = 0
+        bassGain = 0; bodyGain = 0; presenceGain = 0; detailGain = 0; widthGain = 0
+        desiredBass = 0; desiredBody = 0; desiredPresence = 0; desiredDetail = 0
+        smoothedCorrelation = 0; analysisElapsed = 0
+        telemetry = .init(limit: .prepared, sampleRate: rate, channels: channels, isInterleaved: telemetry.isInterleaved)
+        lastReset = revision
+    }
+
+    private mutating func updateAnalysis(allowDetail: Bool) {
+        let count = Float(stats.frames)
+        let sourceEnergy = max(0, (stats.source + stats.right) / (2 * count))
+        let rms = sqrt(sourceEnergy)
+        let bands = stats.bands / count
+        let highRatio = bands[3] / max(sourceEnergy, 0.000_001)
+        let presenceRatio = bands[2] / max(sourceEnergy, 0.000_001)
+        let correlation = stats.cross / max(sqrt(stats.source * stats.right), 0.000_001)
+        smoothedCorrelation += (max(-1, min(1, correlation)) - smoothedCorrelation) * 0.2
+        let confidence: Float = allowDetail && rms > 0.015 && presenceRatio > 0.035 && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
+        telemetry.confidence += (confidence - telemetry.confidence) * 0.065
+        telemetry.bandwidthHz = rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
+        desiredDetail = telemetry.confidence > 0.45 ? min(0.32, telemetry.confidence * 0.32) : 0
+        desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
+        desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)
+        desiredPresence = rms < 0.009 ? 0 : min(0.13, max(-0.12, (0.11 - presenceRatio) * 0.6 - highRatio * 0.45))
+        telemetry.sourceRMS = rms
+        telemetry.outputRMS = sqrt(stats.output / count)
+        telemetry.samplePeak = stats.peak
+        telemetry.limiterGain = stats.minGain
+        telemetry.correlation = channels == 2 && rms > 0.006 ? smoothedCorrelation : nil
+        telemetry.analysisUpdates &+= 1
+        telemetry.analysisFrames &+= UInt64(stats.frames)
+        if rms > 0.008, stats.candidate > 0.000_001, telemetry.analysisFrames > UInt64(rate / 2) {
+            let ratio = sqrt(sourceEnergy / (stats.candidate / count))
+            desiredMatch += (min(1.12, max(0.84, ratio)) - desiredMatch) * 0.18
+            telemetry.comparisonGain = match
+        } else {
+            telemetry.comparisonGain = nil
+        }
+        stats = Statistics()
+    }
+}

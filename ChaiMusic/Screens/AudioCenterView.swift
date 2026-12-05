@@ -20,6 +20,14 @@ struct AudioCenterView: View {
         @Bindable var player = player
         Form {
             Section {
+                NavigationLink {
+                    AudioEngineProView()
+                } label: {
+                    LabeledContent("Audio Engine Pro", value: player.soundSettings.enhancement.mode.displayName)
+                }
+                .accessibilityIdentifier("sound.enhancement")
+            }
+            Section {
                 Toggle("Sound Effects", isOn: $player.soundSettings.enabled)
                 NavigationLink {
                     EqualizerSettingsView()

@@ -219,6 +219,44 @@ public final class Player {
     @ObservationIgnored private var routedOutputLimit: Float?
     @ObservationIgnored private var applyingSoundSelection = false
     @ObservationIgnored private var restoringSoundSettings = true
+    @ObservationIgnored private let enhancementControl = AudioEnhancementControl()
+    @ObservationIgnored private var enhancementObservers: [Task<Void, Never>] = []
+    @ObservationIgnored private var enhancementRecoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var enhancementForeground = true
+    @ObservationIgnored private var enhancementMemoryPressure = false
+    @ObservationIgnored private var enhancementLimit: (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) = (.maximum, nil)
+    public var comparesOriginalAudio = false {
+        didSet { publishEnhancementConfiguration() }
+    }
+
+    public var enhancementSourceFormat: AudioStreamMetadata? { currentStream?.metadata }
+
+    public var enhancementTrackFormat: AudioStreamMetadata? {
+        guard measuredCodec != nil || measuredSampleRate != nil || measuredChannels != nil else { return nil }
+        return .init(mimeType: measuredCodec, sampleRate: measuredSampleRate, channels: measuredChannels)
+    }
+
+    public var enhancementOutputFormat: AudioStreamMetadata? {
+        #if os(iOS)
+        guard !audioOutputRoute.outputs.isEmpty else { return nil }
+        let session = AVAudioSession.sharedInstance()
+        return .init(sampleRate: session.sampleRate, channels: session.outputNumberOfChannels)
+        #else
+        return nil
+        #endif
+    }
+
+    public var audioEnhancementTelemetry: AudioEnhancementTelemetry {
+        let config = enhancementControl.mailbox.withLock { $0 }
+        guard currentStream != nil else { return .init(limit: .noAudio) }
+        guard config.reason != .externalOutput else { return .init(limit: .externalOutput) }
+        guard let tap = avPlayer.currentItem.flatMap(TransitionDSP.of) else {
+            return .init(limit: config.settings.isEnabled ? (soundProcessingAvailable == false ? .tapUnavailable : .prepared) : nil)
+        }
+        var report = tap.enhancementTelemetry
+        if avPlayer.timeControlStatus != .playing { report.active = false }
+        return report
+    }
 
     public var smartShuffleSettings = SmartShuffleSettings() {
         didSet {
@@ -491,7 +529,9 @@ public final class Player {
     @ObservationIgnored private var visualizationListeners: Set<UUID> = []
     public private(set) var audioVisualizationSeek: UInt64 = 0
 
-    private var usesChannels: Bool { autoMix || !visualizationListeners.isEmpty || soundSettings.requiresProcessing(preset: equalizer) }
+    private var usesChannels: Bool {
+        autoMix || !visualizationListeners.isEmpty || soundSettings.enhancement.isEnabled || soundSettings.requiresProcessing(preset: equalizer)
+    }
 
     /// Uses the EQ/AutoMix tap on the current AVPlayerItem, including when EQ is off.
     /// The outgoing overlap is deliberately excluded.
@@ -538,6 +578,7 @@ public final class Player {
         deviceSoundSettings = DeviceSoundStore.load(defaults: preferenceDefaults)
         restoringSoundSettings = false
         refreshAudioOutputRoute()
+        observeEnhancementResources()
         observeNetwork()
         refreshAudioInformation()
     }
@@ -553,6 +594,8 @@ public final class Player {
         animatedArtworkTask?.cancel()
         for task in channelTasks.values { task.cancel() }
         stallWatchdog?.cancel()
+        enhancementRecoveryTask?.cancel()
+        for observer in enhancementObservers { observer.cancel() }
         networkTask?.cancel()
         recoveryTask?.cancel()
         playlistLoadingTask?.cancel()
@@ -1290,6 +1333,7 @@ public final class Player {
         audioVisualizationInput?.reset()
         audioVisualizationSeek &+= 1
         guard seconds.isFinite else { return }
+        enhancementControl.mailbox.withLock { $0.resetRevision &+= 1 }
         let wasRecovering = recovery.pending != nil || recovery.waitingForNetwork
         cancelRecovery()
         let target = max(0, duration > 0 ? min(seconds, duration - 0.5) : seconds)
@@ -1534,7 +1578,8 @@ public final class Player {
                 defer { preparedItems[ObjectIdentifier(playerItem)] = nil }
                 if usesChannels {
                     // Its channel goes on before it plays; adding one to a playing item can glitch.
-                    let channel = await TransitionDSP.attach(to: playerItem, label: item.song.title)
+                    let channel = await TransitionDSP.attach(to: playerItem, label: item.song.title,
+                        enhancement: enhancementControl, sourceMetadata: stream.metadata)
                     guard !Task.isCancelled, token == generation, queue.current?.id == item.id,
                           !isPlaybackSessionFinished, !evaluateSleepTimer() else { return }
                     soundProcessingAvailable = channel != nil
@@ -1628,7 +1673,10 @@ public final class Player {
             preparedItems[ObjectIdentifier(item)] = item
             defer { preparedItems[ObjectIdentifier(item)] = nil }
             // Checked again after the stream: the equalizer may have gone on while it loaded.
-            if withChannel || usesChannels { _ = await TransitionDSP.attach(to: item, label: wanted.song.title) }
+            if withChannel || usesChannels {
+                _ = await TransitionDSP.attach(to: item, label: wanted.song.title,
+                    enhancement: enhancementControl, sourceMetadata: stream.metadata)
+            }
             guard !Task.isCancelled, !isPlaybackSessionFinished, !evaluateSleepTimer(),
                   token == nextGeneration, queue.current?.id == currentId,
                   queue.nextTarget(automatic: true) == target,
@@ -1662,9 +1710,11 @@ public final class Player {
             let id = ObjectIdentifier(item)
             guard attachingChannels.insert(id).inserted else { continue }
             let title = occurrences[id].flatMap { id in queue.items.first { $0.id == id }?.song.title } ?? "song"
-            channelTasks[id] = Task { [weak self] in
+            let metadata = streamByItem[id]?.metadata
+            channelTasks[id] = Task { [weak self, enhancementControl] in
                 defer { self?.attachingChannels.remove(id); self?.channelTasks[id] = nil }
-                let channel = await TransitionDSP.attach(to: item, label: title)
+                let channel = await TransitionDSP.attach(to: item, label: title,
+                    enhancement: enhancementControl, sourceMetadata: metadata)
                 guard !Task.isCancelled, let self, !self.isPlaybackSessionFinished else { return }
                 if self.avPlayer.currentItem === item { self.soundProcessingAvailable = channel != nil }
             }
@@ -1724,6 +1774,7 @@ public final class Player {
 
     private func applySoundSettings() {
         TransitionDSP.setSoundSettings(soundSettings, preset: equalizer)
+        publishEnhancementConfiguration()
         if usesChannels { giveLoadedSongsChannels() }
         applyLoudness(currentLoudnessDb)
     }
@@ -1815,13 +1866,82 @@ public final class Player {
     /// Test seam supplies the exact metadata that AVAudioSession reports, without touching
     /// the shared system route. Duplicate notifications cannot undo a manual override.
     func receiveAudioOutputRoute(_ route: AudioOutputRoute) {
-        if route != audioOutputRoute { audioVisualizationInput?.reset() }
+        if route != audioOutputRoute {
+            audioVisualizationInput?.reset()
+            enhancementControl.mailbox.withLock { $0.resetRevision &+= 1 }
+        }
         audioOutputRoute = route
+        refreshEnhancementLimits()
         guard soundRoutePolicy.observe(route) != nil else { return }
         deviceSoundManuallyOverridden = false
         appliedDeviceSound = nil
         deviceSoundProfileMissing = false
         scheduleDeviceSoundApplication(resetOverride: false)
+    }
+
+    private func publishEnhancementConfiguration() {
+        let settings = soundSettings.normalized
+        enhancementControl.mailbox.withLock {
+            $0.settings = settings.enhancement
+            $0.legacyBassDB = settings.enabled ? settings.bassBoostDB : 0
+            $0.comparisonDry = comparesOriginalAudio
+            $0.ceiling = enhancementLimit.mode
+            $0.reason = enhancementLimit.reason
+        }
+    }
+
+    private func observeEnhancementResources() {
+        for name in [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
+            enhancementObservers.append(Task { [weak self] in
+                for await _ in NotificationCenter.default.notifications(named: name) {
+                    guard let self else { return }
+                    self.refreshEnhancementLimits()
+                }
+            })
+        }
+        refreshEnhancementLimits()
+    }
+
+    public func audioEnhancementMemoryWarning() {
+        enhancementMemoryPressure = true
+        refreshEnhancementLimits()
+    }
+
+    private func enhancementBudget() -> (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) {
+        if avPlayer.isExternalPlaybackActive || audioOutputRoute.outputs.contains(where: { $0.kind == .airPlay }) {
+            return (.original, .externalOutput)
+        }
+        if enhancementMemoryPressure { return (.original, .memoryPressure) }
+        switch ProcessInfo.processInfo.thermalState {
+        case .critical: return (.original, .thermal)
+        case .serious: return (.light, .thermal)
+        default: break
+        }
+        if isBuffering { return (.light, .buffering) }
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return (.light, .lowPower) }
+        if !enhancementForeground { return (.light, .background) }
+        return (.maximum, nil)
+    }
+
+    private func refreshEnhancementLimits() {
+        let next = enhancementBudget()
+        if next.mode.rank <= enhancementLimit.mode.rank {
+            enhancementRecoveryTask?.cancel()
+            enhancementRecoveryTask = nil
+            guard next != enhancementLimit else { return }
+            enhancementLimit = next
+            publishEnhancementConfiguration()
+        } else if enhancementRecoveryTask == nil {
+            enhancementRecoveryTask = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                guard let self else { return }
+                self.enhancementRecoveryTask = nil
+                let current = self.enhancementBudget()
+                guard current == next else { self.refreshEnhancementLimits(); return }
+                self.enhancementLimit = current
+                self.publishEnhancementConfiguration()
+            }
+        }
     }
 
     private func scheduleDeviceSoundApplication(resetOverride: Bool) {
@@ -2491,6 +2611,13 @@ public final class Player {
                 self.timeControlChanged(status)
             }
         })
+        observations.append(player.observe(\.isExternalPlaybackActive, options: [.new]) { @Sendable [weak self] player, _ in
+            let source = ObjectIdentifier(player)
+            Task { @MainActor in
+                guard let self, ObjectIdentifier(self.avPlayer) == source else { return }
+                self.refreshEnhancementLimits()
+            }
+        })
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.periodicTick() }
         }
@@ -2704,6 +2831,7 @@ public final class Player {
             AutoMixLog.note("playing again after \(Date().timeIntervalSince(since).s1) s")
         }
         isBuffering = wantsToPlay && !awaitingStart && (status == .waitingToPlayAtSpecifiedRate || phase == .loading)
+        refreshEnhancementLimits()
         armStallWatchdog()
         if status == .playing, phase == .ready,
            let item = avPlayer.currentItem, occurrences[ObjectIdentifier(item)] == queue.current?.id {
@@ -2946,6 +3074,9 @@ public final class Player {
 
     /// Foregrounding never overrides a pause or an exhausted/permanent failure.
     public func applicationBecameActive() {
+        enhancementForeground = true
+        enhancementMemoryPressure = false
+        refreshEnhancementLimits()
         guard !evaluateSleepTimer(), !isPlaybackSessionFinished else { return }
         mayResumeRestoredQueue = true
         playlistRecoveryRevision &+= 1
@@ -2958,6 +3089,8 @@ public final class Player {
     /// Only cold-launch restoration needs a foreground scene. Existing background audio and
     /// an explicitly requested stream recovery continue normally when the scene deactivates.
     public func applicationBecameInactive() {
+        enhancementForeground = false
+        refreshEnhancementLimits()
         _ = evaluateSleepTimer()
         mayResumeRestoredQueue = false
     }
