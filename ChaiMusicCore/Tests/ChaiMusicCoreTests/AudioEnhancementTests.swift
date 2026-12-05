@@ -266,7 +266,7 @@ import Testing
     @Test(arguments: [44_100, 48_000])
     func harmonicDetailAddsABoundedBandWithoutChangingTheDryFundamental(rate: Int) throws {
         let source = (0..<(rate * 2)).map { Float(sin(2 * .pi * 3_020 * Double($0) / Double(rate))) * 0.40 }
-        let (enhanced, report) = try render(source, rate: rate, mode: .maximum, stereo: false) {
+        let (enhanced, report) = try render(source, rate: rate, mode: .maximum, stereo: false, aacBitrate: 48_000) {
             $0.bass = 0; $0.dynamics = 0; $0.transient = 0; $0.detail = 1
         }
         func magnitude(_ signal: ArraySlice<Float>, hz: Double) -> Double {
@@ -292,9 +292,16 @@ import Testing
         let rate = 48_000
         let frames = 256
         var source = [Float](repeating: 0, count: frames * 2)
-        for i in source.indices { source[i] = Float(sin(Double(i) * 0.099) * 0.24 + sin(Double(i) * 0.214) * 0.13) }
+        for frame in 0..<frames {
+            let angle = 2 * Double.pi * Double(frame) / Double(frames)
+            let seed = sin(angle * 16) * 0.34
+            source[frame * 2] = Float(seed + sin(angle) * 0.07)
+            source[frame * 2 + 1] = Float(seed * 0.93 + cos(angle) * 0.05)
+        }
+        let metadata = AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2", bitrate: 96_000, channels: 2)
+        let format = AudioEnhancementSource(metadata: metadata)
         for mode in AudioEnhancementMode.allCases {
-            var processor = try #require(AudioEnhancementProcessor(rate: Double(rate), channels: 2, isInterleaved: true))
+            var processor = try #require(AudioEnhancementProcessor(rate: Double(rate), channels: 2, isInterleaved: true, source: format))
             var config = AudioEnhancementConfiguration()
             config.settings.mode = mode
             var audio = source
@@ -312,6 +319,7 @@ import Testing
             var report = processor.telemetry
             timing.summarize(&report)
             #expect(report.measuredBlocks == 1_875)
+            if mode.rank >= 3 { #expect(report.detailApplied) }
             #expect(try #require(report.p99Microseconds) >= #require(report.p95Microseconds))
             print("Enhancement benchmark \(mode.rawValue), 48000 Hz stereo, 256 frames, \(report.measuredBlocks) blocks. Avg/P95/P99/max µs \(report.averageMicroseconds ?? 0)/\(report.p95Microseconds ?? 0)/\(report.p99Microseconds ?? 0)/\(report.maxMicroseconds ?? 0). Budget exceedances \(report.overloads).")
         }
