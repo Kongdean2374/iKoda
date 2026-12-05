@@ -54,31 +54,32 @@ enum AccountPages {
     private static let libraryContainerKeys = ["musicShelfRenderer", "gridRenderer", "musicShelfContinuation",
                                                "gridContinuation", "appendContinuationItemsAction", "reloadContinuationItemsCommand"]
 
-    private static func libraryContainers(_ root: JSON) -> [JSON] {
-        libraryContainerKeys.flatMap { root.objects($0) }
+    /// A collection owns its immediate rows and cursor. A matching key inside a
+    /// row, menu or other shelf metadata is not another collection page. Include
+    /// malformed siblings so a valid shelf cannot hide missing remote data.
+    private static func libraryScopes(_ root: JSON) -> [(key: String, contents: JSON)] {
+        var scopes: [String: [JSON]] = [:]
+        func collect(_ node: JSON) {
+            if node.isObject {
+                for key in node.keys.sorted() {
+                    if libraryContainerKeys.contains(key) { scopes[key, default: []].append(node[key]) }
+                    else { collect(node[key]) }
+                }
+            } else {
+                for child in node.array { collect(child) }
+            }
+        }
+        collect(root)
+        return libraryContainerKeys.flatMap { key in (scopes[key] ?? []).map { (key, $0) } }
     }
 
-    /// JSON.objects deliberately ignores non-object values. For a deletion-capable
-    /// read, a known wrapper with a malformed value must not vanish beside a valid
-    /// empty shelf. Keep this validation local to account-library responses.
-    private static func hasMalformedLibraryContainer(_ root: JSON) -> Bool {
-        func malformed(_ value: Any?) -> Bool {
-            if let object = value as? [String: Any] {
-                for (key, child) in object {
-                    if libraryContainerKeys.contains(key), !(child is [String: Any]) { return true }
-                    if malformed(child) { return true }
-                }
-            } else if let array = value as? [Any] {
-                return array.contains { malformed($0) }
-            }
-            return false
-        }
-        return malformed(root.raw)
+    private static func libraryContainers(_ root: JSON) -> [JSON] {
+        libraryScopes(root).map(\.contents)
     }
 
     static func hasLibraryContainer(_ root: JSON) -> Bool {
         let containers = libraryContainers(root)
-        return !containers.isEmpty && !hasMalformedLibraryContainer(root) && containers.allSatisfy(hasValidLibraryContents)
+        return !containers.isEmpty && containers.allSatisfy(hasValidLibraryContents)
     }
 
     private static func hasValidLibraryContents(_ container: JSON) -> Bool {
@@ -89,8 +90,8 @@ enum AccountPages {
     /// An authoritative directory may remove formerly cached entries. An unknown
     /// row or malformed container must therefore fail, never become an empty catalog.
     static func completeLibraryItems(_ root: JSON, expectedKind: LibraryChange.Kind? = nil) throws -> [MusicItem] {
-        guard hasLibraryContainer(root) else { throw CloudPlaylistError.incompleteResponse }
         let containers = libraryContainers(root)
+        guard !containers.isEmpty, containers.allSatisfy(hasValidLibraryContents) else { throw CloudPlaylistError.incompleteResponse }
         for scope in containers where scope["continuations"].raw != nil {
             guard scope["continuations"].raw is [Any], scope["continuations"].array.allSatisfy({
                 $0["nextContinuationData"]["continuation"].nonEmpty != nil
@@ -118,7 +119,7 @@ enum AccountPages {
                 throw CloudPlaylistError.incompleteResponse
             }
         }
-        _ = try completeLibraryContinuation(root)
+        _ = try completeLibraryContinuation(in: containers)
         return Pages.dedupe(items)
     }
 
@@ -131,7 +132,8 @@ enum AccountPages {
     /// Unlike completeLibraryItems, this explicitly reports any discarded content;
     /// it can never be mistaken for an authoritative empty library.
     static func playlistCatalogPage(_ root: JSON) -> CloudPlaylistCatalogPage {
-        let containers = libraryContainers(root)
+        let scopes = libraryScopes(root)
+        let containers = scopes.map(\.contents)
         var issues: [CloudPlaylistCatalogIssue] = []
         var playlists: [PlaylistSummary] = []
         var unknownEntries = 0
@@ -148,13 +150,18 @@ enum AccountPages {
                 }
             }
         }
-        if containers.isEmpty || hasMalformedLibraryContainer(root) { issues.append(.unrecognizedPage) }
+        let invalidContainers = scopes.filter { !hasValidLibraryContents($0.contents) }
+        let pageFormat: CloudPlaylistCatalogPageFormat?
+        if containers.isEmpty {
+            pageFormat = .init(kind: .missingContainer, rendererTypes: catalogEnvelopeTypes(root))
+        } else if !invalidContainers.isEmpty {
+            let types = Array(Set(invalidContainers.map(\.key))).sorted()
+            pageFormat = .init(kind: .invalidContainer, rendererTypes: types)
+        } else {
+            pageFormat = nil
+        }
+        if pageFormat != nil { issues.append(.unrecognizedPage) }
         for scope in containers {
-            if !hasValidLibraryContents(scope) {
-                if !issues.contains(.unrecognizedPage) { issues.append(.unrecognizedPage) }
-                // Retain readable cards in other array fields for display, but the
-                // malformed field means this result can never authorize deletions.
-            }
             if scope["continuations"].raw != nil,
                !(scope["continuations"].raw is [Any]) || !scope["continuations"].array.allSatisfy({
                    $0["nextContinuationData"]["continuation"].nonEmpty != nil
@@ -185,12 +192,34 @@ enum AccountPages {
             }
         }
         let continuation: String?
-        do { continuation = try completeLibraryContinuation(root) }
+        do { continuation = try completeLibraryContinuation(in: containers) }
         catch { invalidContinuation = true; continuation = nil }
         if unknownEntries > 0 { issues.append(.unrecognizedEntries(unknownEntries)) }
         if invalidContinuation { issues.append(.invalidContinuation) }
         return .init(playlists: Pages.dedupe(playlists), continuation: continuation, issues: issues,
-                     podcastCards: podcastCards, systemCards: systemCards, unknownRendererTypes: unknownRendererTypes.sorted())
+                     podcastCards: podcastCards, systemCards: systemCards, unknownRendererTypes: unknownRendererTypes.sorted(),
+                     pageFormat: pageFormat)
+    }
+
+    /// Capture only bounded schema key names, never values or renderer data.
+    private static func catalogEnvelopeTypes(_ root: JSON) -> [String] {
+        let envelopes: Set<String> = ["contents", "content", "continuationContents", "tabs", "items", "header",
+                                      "onResponseReceivedActions", "onResponseReceivedEndpoints", "onResponseReceivedCommands"]
+        var keys = Set<String>()
+        var remaining = 64
+        func collect(_ node: JSON, depth: Int) {
+            guard depth < 12, remaining > 0, keys.count < 12 else { return }
+            remaining -= 1
+            for key in node.keys.sorted() {
+                let isType = key.range(of: #"^[A-Za-z][A-Za-z0-9]{0,50}(Renderer|Continuation|Command|Action|ViewModel)$"#,
+                                       options: .regularExpression) != nil
+                if isType, keys.count < 12 { keys.insert(key) }
+                if isType || envelopes.contains(key) { collect(node[key], depth: depth + 1) }
+            }
+            for child in node.array { collect(child, depth: depth + 1) }
+        }
+        collect(root, depth: 0)
+        return keys.sorted()
     }
 
     /// The service places navigation on either the card or its title runs. The
@@ -310,8 +339,12 @@ enum AccountPages {
     /// independent unfinished chains. Following only the first cannot prove a
     /// complete account library. Outer section reload tokens are not track pages.
     static func completeLibraryContinuation(_ root: JSON) throws -> String? {
+        try completeLibraryContinuation(in: libraryContainers(root))
+    }
+
+    private static func completeLibraryContinuation(in containers: [JSON]) throws -> String? {
         var tokens = Set<String>()
-        for scope in libraryContainers(root) {
+        for scope in containers {
             if scope["continuations"].raw != nil {
                 guard scope["continuations"].raw is [Any] else { throw CloudPlaylistError.incompleteResponse }
                 for value in scope["continuations"].array {

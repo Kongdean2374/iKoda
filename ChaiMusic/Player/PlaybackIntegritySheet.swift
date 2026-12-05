@@ -269,6 +269,8 @@ struct CloudCatalogIntegritySheet: View {
             row(String(localized: "Failed Pages"), IntegrityReadout.number(details?.failedPages)),
             row(String(localized: "Failed Page Position"), IntegrityReadout.number(details?.failedPage),
                 "integrity.cloud.\(identifierPrefix).failedPage"),
+            row(String(localized: "Page Format Issues"), pageFormatText(details?.pageFormats),
+                "integrity.cloud.\(identifierPrefix).pageFormat"),
             row(String(localized: "HTTP Status"), IntegrityReadout.number(attempt?.failure?.httpStatus)),
             row(String(localized: "Recognized Entries"), IntegrityReadout.number(details?.recognizedCards)),
             row(String(localized: "Unrecognized Entries"), IntegrityReadout.number(details?.unknownCards)),
@@ -281,6 +283,20 @@ struct CloudCatalogIntegritySheet: View {
             row(String(localized: "Pagination Valid"), details?.cursorIsValid.map(IntegrityReadout.enabled) ?? IntegrityReadout.unknown),
             row(String(localized: "Retries"), IntegrityReadout.number(details?.retries))
         ]
+    }
+
+    private func pageFormatText(_ formats: [CloudPlaylistCatalogPageFormat]?) -> String {
+        guard let formats else { return IntegrityReadout.unknown }
+        guard !formats.isEmpty else { return String(localized: "None") }
+        return formats.map { format in
+            let reason = switch format.kind {
+            case .missingContainer: String(localized: "Missing playlist container")
+            case .invalidContainer: String(localized: "Playlist container has invalid rows")
+            }
+            let description = format.page.map { String(localized: "Page \($0) · \(reason)") } ?? reason
+            guard !format.rendererTypes.isEmpty else { return description }
+            return description + " [" + format.rendererTypes.joined(separator: ", ") + "]"
+        }.joined(separator: "\n")
     }
 
     private func row(_ label: String, _ value: String, _ identifier: String? = nil) -> IntegrityReadout.Row {

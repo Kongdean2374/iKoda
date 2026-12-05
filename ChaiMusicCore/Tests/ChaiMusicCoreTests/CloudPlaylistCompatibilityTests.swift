@@ -112,6 +112,62 @@ private actor CatalogProgressProbe {
         }
     }
 
+    @Test func twoPageCatalogDoesNotTreatCardMetadataAsAnotherPage() async throws {
+        let rows = (0..<10).map { index in
+            #"{"musicTwoRowItemRenderer":{"title":{"simpleText":"Playlist"},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL"#
+            + String(index)
+            + #""}},"menu":{"gridContinuation":{"items":null,"continuations":[{"nextContinuationData":{"continuation":"unrelated"}}]}}}}"#
+        }
+        let system = [#"{"musicTwoRowItemRenderer":{"navigationEndpoint":{"createPlaylistEndpoint":{}}}}"#,
+                      #"{"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"VLLM"}}}}"#]
+        let first = try catalogJSON(#"{"gridRenderer":{"items":["# + (rows + system).joined(separator: ",")
+            + #"],"continuations":[{"nextContinuationData":{"continuation":"second"}}]}}"#)
+        let terminal = try catalogJSON(#"{"continuationContents":{"gridContinuation":{"items":[]}}}"#)
+        let result = try await CloudPlaylistCatalogLoader.load { token in
+            AccountPages.playlistCatalogPage(token == nil ? first : terminal)
+        }
+        #expect(result.isComplete)
+        #expect(result.playlists.map(\.id) == (0..<10).map { "PL\($0)" })
+        #expect(result.diagnostics.successfulPages == 2)
+        #expect(result.diagnostics.systemCards == 2)
+        #expect(result.diagnostics.unknownCards == 0)
+        #expect(result.diagnostics.pageFormats == [])
+        #expect(try AccountPages.completeLibraryContinuation(first) == "second")
+    }
+
+    @Test func twoFetchedPagesCanReportAnUnknownTerminalShapeWithoutLosingTheOldCatalog() async throws {
+        let first = try catalogJSON(#"{"gridRenderer":{"items":[{"musicTwoRowItemRenderer":{"title":{"simpleText":"New"},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPLnew"}}}}],"continuations":[{"nextContinuationData":{"continuation":"private-continuation"}}]}}"#)
+        let terminal = try catalogJSON(#"{"continuationContents":{"newLibraryContinuation":{"privateValue":"private-token","menuRenderer":{"title":"private-title"}}}}"#)
+        let result = try await CloudPlaylistCatalogLoader.load { token in
+            AccountPages.playlistCatalogPage(token == nil ? first : terminal)
+        }
+        #expect(result.issues == [.unrecognizedPage])
+        #expect(result.diagnostics.successfulPages == 2)
+        #expect(result.diagnostics.failedPages == 0)
+        #expect(result.diagnostics.unknownCards == 0)
+        #expect(result.diagnostics.cursorIsValid == true)
+        let problem = try #require(result.diagnostics.pageFormats?.first)
+        #expect(problem.page == 2)
+        #expect(problem.kind == .missingContainer)
+        #expect(problem.rendererTypes.contains("newLibraryContinuation"))
+        #expect(result.mergingForDisplay(previous: [catalogPlaylist("PLcached")]).map(\.id) == ["PLnew", "PLcached"])
+        let data = try JSONEncoder().encode(result.diagnostics)
+        let report = String(decoding: data, as: UTF8.self)
+        #expect(!report.contains("private-token"))
+        #expect(!report.contains("private-title"))
+        #expect(!report.contains("private-continuation"))
+        #expect(try JSONDecoder().decode(CloudPlaylistCatalogDiagnostics.self, from: data) == result.diagnostics)
+    }
+
+    @Test func malformedSiblingContainerStillBlocksAuthoritativeReplacement() throws {
+        let root = try catalogJSON(#"{"contents":[{"gridRenderer":{"items":[]}},{"gridContinuation":{"items":null}}]}"#)
+        let page = AccountPages.playlistCatalogPage(root)
+        #expect(page.issues == [.unrecognizedPage])
+        #expect(page.pageFormat?.kind == .invalidContainer)
+        #expect(page.pageFormat?.rendererTypes == ["gridContinuation"])
+        #expect(throws: CloudPlaylistError.incompleteResponse) { try AccountPages.completeLibraryItems(root) }
+    }
+
     @Test func sectionReloadTokenDoesNotBecomeAnotherPlaylistPage() throws {
         // rustypipe's saved_playlists fixture uses this exact outer response family.
         // The outer reload token changes sort/filter state; it is not pagination.

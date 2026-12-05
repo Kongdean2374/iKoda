@@ -1073,6 +1073,70 @@
         }
       }
     },
+    "Page Format Issues": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page Format Issues"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "頁面格式問題"
+          }
+        }
+      }
+    },
+    "Missing playlist container": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Missing playlist container"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到播放清單容器"
+          }
+        }
+      }
+    },
+    "Playlist container has invalid rows": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Playlist container has invalid rows"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放清單容器的資料格式無效"
+          }
+        }
+      }
+    },
+    "Page %lld · %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Page %lld · %@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "第 %lld 頁 · %@"
+          }
+        }
+      }
+    },
     "Unrecognized Renderer Types": {
       "localizations": {
         "en": {

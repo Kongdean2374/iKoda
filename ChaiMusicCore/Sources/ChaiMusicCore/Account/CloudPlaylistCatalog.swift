@@ -50,6 +50,13 @@ extension CloudPlaylistCatalogFailure: LocalizedError {
     }
 }
 
+public struct CloudPlaylistCatalogPageFormat: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable { case missingContainer, invalidContainer }
+    public internal(set) var page: Int?
+    public let kind: Kind
+    public let rendererTypes: [String]
+}
+
 public struct CloudPlaylistCatalogDiagnostics: Codable, Sendable, Equatable {
     public internal(set) var successfulPages = 0
     public internal(set) var failedPages = 0
@@ -63,6 +70,8 @@ public struct CloudPlaylistCatalogDiagnostics: Codable, Sendable, Equatable {
     public internal(set) var failedPage: Int?
     public internal(set) var cursorIsValid: Bool?
     public internal(set) var unknownRendererTypes: [String] = []
+    /// Nil in reports created before page-format diagnostics were introduced.
+    public internal(set) var pageFormats: [CloudPlaylistCatalogPageFormat]?
     public internal(set) var failure: CloudPlaylistCatalogFailure?
 
     public init(successfulPages: Int = 0) {
@@ -177,6 +186,7 @@ struct CloudPlaylistCatalogPage: Sendable {
     var podcastCards = 0
     var systemCards = 0
     var unknownRendererTypes: [String] = []
+    var pageFormat: CloudPlaylistCatalogPageFormat?
 }
 
 enum CloudPlaylistCatalogLoader {
@@ -196,6 +206,7 @@ enum CloudPlaylistCatalogLoader {
         var cursor: String?
         var seenCursors = Set<String>()
         var diagnostics = CloudPlaylistCatalogDiagnostics()
+        diagnostics.pageFormats = []
         func result() -> CloudPlaylistCatalogResult {
             .init(playlists: playlists, issues: issues, diagnostics: diagnostics)
         }
@@ -229,6 +240,10 @@ enum CloudPlaylistCatalogLoader {
             try Task.checkCancellation()
             issues += page.issues
             diagnostics.successfulPages += 1
+            if var format = page.pageFormat, (diagnostics.pageFormats?.count ?? 0) < 20 {
+                format.page = pageNumber + 1
+                diagnostics.pageFormats?.append(format)
+            }
             diagnostics.recognizedCards += page.playlists.count
             diagnostics.podcastCards += page.podcastCards
             diagnostics.systemCards += page.systemCards
