@@ -208,7 +208,10 @@ import Testing
             mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
         tap.prepare(format)
         defer { tap.unprepare() }
-        let source = (0..<4_000).map { Float(sin(Double($0) * (2 * .pi * 60 / 48_000))) * 0.22 }
+        let radiansPerSample = 2 * Double.pi * 60.0 / 48_000.0
+        let source: [Float] = (0..<4_000).map { index in
+            Float(sin(Double(index) * radiansPerSample) * 0.22)
+        }
         func apply(_ input: [Float]) -> [Float] {
             var output = input
             output.withUnsafeMutableBufferPointer { pcm in
