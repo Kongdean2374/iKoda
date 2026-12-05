@@ -25,7 +25,10 @@ IMMERSIVE_TESTS = (
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
     "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",
 )
-BACKGROUND_TESTS = ("testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",)
+BACKGROUND_TESTS = (
+    "testAudioEnginePersistsModeAndCopiesDiagnostics",
+    "testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",
+)
 
 
 def command(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -146,6 +149,9 @@ def main() -> int:
             exported = command("xcrun", "xcresulttool", "export", "attachments", "--path", str(bundle),
                                "--output-path", str(attachments), check=False)
             (OUTPUT / f"device-{index}-export.log").write_text(exported.stdout)
+            test_summary = command("xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle), check=False)
+            if test_summary.returncode == 0:
+                (OUTPUT / f"device-{index}-test-summary.json").write_text(test_summary.stdout)
         command("xcrun", "simctl", "shutdown", uid, check=False)
         device["status"] = "passed" if completed.returncode == 0 else "failed"
         if completed.returncode:

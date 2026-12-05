@@ -19,6 +19,7 @@ struct ChaiMusicUITestFixture: View {
     @State private var demoAudio: URL?
     @State private var backgroundAudio: URL?
     @State private var accountSync: UITestAccountSyncBoundary?
+    nonisolated private static let backgroundAudioDuration = 660
 
     private enum FixtureSheet: String, Identifiable {
         case selection, merge, cloudCreate, catcher, flow, settings
@@ -252,7 +253,7 @@ struct ChaiMusicUITestFixture: View {
         songs = [first, second, third]
         if testsBackgroundPlayback {
             backgroundAudio = try? await Task.detached(priority: .utility) {
-                try Self.makeUITestWave(tone: true, seconds: 300, sampleRate: 8_000)
+                try Self.makeUITestWave(tone: true, seconds: Self.backgroundAudioDuration, sampleRate: 48_000)
             }.value
         }
         if testsQueueRestoration {
@@ -432,10 +433,12 @@ struct ChaiMusicUITestFixture: View {
         let player = app.player
         return List {
             Button("Start Background Audio") {
+                let duration = Double(Self.backgroundAudioDuration)
                 let songs = (0..<526).map {
-                    Song(id: "background-\($0)", title: "Background \($0)", artistLine: "Fixture Artist", duration: 300)
+                    Song(id: "background-\($0)", title: "Background \($0)", artistLine: "Fixture Artist", duration: duration)
                 }
-                player.useUITestAudio(at: audio, duration: 300)
+                player.useUITestAudio(at: audio, duration: duration)
+                player.soundSettings.enhancement = AudioEnhancementPreset.naturalDetail.settings
                 player.autoplay = false
                 player.setRepeat(.off)
                 player.setSmartShuffle(true)
@@ -457,6 +460,11 @@ struct ChaiMusicUITestFixture: View {
                     .accessibilityIdentifier("fixture.background.position")
                 Text(verbatim: String(app.lyricsPreparation.observedInputPasses))
                     .accessibilityIdentifier("fixture.background.inputPasses")
+                let audio = player.audioEnhancementTelemetry
+                Text(verbatim: String(audio.measuredBlocks))
+                    .accessibilityIdentifier("fixture.background.enhancementBlocks")
+                Text(verbatim: audio.active ? audio.mode.rawValue : "inactive")
+                    .accessibilityIdentifier("fixture.background.enhancementMode")
             }
         }
         .navigationTitle("Background Playback")
@@ -483,6 +491,9 @@ struct ChaiMusicUITestFixture: View {
         append(UInt16(16))
         data.append(contentsOf: "data".utf8)
         append(UInt32(bytes))
+        let file = seconds == backgroundAudioDuration ? "chaimusic-ui-background-tone.wav"
+            : wideband ? "chaimusic-ui-immersive-wideband.wav" : tone ? "chaimusic-ui-immersive-tone.wav" : "chaimusic-ui-lyric-silence.wav"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
         if tone {
             var seed: UInt64 = 731
             let pattern = (0..<sampleRate).map { index -> Int16 in
@@ -498,14 +509,15 @@ struct ChaiMusicUITestFixture: View {
                 return Int16(32767 * envelope * sample).littleEndian
             }
             let chunk = pattern.withUnsafeBytes { Data($0) }
-            for _ in 0..<seconds { data.append(chunk) }
+            try data.write(to: url, options: .atomic)
+            let output = try FileHandle(forWritingTo: url)
+            defer { try? output.close() }
+            try output.seekToEnd()
+            for _ in 0..<seconds { try output.write(contentsOf: chunk) }
         } else {
             data.append(Data(count: bytes))
+            try data.write(to: url, options: .atomic)
         }
-        let file = seconds == 300 ? "chaimusic-ui-background-tone.wav"
-            : wideband ? "chaimusic-ui-immersive-wideband.wav" : tone ? "chaimusic-ui-immersive-tone.wav" : "chaimusic-ui-lyric-silence.wav"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
-        try data.write(to: url, options: .atomic)
         return url
     }
 
