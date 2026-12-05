@@ -88,6 +88,29 @@ public enum AudioEnhancementLimit: String, Equatable, Sendable {
     case tapUnavailable, unsupportedPCM, noAudio, prepared
 }
 
+struct AudioEnhancementResources {
+    var externalOutput = false
+    var memoryPressure = false
+    var thermalState: ProcessInfo.ThermalState = .nominal
+    var buffering = false
+    var lowPower = false
+    var foreground = true
+
+    var budget: (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) {
+        if externalOutput { return (.original, .externalOutput) }
+        if memoryPressure { return (.original, .memoryPressure) }
+        switch thermalState {
+        case .critical: return (.original, .thermal)
+        case .serious: return (.light, .thermal)
+        default: break
+        }
+        if buffering { return (.light, .buffering) }
+        if lowPower { return (.light, .lowPower) }
+        if !foreground { return (.light, .background) }
+        return (.maximum, nil)
+    }
+}
+
 /// One control mailbox per Player. Render state and telemetry belong to each actual Tap.
 struct AudioEnhancementConfiguration: Sendable {
     var settings = AudioEnhancementSettings()
@@ -417,7 +440,7 @@ struct AudioEnhancementProcessor {
         let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && presenceRatio > 0.035
             && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
         telemetry.confidence += (confidence - telemetry.confidence) * 0.065
-        telemetry.bandwidthHz = rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
+        telemetry.bandwidthHz = rate >= 24_000 && rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
         desiredDetail = phaseCompatible && telemetry.confidence > 0.45 ? min(0.32, telemetry.confidence * 0.32) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
         desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)

@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Foundation
 import Testing
 @testable import ChaiMusicCore
@@ -101,6 +102,32 @@ import Testing
         #expect(report.p99Microseconds == 8_000)
     }
 
+    @Test func resourceBudgetKeepsTheRequestedSettingsAndHonorsSystemLimits() {
+        let request = AudioEnhancementMode.maximum
+        var state = AudioEnhancementResources()
+        var configuration = AudioEnhancementConfiguration()
+        configuration.settings.mode = request
+        #expect(state.budget.mode == request && state.budget.reason == nil)
+        state.foreground = false
+        #expect(state.budget.mode == .light && state.budget.reason == .background)
+        state.lowPower = true
+        #expect(state.budget.mode == .light && state.budget.reason == .lowPower)
+        state.buffering = true
+        #expect(state.budget.mode == .light && state.budget.reason == .buffering)
+        state.thermalState = .serious
+        #expect(state.budget.mode == .light && state.budget.reason == .thermal)
+        state.thermalState = .critical
+        #expect(state.budget.mode == .original && state.budget.reason == .thermal)
+        state.memoryPressure = true
+        #expect(state.budget.mode == .original && state.budget.reason == .memoryPressure)
+        state.externalOutput = true
+        #expect(state.budget.mode == .original && state.budget.reason == .externalOutput)
+        configuration.ceiling = state.budget.mode
+        #expect(configuration.mode == .original && configuration.settings.mode == request)
+        configuration.ceiling = AudioEnhancementResources().budget.mode
+        #expect(configuration.mode == request)
+    }
+
     @Test(arguments: [64_000, 192_000])
     func stereoAACRoundTripUsesRealDecodedSamples(bitrate: Int) throws {
         let rate = 48_000.0
@@ -171,6 +198,37 @@ import Testing
         }
         #expect(!pcmReport.detailApplied)
         #expect(zip(untouched, bright).allSatisfy { abs($0.0 - $0.1) < 0.000_1 })
+    }
+
+    @Test func playbackTapWritesToTheActualAudioBufferAndResetsCleanly() {
+        let control = AudioEnhancementControl()
+        let tap = TransitionDSP(label: "enhancement tap acceptance", enhancementControl: control)
+        let format = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: 4,
+            mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
+        tap.prepare(format)
+        defer { tap.unprepare() }
+        let source = (0..<4_000).map { Float(sin(Double($0) * (2 * .pi * 60 / 48_000))) * 0.22 }
+        func apply(_ input: [Float]) -> [Float] {
+            var output = input
+            output.withUnsafeMutableBufferPointer { pcm in
+                var buffer = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(pcm.count * MemoryLayout<Float>.stride),
+                                         mData: pcm.baseAddress.map { UnsafeMutableRawPointer($0) })
+                _ = withUnsafeMutablePointer(to: &buffer) { pointer in
+                    tap.processEnhancement(UnsafeMutableBufferPointer(start: pointer, count: 1), frames: pcm.count)
+                }
+            }
+            return output
+        }
+        #expect(apply(source) == source)
+        control.mailbox.withLock { $0.settings = AudioEnhancementPreset.richBass.settings }
+        for _ in 0..<8 { _ = apply(source) }
+        let output = apply(source)
+        #expect(tap.enhancementTelemetry.active)
+        #expect(zip(output, source).contains { abs($0.0 - $0.1) > 0.001 })
+        control.mailbox.withLock { $0.settings = .init(); $0.resetRevision += 1 }
+        #expect(apply(source) == source)
+        #expect(!tap.enhancementTelemetry.active)
     }
 
     @Test(arguments: [44_100, 48_000])

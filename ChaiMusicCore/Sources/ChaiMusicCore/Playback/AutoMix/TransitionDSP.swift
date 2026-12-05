@@ -39,6 +39,7 @@ final class TransitionDSP: @unchecked Sendable {
     private var enhancementTiming = AudioEnhancementTiming()
     private var enhancementFormat = AudioEnhancementTelemetry(limit: .prepared)
     private let enhancementReport = OSAllocatedUnfairLock(initialState: (AudioEnhancementTelemetry(limit: .prepared), AudioEnhancementTiming()))
+    private var reportedEnhancementActive = false
 
     var enhancementTelemetry: AudioEnhancementTelemetry {
         var (report, timing) = enhancementReport.withLock { $0 }
@@ -269,7 +270,7 @@ final class TransitionDSP: @unchecked Sendable {
 
     // MARK: Rendering
 
-    private func prepare(_ format: AudioStreamBasicDescription) {
+    func prepare(_ format: AudioStreamBasicDescription) {
         sampleRate = format.mSampleRate.isFinite && format.mSampleRate > 0 ? format.mSampleRate : 44_100
         isFloat = format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
@@ -280,7 +281,8 @@ final class TransitionDSP: @unchecked Sendable {
             source: .init(metadata: sourceMetadata, decodedChannels: channels)) : nil
         enhancementFormat = enhancement?.telemetry ?? .init(limit: .unsupportedPCM, sampleRate: format.mSampleRate,
                                                               channels: channels, isInterleaved: interleaved)
-        _ = enhancementReport.withLockIfAvailable { $0 = (enhancementFormat, enhancementTiming) }
+        enhancementReport.withLock { $0 = (enhancementFormat, enhancementTiming) }
+        reportedEnhancementActive = false
         highPassStages = Array(repeating: HighPassStages(), count: channels)
         lowPassStage = (0..<channels).map { _ in Biquad() }
         soundProcessors = (0..<channels).map { _ in SoundProcessor() }
@@ -297,11 +299,12 @@ final class TransitionDSP: @unchecked Sendable {
         }
     }
 
-    private func unprepare() {
+    func unprepare() {
         unregisterEqualizerRate()
         enhancement = nil
         enhancementTiming = AudioEnhancementTiming()
-        _ = enhancementReport.withLockIfAvailable { $0 = (.init(limit: .prepared), enhancementTiming) }
+        enhancementReport.withLock { $0 = (.init(limit: .prepared), enhancementTiming) }
+        reportedEnhancementActive = false
     }
 
     /// Coefficients and per-sample interpolation are refreshed every this many frames.
@@ -397,9 +400,10 @@ final class TransitionDSP: @unchecked Sendable {
     func processEnhancement(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int) -> Bool {
         guard let enhancementControl else { return false }
         if let configuration = enhancementControl.mailbox.withLockIfAvailable({ $0 }) { enhancementConfiguration = configuration }
+        guard enhancementConfiguration.settings.isEnabled || enhancement?.telemetry.active == true
+            || reportedEnhancementActive else { return false }
         guard let channels = enhancement?.channels, (1...16_384).contains(frames), let primary = buffers.first,
-              let left = primary.mData?.assumingMemoryBound(to: Float.self) else { return false }
-        if !enhancementConfiguration.settings.isEnabled && enhancement?.telemetry.active != true { return false }
+              let left = primary.mData?.assumingMemoryBound(to: Float.self) else { return reportUnsupportedEnhancement() }
         let stride = Int(primary.mNumberChannels)
         let interleaved = stride == 2 && buffers.count == 1 && channels == 2
         let planar = stride == 1 && (buffers.count == channels)
@@ -414,10 +418,7 @@ final class TransitionDSP: @unchecked Sendable {
         }
         guard (interleaved || planar), stride > 0, (channels == 1 || right != nil),
               Int(primary.mDataByteSize) / MemoryLayout<Float>.stride / stride >= frames else {
-            let unsupported = AudioEnhancementTelemetry(limit: .unsupportedPCM, sampleRate: enhancementFormat.sampleRate,
-                                                        channels: enhancementFormat.channels, isInterleaved: enhancementFormat.isInterleaved)
-            _ = enhancementReport.withLockIfAvailable { $0 = (unsupported, enhancementTiming) }
-            return false
+            return reportUnsupportedEnhancement()
         }
         let started = DispatchTime.now().uptimeNanoseconds
         let budgetCeiling = enhancementTiming.reducedUntil > started ? enhancementTiming.reducedTo : .maximum
@@ -426,8 +427,19 @@ final class TransitionDSP: @unchecked Sendable {
         let end = DispatchTime.now().uptimeNanoseconds
         if let report = enhancement?.telemetry {
             enhancementTiming.record(nanoseconds: end - started, frames: frames, rate: sampleRate, now: end, mode: report.mode)
-            _ = enhancementReport.withLockIfAvailable { $0 = (report, enhancementTiming) }
+            if enhancementReport.withLockIfAvailable({ $0 = (report, enhancementTiming); return true }) == true {
+                reportedEnhancementActive = report.active
+            }
             return report.active
+        }
+        return false
+    }
+
+    private func reportUnsupportedEnhancement() -> Bool {
+        let unsupported = AudioEnhancementTelemetry(limit: .unsupportedPCM, sampleRate: enhancementFormat.sampleRate,
+                                                    channels: enhancementFormat.channels, isInterleaved: enhancementFormat.isInterleaved)
+        if enhancementReport.withLockIfAvailable({ $0 = (unsupported, enhancementTiming); return true }) == true {
+            reportedEnhancementActive = false
         }
         return false
     }

@@ -32,7 +32,7 @@ AVFoundation 解碼 → 既有 `MTAudioProcessingTap` → 原始 PCM 頻帶與�
 | --- | --- |
 | 01 音源格式 | 待驗證。保留 `StreamResolver` 原始相容音軌策略，診斷分開呈現來源、解碼、Tap 與輸出格式。 |
 | 02 原生核心 | 待驗證。`AudioEnhancement.swift` 由播放與客觀測試共用。 |
-| 03 實際輸出 | 待驗證。`TransitionDSP` 直接寫回 PCM。`PlayerLocalPlaybackTests` 播放 WAV 並讀取實際 Tap 診斷。 |
+| 03 實際輸出 | 待驗證。`playbackTapWritesToTheActualAudioBufferAndResetsCleanly` 比較 Tap 前後的 PCM。`PlayerLocalPlaybackTests` 透過 AVFoundation 播放 WAV 並讀取同一個 Tap 的診斷。 |
 | 04 即時安全 | 部分。增強採固定大小狀態及非阻塞快照，EQ 設計由 prepare 或專用工作佇列完成。仍需實機分配與 CPU 紀錄。 |
 | 05 原音與乾濕 | 待驗證。`bypassAndZeroAreExactForDecodedPCMAndDifferentBlocks` 驗證全新或完成轉場的旁路樣本。 |
 | 06 自適應分析 | 部分。採濾波頻帶、頻寬證據、動態、相關性與 AAC 資訊。未建立完整頻譜或噪聲底估計。 |
@@ -49,7 +49,7 @@ AVFoundation 解碼 → 既有 `MTAudioProcessingTap` → 原始 PCM 頻帶與�
 | 17 Profile | 待驗證。`oldProfilesKeepTheirEQAndNewProfilesRoundTripWithTheEngine` 以及音效中心操作與重啟測試。 |
 | 18 路由與格式 | 部分。相容 Tap 通過後才顯示實際處理，iPhone、藍牙及 USB DAC 仍需驗收。 |
 | 19 過渡與同步 | 部分。新引擎共用原媒體時鐘並先於 EQ 與過渡，須完成既有 AutoMix／Crossfade 及實際路由回歸。 |
-| 20 生命週期 | 待驗證。每 Tap 獨立，Seek 和路由有重設世代，背景採輕量或旁路。 |
+| 20 生命週期 | 待驗證。每 Tap 獨立，Seek、路由和音訊中斷有重設世代，背景採輕量或旁路。 |
 | 21 降級 | 待驗證。`threeSlowBlocksLowerTheBudgetAndPreserveBoundedStatistics` 注入耗時，背景測試檢查持續輸出。真實熱狀態待實機。 |
 | 22 音效中心與診斷 | 待驗證。`testAudioEnginePersistsModeAndCopiesDiagnostics` 實際操作選單、A/B、滑桿、複製、關閉與重啟。 |
 | 23 既有功能 | 待完整 CI。特別檢查 526 首智慧隨機接近輪尾時的背景播放與歌詞觀察次數。 |

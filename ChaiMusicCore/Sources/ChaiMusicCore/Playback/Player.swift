@@ -222,6 +222,7 @@ public final class Player {
     @ObservationIgnored private let enhancementControl = AudioEnhancementControl()
     @ObservationIgnored private var enhancementObservers: [Task<Void, Never>] = []
     @ObservationIgnored private var enhancementRecoveryTask: Task<Void, Never>?
+    @ObservationIgnored private var enhancementMemoryRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var enhancementForeground = true
     @ObservationIgnored private var enhancementMemoryPressure = false
     @ObservationIgnored private var enhancementLimit: (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) = (.maximum, nil)
@@ -595,6 +596,7 @@ public final class Player {
         for task in channelTasks.values { task.cancel() }
         stallWatchdog?.cancel()
         enhancementRecoveryTask?.cancel()
+        enhancementMemoryRecoveryTask?.cancel()
         for observer in enhancementObservers { observer.cancel() }
         networkTask?.cancel()
         recoveryTask?.cancel()
@@ -1907,22 +1909,21 @@ public final class Player {
     public func audioEnhancementMemoryWarning() {
         enhancementMemoryPressure = true
         refreshEnhancementLimits()
+        enhancementMemoryRecoveryTask?.cancel()
+        enhancementMemoryRecoveryTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            guard let self else { return }
+            self.enhancementMemoryRecoveryTask = nil
+            self.enhancementMemoryPressure = false
+            self.refreshEnhancementLimits()
+        }
     }
 
     private func enhancementBudget() -> (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) {
-        if avPlayer.isExternalPlaybackActive || audioOutputRoute.outputs.contains(where: { $0.kind == .airPlay }) {
-            return (.original, .externalOutput)
-        }
-        if enhancementMemoryPressure { return (.original, .memoryPressure) }
-        switch ProcessInfo.processInfo.thermalState {
-        case .critical: return (.original, .thermal)
-        case .serious: return (.light, .thermal)
-        default: break
-        }
-        if isBuffering { return (.light, .buffering) }
-        if ProcessInfo.processInfo.isLowPowerModeEnabled { return (.light, .lowPower) }
-        if !enhancementForeground { return (.light, .background) }
-        return (.maximum, nil)
+        let externalOutput = avPlayer.isExternalPlaybackActive || audioOutputRoute.outputs.contains { $0.kind == .airPlay }
+        return AudioEnhancementResources(externalOutput: externalOutput, memoryPressure: enhancementMemoryPressure,
+            thermalState: ProcessInfo.processInfo.thermalState, buffering: isBuffering,
+            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, foreground: enhancementForeground).budget
     }
 
     private func refreshEnhancementLimits() {
@@ -3077,7 +3078,6 @@ public final class Player {
     /// Foregrounding never overrides a pause or an exhausted/permanent failure.
     public func applicationBecameActive() {
         enhancementForeground = true
-        enhancementMemoryPressure = false
         refreshEnhancementLimits()
         guard !evaluateSleepTimer(), !isPlaybackSessionFinished else { return }
         mayResumeRestoredQueue = true
@@ -3300,6 +3300,7 @@ public final class Player {
                     self.cancelRadioLoading()
                     // A call or another app took the audio; remember the intent so it can come back.
                     self.interruption.began(wantsToPlay: self.wantsToPlay)
+                    self.enhancementControl.mailbox.withLock { $0.resetRevision &+= 1 }
                     self.cancelRecovery()
                     self.stallWatchdog?.cancel()
                     self.recordDiagnostic(.interruptionBegan)

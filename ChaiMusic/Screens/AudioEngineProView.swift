@@ -169,7 +169,7 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Enhancement Mode"), player.soundSettings.enhancement.mode.displayName),
                     row(String(localized: "Active Mode"), t.active ? t.mode.displayName : String(localized: "Original Audio")),
                     row(String(localized: "Processing Limit"), t.limit?.label),
-                    row(String(localized: "Active Effects"), modules.filter(\.0).map(\.1).joined(separator: ", ")),
+                    row(String(localized: "Active Effects"), t.active ? modules.filter(\.0).map(\.1).joined(separator: ", ") : nil),
                     row(String(localized: "Algorithmic Latency"), t.sampleRate == nil ? nil : "0 samples"),
                     row(String(localized: "Audio Meter Position"), String(localized: "Enhancement output, before EQ and transitions")),
                     row(String(localized: "Last playback error"), player.audioInformation.lastFailure?.message)
