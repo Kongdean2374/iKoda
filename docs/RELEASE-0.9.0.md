@@ -48,6 +48,4 @@ The baseline is [Koda 0.8.4 PR #20](https://github.com/Kongdean2374/iKoda/pull/2
 
 ## Compatibility and limits
 
-The cloud playlist catalog ignores shelf-shaped metadata nested inside its playlist cards. A malformed sibling shelf or an unknown response envelope still preserves the last complete catalog. New catalog diagnostics record the affected page and bounded schema key names without capturing response values, credentials, or continuation tokens. The exact response shape from the reported signed-in account has not been retrieved.
-
 `koda-backup` and `koda-ios-library` are interchange format identifiers. Android import and source credits keep the upstream project name. Upstream LRCLIB / Last.fm request identification strings and the existing Discord application identifier preserve service compatibility. The repository and historical documentation retain their name. The App Group only publishes a preset identifier, never account state. See [signing instructions](../Signing/README.md).
