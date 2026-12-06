@@ -202,7 +202,14 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Limiter Gain"), db(t.limiterGain)),
                     row(String(localized: "Comparison Gain"), db(t.comparisonGain)),
                     row(String(localized: "Stereo Correlation"), t.correlation?.formatted(.number.precision(.fractionLength(2)))),
-                    row(String(localized: "Detected Upper Band"), t.bandwidthHz.map { $0.formatted() + " Hz" }),
+                    row(String(localized: "Estimated Source Upper Band"), t.bandwidthHz.map { $0.formatted(.number.precision(.fractionLength(0))) + " Hz" }),
+                    row(String(localized: "Estimated Enhanced Upper Band"), t.enhancedBandwidthHz.map { $0.formatted(.number.precision(.fractionLength(0))) + " Hz" }),
+                    row(String(localized: "Source High-Band Energy Share"), powerDB(t.sourceHighBandShare)),
+                    row(String(localized: "Enhanced High-Band Energy Share"), powerDB(t.enhancedHighBandShare)),
+                    row(String(localized: "FFT Window Frames"), t.spectralWindowFrames?.formatted()),
+                    row(String(localized: "FFT Analysis Time"), t.spectralAnalysisMicroseconds.map { $0.formatted(.number.precision(.fractionLength(1))) + " µs" }),
+                    row(String(localized: "Spectral Repair Weight"), t.spectralRepairWeight?.formatted(.percent.precision(.fractionLength(0)))),
+                    row(String(localized: "Harmonic Oversampling"), t.harmonicOversampling.map { $0.formatted() + "×" }),
                     row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent.precision(.fractionLength(1))))
                 ])
             ], reportIdentifier: "enhancement.report")
@@ -223,6 +230,10 @@ private struct AudioEngineDiagnostics: View {
 
     private func db(_ value: Float?) -> String? {
         return value.map { $0 > 0 ? (20 * log10($0)).formatted(.number.precision(.fractionLength(1))) + " dB" : "−∞ dB" }
+    }
+
+    private func powerDB(_ value: Float?) -> String? {
+        value.map { $0 > 0 ? (10 * log10($0)).formatted(.number.precision(.fractionLength(1))) + " dB" : "−∞ dB" }
     }
 
     private func timing(_ t: AudioEnhancementTelemetry) -> String? {

@@ -36472,6 +36472,134 @@
           }
         }
       }
+    },
+    "Estimated Source Upper Band": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated Source Upper Band"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原音估計最高有效頻帶"
+          }
+        }
+      }
+    },
+    "Estimated Enhanced Upper Band": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Estimated Enhanced Upper Band"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "增強後估計最高有效頻帶"
+          }
+        }
+      }
+    },
+    "Source High-Band Energy Share": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source High-Band Energy Share"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原音 5.7–12.9 kHz 能量占比"
+          }
+        }
+      }
+    },
+    "Enhanced High-Band Energy Share": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enhanced High-Band Energy Share"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "增強後 5.7–12.9 kHz 能量占比"
+          }
+        }
+      }
+    },
+    "FFT Window Frames": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FFT Window Frames"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FFT 視窗取樣幀數"
+          }
+        }
+      }
+    },
+    "FFT Analysis Time": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FFT Analysis Time"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "FFT 分析耗時"
+          }
+        }
+      }
+    },
+    "Spectral Repair Weight": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spectral Repair Weight"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "頻譜修復權重"
+          }
+        }
+      }
+    },
+    "Harmonic Oversampling": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic Oversampling"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "諧波過取樣倍率"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

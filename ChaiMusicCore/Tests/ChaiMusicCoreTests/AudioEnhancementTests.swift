@@ -340,6 +340,46 @@ import Testing
         #expect(rms(output.suffix(36_000).prefix(12_000)) > 0.08)
     }
 
+    @Test(arguments: [2, 4])
+    func oversampledNonlinearitySuppressesAboveNyquistAlias(factor: Int) {
+        let rate = 44_100.0
+        var oversampled = OversampledHarmonic(rate: rate, factor: factor)
+        var aliased: [Float] = []
+        var reference: [Float] = []
+        for i in 0..<44_100 {
+            let x = Float(0.4 * sin(2 * Double.pi * 15_000 * Double(i) / rate))
+            aliased.append(oversampled.run(x, cubicMix: 0))
+            reference.append(x * x)
+        }
+        func magnitude(_ signal: ArraySlice<Float>) -> Double {
+            var real = 0.0, imaginary = 0.0
+            for (i, x) in signal.enumerated() {
+                let a = 2 * Double.pi * 14_100 * Double(i) / rate
+                real += Double(x) * cos(a); imaginary += Double(x) * sin(a)
+            }
+            return hypot(real, imaginary)
+        }
+        #expect(magnitude(aliased.suffix(22_050)) < magnitude(reference.suffix(22_050)) * 0.55)
+        #expect(aliased.allSatisfy { $0.isFinite })
+    }
+
+    @Test func fftMeasuresBeforeAndAfterAndDoesNotCancelOppositeStereo() throws {
+        let rate = 48_000.0
+        let analyzer = try #require(EnhancementSpectrumAnalyzer(rate: rate, stereo: true))
+        var measured: EnhancementSpectrumAnalyzer.Measurement?
+        for i in 0..<analyzer.length {
+            let t = Double(i) / rate
+            let dry = Float(0.3 * sin(2 * .pi * 3000 * t))
+            let wet = dry + Float(0.025 * sin(2 * .pi * 9000 * t))
+            measured = analyzer.push(sourceL: dry, sourceR: -dry, outputL: wet, outputR: -wet) ?? measured
+        }
+        let result = try #require(measured)
+        #expect(abs(try #require(result.sourceUpperHz) - 3000) < 150)
+        #expect(abs(try #require(result.outputUpperHz) - 9000) < 150)
+        #expect(try #require(result.outputHighShare) > #require(result.sourceHighShare))
+        #expect(result.repairWeight > 0.9)
+    }
+
     @Test(arguments: [44_100, 48_000])
     func harmonicDetailAddsABoundedBandWithoutChangingTheDryFundamental(rate: Int) throws {
         let source = (0..<(rate * 2)).map { Float(sin(2 * .pi * 3_020 * Double($0) / Double(rate))) * 0.40 }
@@ -358,6 +398,9 @@ import Testing
         let window = enhanced.suffix(rate / 2)
         let harmonic = magnitude(window, hz: 6_040)
         #expect(report.detailApplied)
+        #expect(report.harmonicOversampling == 4)
+        #expect(report.spectralWindowFrames == 2048)
+        #expect(try #require(report.enhancedHighBandShare) > #require(report.sourceHighBandShare))
         #expect(abs(magnitude(window, hz: 3_020) - 0.40) < 0.005)
         #expect((0.001...0.018).contains(harmonic))
         #expect(magnitude(window, hz: 12_080) < harmonic * 0.1)

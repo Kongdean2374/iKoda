@@ -152,6 +152,13 @@ public struct AudioEnhancementTelemetry: Equatable, Sendable {
     public internal(set) var frames: Int?
     public internal(set) var active = false
     public internal(set) var bandwidthHz: Double?
+    public internal(set) var enhancedBandwidthHz: Double?
+    public internal(set) var sourceHighBandShare: Float?
+    public internal(set) var enhancedHighBandShare: Float?
+    public internal(set) var spectralRepairWeight: Float?
+    public internal(set) var spectralWindowFrames: Int?
+    public internal(set) var spectralAnalysisMicroseconds: Double?
+    public internal(set) var harmonicOversampling: Int?
     public internal(set) var confidence: Float = 0
     public internal(set) var correlation: Float?
     public internal(set) var sourceRMS: Float?
@@ -240,6 +247,8 @@ struct AudioEnhancementProcessor {
         var low, mid, presence, highCut, side: Biquad
         var detailInputLow, detailInputHigh, detailOutputLow, detailOutputHigh: Biquad
         var precisionInput, precisionOutput: Biquad
+        var harmonic2x, harmonic4x: OversampledHarmonic
+        var lastHarmonicFactor = 0
 
         init(rate: Double) {
             func lowPass(_ hz: Float) -> Biquad { Biquad(coefficients: .lowPass(hz, sampleRate: rate)) }
@@ -248,12 +257,14 @@ struct AudioEnhancementProcessor {
             detailInputLow = lowPass(4_500); detailInputHigh = highPass(2_000)
             detailOutputLow = lowPass(12_900); detailOutputHigh = highPass(5_700)
             precisionInput = lowPass(4_500); precisionOutput = lowPass(12_900)
+            harmonic2x = OversampledHarmonic(rate: rate, factor: 2)
+            harmonic4x = OversampledHarmonic(rate: rate, factor: 4)
         }
 
         mutating func reset() {
             low.reset(); mid.reset(); presence.reset(); highCut.reset(); side.reset()
             detailInputLow.reset(); detailInputHigh.reset(); detailOutputLow.reset(); detailOutputHigh.reset()
-            precisionInput.reset(); precisionOutput.reset()
+            resetHarmonic()
         }
 
         mutating func bands(_ sample: Float) -> SIMD4<Float> {
@@ -261,12 +272,29 @@ struct AudioEnhancementProcessor {
             return SIMD4(bass, lowMid - bass, upper - lowMid, highCut.run(sample))
         }
 
-        mutating func harmonic(_ sample: Float, precision: Bool) -> Float {
+        mutating func resetHarmonic() {
+            detailInputLow.reset(); detailInputHigh.reset()
+            detailOutputLow.reset(); detailOutputHigh.reset()
+            precisionInput.reset(); precisionOutput.reset()
+            harmonic2x.reset(); harmonic4x.reset()
+            lastHarmonicFactor = 0
+        }
+
+        mutating func harmonic(_ sample: Float, factor: Int, cubicMix: Float) -> Float {
+            if factor != lastHarmonicFactor {
+                resetHarmonic()
+                lastHarmonicFactor = factor
+            }
             var seed = detailInputLow.run(detailInputHigh.run(sample))
-            if precision { seed = precisionInput.run(seed) }
-            let square = seed * seed
-            let residual = detailOutputLow.run(detailOutputHigh.run(square))
-            return precision ? precisionOutput.run(residual) : residual
+            if factor == 4 { seed = precisionInput.run(seed) }
+            let nonlinear: Float
+            switch factor {
+            case 4: nonlinear = harmonic4x.run(seed, cubicMix: cubicMix)
+            case 2: nonlinear = harmonic2x.run(seed, cubicMix: 0)
+            default: nonlinear = seed * seed
+            }
+            let residual = detailOutputLow.run(detailOutputHigh.run(nonlinear))
+            return factor == 4 ? precisionOutput.run(residual) : residual
         }
     }
 
@@ -286,6 +314,11 @@ struct AudioEnhancementProcessor {
     let channels: Int
     let source: AudioEnhancementSource
     private var left, right: Channel
+    private let spectrum: EnhancementSpectrumAnalyzer?
+    private var spectrumActive = false
+    private var spectralGuide: Float = 1
+    private var spectralCubicTarget: Float = 0
+    private var spectralCubicMix: Float = 0
     private var stats = Statistics()
     private var wet: Float = 0
     private var match: Float = 1
@@ -322,6 +355,7 @@ struct AudioEnhancementProcessor {
         self.source = source
         left = Channel(rate: rate)
         right = Channel(rate: rate)
+        spectrum = EnhancementSpectrumAnalyzer(rate: rate, stereo: channels == 2)
         func coefficient(_ time: Double) -> Float { Float(1 - exp(-1 / (rate * time))) }
         wetCoefficient = coefficient(0.008)
         dynamicsCoefficient = coefficient(0.045)
@@ -344,6 +378,8 @@ struct AudioEnhancementProcessor {
         telemetry.frames = frames
         if targetWet == 0 && wet == 0 {
             telemetry.active = false
+            telemetry.harmonicOversampling = nil
+            if spectrumActive { clearSpectrum() }
             return
         }
         if mode != .original { lastMode = mode; lastSettings = configuration.settings }
@@ -356,6 +392,9 @@ struct AudioEnhancementProcessor {
         let canWiden = channels == 2 && settings.width != 0 && workingMode.rank >= 2
         let precision = workingMode == .maximum
         let advanced = workingMode.rank >= 3
+        let oversampling = precision ? 4 : advanced ? 2 : 1
+        if !advanced && spectrumActive { clearSpectrum() }
+        var usedOversampling: Int? = nil
         let analysisInterval = max(1, Int(rate / max(1, workingMode.analysisHz)))
         let bassCeiling = max(0, 6 - configuration.legacyBassDB)
         let baseBass = (pow(Float(10), bassCeiling / 20) - 1) * settings.bass
@@ -387,8 +426,17 @@ struct AudioEnhancementProcessor {
             let leftBands = workingMode == .light ? SIMD4(left.low.run(a), 0, 0, 0) : left.bands(a)
             let rightBands = channels == 2 ? (workingMode == .light ? SIMD4(right.low.run(b), 0, 0, 0) : right.bands(b)) : leftBands
             let side = channels == 2 && widthGain != 0 ? left.side.run((a - b) * 0.5) * widthGain : 0
-            let detailLeft = detailGain > 0.000_01 ? left.harmonic(a, precision: precision) * detailGain : 0
-            let detailRight = detailGain > 0.000_01 && channels == 2 ? right.harmonic(b, precision: precision) * detailGain : detailLeft
+            spectralCubicMix += ((precision ? spectralCubicTarget : 0) - spectralCubicMix) * dynamicsCoefficient
+            var detailLeft: Float = 0
+            var detailRight: Float = 0
+            if detailGain > 0.000_01 {
+                detailLeft = left.harmonic(a, factor: oversampling, cubicMix: spectralCubicMix) * detailGain
+                detailRight = channels == 2
+                    ? right.harmonic(b, factor: oversampling, cubicMix: spectralCubicMix) * detailGain : detailLeft
+                usedOversampling = oversampling
+            } else if left.lastHarmonicFactor != 0 || right.lastHarmonicFactor != 0 {
+                left.resetHarmonic(); right.resetHarmonic()
+            }
             // Stereo-linked, band-specific attack detection: bass drums and presence
             // transients get separate envelopes instead of a single broadband gain.
             // Advance state even when the effect is off to avoid stale attacks on re-enable.
@@ -427,6 +475,20 @@ struct AudioEnhancementProcessor {
             let outR = SoundSafety.limit(b + wet * (rawR * gain - b), ceiling: 1)
             first[li] = outL
             if let second { second[ri] = outR }
+            if advanced, let spectrum {
+                spectrumActive = true
+                if let measurement = spectrum.push(sourceL: a, sourceR: b, outputL: outL, outputR: outR) {
+                    telemetry.bandwidthHz = measurement.sourceUpperHz
+                    telemetry.enhancedBandwidthHz = measurement.outputUpperHz
+                    telemetry.sourceHighBandShare = measurement.sourceHighShare
+                    telemetry.enhancedHighBandShare = measurement.outputHighShare
+                    telemetry.spectralRepairWeight = measurement.repairWeight
+                    telemetry.spectralWindowFrames = spectrum.length
+                    telemetry.spectralAnalysisMicroseconds = measurement.elapsedMicroseconds
+                    spectralGuide = measurement.repairWeight
+                    spectralCubicTarget = measurement.cubicMix
+                }
+            }
             stats.frames += 1
             stats.source += a * a
             stats.right += b * b
@@ -446,6 +508,7 @@ struct AudioEnhancementProcessor {
             }
         }
         telemetry.active = wet > 0
+        telemetry.harmonicOversampling = usedOversampling
         telemetry.detailApplied = canDetail && detailGain > 0.000_01
         telemetry.dynamicsApplied = dynamic
         telemetry.bassApplied = baseBass > 0
@@ -453,7 +516,17 @@ struct AudioEnhancementProcessor {
         telemetry.widthApplied = canWiden && abs(widthGain) > 0.000_01
     }
 
+    private mutating func clearSpectrum() {
+        spectrum?.reset(); spectrumActive = false
+        spectralGuide = 1; spectralCubicTarget = 0; spectralCubicMix = 0
+        telemetry.bandwidthHz = nil; telemetry.enhancedBandwidthHz = nil
+        telemetry.sourceHighBandShare = nil; telemetry.enhancedHighBandShare = nil
+        telemetry.spectralRepairWeight = nil; telemetry.spectralWindowFrames = nil
+        telemetry.spectralAnalysisMicroseconds = nil
+    }
+
     private mutating func reset(revision: UInt64) {
+        clearSpectrum()
         left.reset(); right.reset()
         stats = Statistics()
         wet = 0; match = 1; desiredMatch = 1; limiter = 1; fast = 0; slow = 0
@@ -494,13 +567,12 @@ struct AudioEnhancementProcessor {
         let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && presenceRatio > 0.035
             && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
         telemetry.confidence += (confidence - telemetry.confidence) * smoothing(0.065)
-        telemetry.bandwidthHz = rate >= 24_000 && rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
         // Squaring a quiet band otherwise creates almost inaudible harmonics.
         // Compensate modestly at low RMS, only with the existing AAC evidence gate.
         let detailScale: Float = lastMode == .maximum && rms > 0.015
             ? min(1.35, max(1, 0.18 / rms)) : 1
         desiredDetail = phaseCompatible && telemetry.confidence > 0.45
-            ? min(0.432, telemetry.confidence * 0.32 * detailScale) : 0
+            ? min(0.432, telemetry.confidence * 0.32 * detailScale * spectralGuide) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
         desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)
         desiredPresence = rms < 0.009 ? 0 : min(0.13, max(-0.12, (0.11 - presenceRatio) * 0.6 - highRatio * 0.45))
@@ -513,7 +585,10 @@ struct AudioEnhancementProcessor {
         telemetry.analysisFrames &+= UInt64(stats.frames)
         if rms > 0.008, stats.candidate > 0.000_001, telemetry.analysisFrames > UInt64(rate / 2) {
             let ratio = sqrt(sourceEnergy / (stats.candidate / count))
-            desiredMatch += (min(1.12, max(0.84, ratio)) - desiredMatch) * smoothing(0.18)
+            // A stronger spectral balance can need more than 1.5 dB of downward
+            // normalization. Keep the acceptance threshold; correct the gain instead.
+            let minimumMatch: Float = lastMode.rank >= 3 ? 0.60 : 0.84
+            desiredMatch += (min(1.12, max(minimumMatch, ratio)) - desiredMatch) * smoothing(0.18)
             telemetry.comparisonGain = match
         } else {
             telemetry.comparisonGain = nil
