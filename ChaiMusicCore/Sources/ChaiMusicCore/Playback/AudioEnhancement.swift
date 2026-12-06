@@ -303,6 +303,11 @@ struct AudioEnhancementProcessor {
     private var desiredDetail: Float = 0
     private var widthGain: Float = 0
     private var smoothedCorrelation: Float = 0
+    private var hasCorrelation = false
+    private var bassFast: Float = 0
+    private var bassSlow: Float = 0
+    private var presenceFast: Float = 0
+    private var presenceSlow: Float = 0
     private var lastMode: AudioEnhancementMode = .original
     private var lastSettings = AudioEnhancementSettings()
     private var lastReset: UInt64 = 0
@@ -350,6 +355,7 @@ struct AudioEnhancementProcessor {
             && (source.compressedLowRate || !settings.protectsHighQuality)
         let canWiden = channels == 2 && settings.width != 0 && workingMode.rank >= 2
         let precision = workingMode == .maximum
+        let advanced = workingMode.rank >= 3
         let analysisInterval = max(1, Int(rate / max(1, workingMode.analysisHz)))
         let bassCeiling = max(0, 6 - configuration.legacyBassDB)
         let baseBass = (pow(Float(10), bassCeiling / 20) - 1) * settings.bass
@@ -368,9 +374,14 @@ struct AudioEnhancementProcessor {
             slow += (level - slow) * slowCoefficient
             let onset = transients && slow > 0.004
                 ? max(0, min(0.06, (fast - slow * 1.45) * 0.6)) * settings.transient * max(0, 1 - level) : 0
-            bassGain += (desiredBass * baseBass - bassGain) * dynamicsCoefficient
-            bodyGain += ((dynamic ? desiredBody * settings.dynamics : 0) - bodyGain) * dynamicsCoefficient
-            presenceGain += ((dynamic ? desiredPresence * settings.dynamics : 0) - presenceGain) * dynamicsCoefficient
+            // Higher modes make better use of the existing shared 6 dB bass budget.
+            // Do not stack another bass shelf or raise the entire signal.
+            let bassTarget = advanced && desiredBass > 0 ? min(1, desiredBass * 1.45 + 0.10) : desiredBass
+            let bodyTarget = advanced ? max(-0.24, desiredBody * 1.5) : desiredBody
+            let presenceTarget = advanced ? max(-0.15, min(0.21, desiredPresence * 1.6)) : desiredPresence
+            bassGain += (bassTarget * baseBass - bassGain) * dynamicsCoefficient
+            bodyGain += ((dynamic ? bodyTarget * settings.dynamics : 0) - bodyGain) * dynamicsCoefficient
+            presenceGain += ((dynamic ? presenceTarget * settings.dynamics : 0) - presenceGain) * dynamicsCoefficient
             detailGain += ((canDetail ? desiredDetail * settings.detail : 0) - detailGain) * dynamicsCoefficient
             widthGain += (width - widthGain) * dynamicsCoefficient
             let leftBands = workingMode == .light ? SIMD4(left.low.run(a), 0, 0, 0) : left.bands(a)
@@ -378,10 +389,35 @@ struct AudioEnhancementProcessor {
             let side = channels == 2 && widthGain != 0 ? left.side.run((a - b) * 0.5) * widthGain : 0
             let detailLeft = detailGain > 0.000_01 ? left.harmonic(a, precision: precision) * detailGain : 0
             let detailRight = detailGain > 0.000_01 && channels == 2 ? right.harmonic(b, precision: precision) * detailGain : detailLeft
-            let coefficients = SIMD4(bassGain, bodyGain, presenceGain, 0)
+            // Stereo-linked, band-specific attack detection: bass drums and presence
+            // transients get separate envelopes instead of a single broadband gain.
+            // Advance state even when the effect is off to avoid stale attacks on re-enable.
+            var bassPunch: Float = 0
+            var presencePunch: Float = 0
+            if advanced {
+                let bassLevel = max(abs(leftBands[0]), abs(rightBands[0]))
+                let presenceLevel = max(abs(leftBands[2]), abs(rightBands[2]))
+                bassFast += (bassLevel - bassFast) * fastCoefficient
+                bassSlow += (bassLevel - bassSlow) * slowCoefficient
+                presenceFast += (presenceLevel - presenceFast) * fastCoefficient
+                presenceSlow += (presenceLevel - presenceSlow) * slowCoefficient
+                if transients {
+                    let room = max(0, 1 - level)
+                    let maxPunch: Float = precision ? 0.30 : 0.22
+                    let bassAttack = max(0, bassFast - 1.4 * bassSlow) / max(0.06, bassSlow)
+                    let presenceAttack = max(0, presenceFast - 1.4 * presenceSlow) / max(0.06, presenceSlow)
+                    // Respect the original EQ bass budget, even on strong attacks.
+                    bassPunch = min(maxPunch, bassAttack * 0.14, max(0, baseBass - bassGain))
+                        * settings.transient * room
+                    presencePunch = min(maxPunch, presenceAttack * 0.18) * settings.transient * room
+                }
+            } else {
+                bassFast = 0; bassSlow = 0; presenceFast = 0; presenceSlow = 0
+            }
+            let coefficients = SIMD4(bassGain + bassPunch, bodyGain, presenceGain, 0)
             let l = leftBands * coefficients, r = rightBands * coefficients
-            let rawL = a + l[0] + l[1] + l[2] + detailLeft + onset * leftBands[2] + side
-            let rawR = b + r[0] + r[1] + r[2] + detailRight + onset * rightBands[2] - side
+            let rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side
+            let rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side
             match += (desiredMatch - match) * dynamicsCoefficient
             let candidatePeak = max(abs(rawL * match), abs(rawR * match))
             let needed: Float = min(1, 0.90 / max(0.90, candidatePeak))
@@ -423,7 +459,8 @@ struct AudioEnhancementProcessor {
         wet = 0; match = 1; desiredMatch = 1; limiter = 1; fast = 0; slow = 0
         bassGain = 0; bodyGain = 0; presenceGain = 0; detailGain = 0; widthGain = 0
         desiredBass = 0; desiredBody = 0; desiredPresence = 0; desiredDetail = 0
-        smoothedCorrelation = 0; analysisElapsed = 0
+        smoothedCorrelation = 0; hasCorrelation = false; analysisElapsed = 0
+        bassFast = 0; bassSlow = 0; presenceFast = 0; presenceSlow = 0
         telemetry = .init(limit: .prepared, sampleRate: rate, channels: channels, isInterleaved: telemetry.isInterleaved)
         lastReset = revision
     }
@@ -442,13 +479,28 @@ struct AudioEnhancementProcessor {
         let highRatio = bands[3] / max(sourceEnergy, 0.000_001)
         let presenceRatio = bands[2] / max(sourceEnergy, 0.000_001)
         let correlation = stats.cross / max(sqrt(stats.source * stats.right), 0.000_001)
-        smoothedCorrelation += (max(-1, min(1, correlation)) - smoothedCorrelation) * smoothing(0.2)
-        let phaseCompatible = channels == 1 || smoothedCorrelation >= -0.15
+        // The first valid stereo observation must not spend several windows
+        // converging from a fabricated zero. Reject instantaneous phase opposition too.
+        let boundedCorrelation = max(-1, min(1, correlation))
+        if channels == 2 && rms > 0.006 {
+            if hasCorrelation {
+                smoothedCorrelation += (boundedCorrelation - smoothedCorrelation) * smoothing(0.2)
+            } else {
+                smoothedCorrelation = boundedCorrelation
+                hasCorrelation = true
+            }
+        }
+        let phaseCompatible = channels == 1 || (hasCorrelation && boundedCorrelation >= -0.15 && smoothedCorrelation >= -0.15)
         let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && presenceRatio > 0.035
             && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
         telemetry.confidence += (confidence - telemetry.confidence) * smoothing(0.065)
         telemetry.bandwidthHz = rate >= 24_000 && rms > 0.01 && bands[3] > sourceEnergy * 0.015 ? 10_800 : nil
-        desiredDetail = phaseCompatible && telemetry.confidence > 0.45 ? min(0.32, telemetry.confidence * 0.32) : 0
+        // Squaring a quiet band otherwise creates almost inaudible harmonics.
+        // Compensate modestly at low RMS, only with the existing AAC evidence gate.
+        let detailScale: Float = lastMode == .maximum && rms > 0.015
+            ? min(1.35, max(1, 0.18 / rms)) : 1
+        desiredDetail = phaseCompatible && telemetry.confidence > 0.45
+            ? min(0.432, telemetry.confidence * 0.32 * detailScale) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
         desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)
         desiredPresence = rms < 0.009 ? 0 : min(0.13, max(-0.12, (0.11 - presenceRatio) * 0.6 - highRatio * 0.45))

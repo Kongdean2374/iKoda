@@ -126,24 +126,34 @@ struct AudioEngineProView: View {
                         identifier: String? = nil) -> some View {
         VStack(alignment: .leading) {
             LabeledContent {
-                Text(abs(value.wrappedValue) < 0.005 ? 0 : value.wrappedValue, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                Text(verbatim: percent(value.wrappedValue)).monospacedDigit()
             } label: { Text(title) }
             Slider(value: value, in: range, step: 0.01)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier(identifier ?? "")
+                .accessibilityValue(percent(value.wrappedValue))
         }
+    }
+
+    private func percent(_ value: Float) -> String {
+        let normalized: Float = abs(value) < 0.005 ? 0 : value
+        return normalized.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private func module(_ title: LocalizedStringKey, value: Binding<Float>, fallback: Float) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Toggle(title, isOn: Binding(get: { value.wrappedValue > 0 }, set: { value.wrappedValue = $0 ? fallback : 0 }))
-            if value.wrappedValue > 0 {
+            Toggle(isOn: Binding(get: { value.wrappedValue > 0 }, set: { value.wrappedValue = $0 ? fallback : 0 })) {
                 HStack {
-                    Slider(value: value, in: 0.01...1, step: 0.01).accessibilityLabel(title)
-                    Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                    Text(title)
+                    Spacer()
+                    Text(verbatim: percent(value.wrappedValue))
                         .monospacedDigit().foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
                 }
+            }
+            if value.wrappedValue > 0 {
+                Slider(value: value, in: 0.01...1, step: 0.01)
+                    .accessibilityLabel(title)
+                    .accessibilityValue(percent(value.wrappedValue))
             }
         }
     }

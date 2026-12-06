@@ -85,6 +85,35 @@ import Testing
         #expect(safe.suffix(100).allSatisfy { abs($0 - 0.1) < 0.001 })
     }
 
+    @Test func advancedModesIncreaseBassRelativeToMidrangeWithoutIncreasingOverallLevelMuch() throws {
+        let rate = 48_000
+        let source = (0..<(rate * 4)).map { frame -> Float in
+            let t = Double(frame) / Double(rate)
+            return Float(0.15 * sin(2 * .pi * 60 * t) + 0.12 * sin(2 * .pi * 1000 * t))
+        }
+        let (balanced, _) = try render(source, mode: .balanced, stereo: false, aacBitrate: nil) {
+            $0.bass = 0.75; $0.dynamics = 0; $0.transient = 0; $0.width = 0; $0.detail = 0
+        }
+        let (maximum, _) = try render(source, mode: .maximum, stereo: false, aacBitrate: nil) {
+            $0.bass = 0.75; $0.dynamics = 0; $0.transient = 0; $0.width = 0; $0.detail = 0
+        }
+        func magnitude(_ signal: ArraySlice<Float>, hz: Double) -> Double {
+            let angle = 2 * Double.pi * hz / Double(rate)
+            var real = 0.0, imaginary = 0.0
+            for (index, sample) in signal.enumerated() {
+                real += Double(sample) * cos(angle * Double(index))
+                imaginary += Double(sample) * sin(angle * Double(index))
+            }
+            return 2 * hypot(real, imaginary) / Double(signal.count)
+        }
+        let b = balanced.suffix(rate), m = maximum.suffix(rate)
+        let relative = 20 * log10((magnitude(m, hz: 60) / magnitude(m, hz: 1000)) /
+                                 (magnitude(b, hz: 60) / magnitude(b, hz: 1000)))
+        #expect(relative > 0.1)
+        #expect(abs(20 * log10(rms(m) / rms(source.suffix(rate)))) < 1.5)
+        #expect(maximum.allSatisfy { $0.isFinite && abs($0) <= 1 })
+    }
+
     @Test func silentMonoAndStereoStaySilent() throws {
         let silence = [Float](repeating: 0, count: 16_384)
         for mode in AudioEnhancementMode.allCases {
