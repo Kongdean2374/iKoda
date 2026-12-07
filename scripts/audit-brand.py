@@ -25,7 +25,7 @@ def main() -> None:
     require(project.count("CODE_SIGN_ENTITLEMENTS = Signing/ChaiMusic.entitlements;") == 4,
             "App and Widget must share the group in both configurations")
     require("DEVELOPMENT_TEAM =" not in project, "Installer must select their own signing team")
-    require(re.findall(r"MARKETING_VERSION = ([\d.]+);", project) == ["1.0.3"] * 4, "Version mismatch")
+    require(re.findall(r"MARKETING_VERSION = ([\d.]+);", project) == ["1.0.4"] * 4, "Version mismatch")
     entitlements = plistlib.loads((ROOT / "Signing/ChaiMusic.entitlements").read_bytes())
     require(entitlements == {"com.apple.security.application-groups": [GROUP]}, "Unexpected signing capabilities")
     plist = plistlib.loads((ROOT / "ChaiMusic-Info.plist").read_bytes())

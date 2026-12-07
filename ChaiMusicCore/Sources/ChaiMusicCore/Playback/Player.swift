@@ -1744,7 +1744,18 @@ public final class Player {
     /// The song's audio: its file when the phone holds all of it, else a stream from YouTube.
     private func audio(for song: Song) async throws -> ResolvedStream {
         if let streamLoader { return try await streamLoader(song, streamQuality) }
-        if let file = audioStore?.completeStream(song.id) { return file }
+        if let store = audioStore, let file = store.completeStream(song.id) {
+            if file.metadata?.needsLocalRecovery == false { return file }
+            // Before the Tap is prepared, recover legacy metadata from the same
+            // complete local file. This does not require a network or a re-download.
+            if let recovered = await LocalAudioMetadata.recover(file) {
+                try Task.checkCancellation()
+                store.recordRecoveredMetadata(recovered, for: file)
+            }
+            try Task.checkCancellation()
+            // Revalidate after the suspension; never use an old file version.
+            if let current = store.completeStream(song.id) { return current }
+        }
         if let remoteStreamLoader { return try await remoteStreamLoader(song, streamQuality) }
         return try await music.stream(for: song.id, quality: streamQuality)
     }

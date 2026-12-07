@@ -157,6 +157,26 @@ public final class AudioStore: @unchecked Sendable {
         return result
     }
 
+    /// Persist only for the exact complete file that was inspected asynchronously.
+    /// A stale result must not label replacement bytes, resurrect a removed download,
+    /// or discard any existing cache data.
+    @discardableResult
+    func recordRecoveredMetadata(_ metadata: AudioStreamMetadata, for stream: ResolvedStream) -> Bool {
+        let changed = lock.withLock {
+            guard stream.url.isFileURL, let version = stream.localFileVersion,
+                  fileVersions[stream.videoId] == version,
+                  stream.url == fileURL(stream.videoId),
+                  !validateStoredFile(stream.videoId),
+                  var entry = entries[stream.videoId], entry.isComplete,
+                  entry.metadata != metadata else { return false }
+            entry.metadata = metadata
+            entries[stream.videoId] = entry
+            return true
+        }
+        if changed { scheduleSave() }
+        return changed
+    }
+
     func contiguousLength(_ videoId: String, from offset: Int64) -> Int64 {
         lock.withLock { entries[videoId]?.ranges.contiguousLength(from: offset) ?? 0 }
     }

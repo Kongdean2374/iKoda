@@ -133,14 +133,33 @@ final class AudioEnhancementControl: Sendable {
 struct AudioEnhancementSource: Sendable {
     var compressedLowRate = false
     var compressed = false
+    var codecKnown = false
+    var bitrateKnown = false
 
     init(metadata: AudioStreamMetadata? = nil, decodedChannels: Int? = nil) {
-        guard let metadata, let codec = metadata.codec, codec.contains("AAC") else { return }
+        guard let metadata, let codec = metadata.codec else { return }
+        codecKnown = true
+        guard codec.contains("AAC") else { return }
         compressed = true
         if let bitrate = metadata.bitrate, let channels = metadata.channels ?? decodedChannels, (1...2).contains(channels) {
-            compressedLowRate = bitrate / channels <= 72_000
+            bitrateKnown = bitrate > 0
+            compressedLowRate = bitrateKnown && bitrate / channels <= 72_000
         }
     }
+}
+
+public enum HarmonicProcessingStatus: String, Equatable, Sendable {
+    case bypass, mode, disabled, sampleRate, unknownCodec, unsupportedCodec
+    case unknownBitrate, protectedSource, waiting, quiet, phase, insufficientSeed
+    case sufficientHighBand, buildingConfidence, active
+}
+
+public struct AudioBandEnergyDelta: Equatable, Sendable {
+    public var bass: Float?
+    public var body: Float?
+    public var mid: Float?
+    public var lowerTreble: Float?
+    public var upperTreble: Float?
 }
 
 public struct AudioEnhancementTelemetry: Equatable, Sendable {
@@ -159,6 +178,11 @@ public struct AudioEnhancementTelemetry: Equatable, Sendable {
     public internal(set) var spectralWindowFrames: Int?
     public internal(set) var spectralAnalysisMicroseconds: Double?
     public internal(set) var harmonicOversampling: Int?
+    public internal(set) var harmonicStatus: HarmonicProcessingStatus?
+    public internal(set) var spectralBandDelta: AudioBandEnergyDelta?
+    public internal(set) var spectralSeedShare: Float?
+    public internal(set) var emergencyEvents: UInt64?
+    public internal(set) var emergencyAttenuating: Bool?
     public internal(set) var confidence: Float = 0
     public internal(set) var correlation: Float?
     public internal(set) var sourceRMS: Float?
@@ -317,6 +341,7 @@ struct AudioEnhancementProcessor {
     private let spectrum: EnhancementSpectrumAnalyzer?
     private var spectrumActive = false
     private var spectralGuide: Float = 1
+    private var evidenceStatus: HarmonicProcessingStatus = .waiting
     private var spectralCubicTarget: Float = 0
     private var spectralCubicMix: Float = 0
     private var stats = Statistics()
@@ -379,6 +404,9 @@ struct AudioEnhancementProcessor {
         if targetWet == 0 && wet == 0 {
             telemetry.active = false
             telemetry.harmonicOversampling = nil
+            telemetry.harmonicStatus = .bypass
+            telemetry.detailApplied = false
+            telemetry.confidence = 0
             if spectrumActive { clearSpectrum() }
             return
         }
@@ -387,8 +415,16 @@ struct AudioEnhancementProcessor {
         let settings = lastSettings
         let dynamic = workingMode.rank >= 2 && settings.dynamics > 0
         let transients = workingMode.rank >= 2 && settings.transient > 0
-        let canDetail = workingMode.rank >= 3 && settings.detail > 0 && rate >= 44_100 && source.compressed
-            && (source.compressedLowRate || !settings.protectsHighQuality)
+        let detailBlock: HarmonicProcessingStatus?
+        if workingMode.rank < 3 { detailBlock = .mode }
+        else if settings.detail <= 0 { detailBlock = .disabled }
+        else if rate < 44_100 { detailBlock = .sampleRate }
+        else if !source.codecKnown { detailBlock = .unknownCodec }
+        else if !source.compressed { detailBlock = .unsupportedCodec }
+        else if settings.protectsHighQuality && !source.bitrateKnown { detailBlock = .unknownBitrate }
+        else if settings.protectsHighQuality && !source.compressedLowRate { detailBlock = .protectedSource }
+        else { detailBlock = nil }
+        let canDetail = detailBlock == nil
         let canWiden = channels == 2 && settings.width != 0 && workingMode.rank >= 2
         let precision = workingMode == .maximum
         let advanced = workingMode.rank >= 3
@@ -477,12 +513,14 @@ struct AudioEnhancementProcessor {
             if let second { second[ri] = outR }
             if advanced, let spectrum {
                 spectrumActive = true
-                if let measurement = spectrum.push(sourceL: a, sourceR: b, outputL: outL, outputR: outR) {
+                if let measurement = spectrum.push(sourceL: a, sourceR: b, outputL: outL, outputR: outR, every: precision ? 1 : 2) {
                     telemetry.bandwidthHz = measurement.sourceUpperHz
                     telemetry.enhancedBandwidthHz = measurement.outputUpperHz
                     telemetry.sourceHighBandShare = measurement.sourceHighShare
                     telemetry.enhancedHighBandShare = measurement.outputHighShare
                     telemetry.spectralRepairWeight = measurement.repairWeight
+                    telemetry.spectralSeedShare = measurement.sourceSeedShare
+                    telemetry.spectralBandDelta = measurement.bandDelta
                     telemetry.spectralWindowFrames = spectrum.length
                     telemetry.spectralAnalysisMicroseconds = measurement.elapsedMicroseconds
                     spectralGuide = measurement.repairWeight
@@ -509,7 +547,8 @@ struct AudioEnhancementProcessor {
         }
         telemetry.active = wet > 0
         telemetry.harmonicOversampling = usedOversampling
-        telemetry.detailApplied = canDetail && detailGain > 0.000_01
+        telemetry.detailApplied = canDetail && detailGain > 0.000_01 && targetWet > 0
+        telemetry.harmonicStatus = targetWet == 0 ? .bypass : detailBlock ?? (telemetry.detailApplied ? .active : evidenceStatus)
         telemetry.dynamicsApplied = dynamic
         telemetry.bassApplied = baseBass > 0
         telemetry.transientApplied = transients
@@ -523,6 +562,8 @@ struct AudioEnhancementProcessor {
         telemetry.sourceHighBandShare = nil; telemetry.enhancedHighBandShare = nil
         telemetry.spectralRepairWeight = nil; telemetry.spectralWindowFrames = nil
         telemetry.spectralAnalysisMicroseconds = nil
+        telemetry.spectralSeedShare = nil; telemetry.spectralBandDelta = nil
+        evidenceStatus = .waiting
     }
 
     private mutating func reset(revision: UInt64) {
@@ -564,14 +605,26 @@ struct AudioEnhancementProcessor {
             }
         }
         let phaseCompatible = channels == 1 || (hasCorrelation && boundedCorrelation >= -0.15 && smoothedCorrelation >= -0.15)
-        let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && presenceRatio > 0.035
-            && highRatio < 0.012 && highRatio > 0.000_004 ? 1 : 0
-        telemetry.confidence += (confidence - telemetry.confidence) * smoothing(0.065)
+        // The old filter-ratio gate and actual FFT evidence are independent
+        // indicators. FFT can recognize a weak target band without pretending
+        // that the occupied upper frequency is the codec's exact cutoff.
+        let legacyEvidence = presenceRatio > 0.035 && highRatio < 0.012 && highRatio > 0.000_004
+        let spectralEvidence = (telemetry.spectralSeedShare ?? 0) > 0.06
+            && (telemetry.sourceHighBandShare ?? 1) < 0.035 && spectralGuide > 0.65
+        let hasEvidence = legacyEvidence || spectralEvidence
+        let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && hasEvidence ? 1 : 0
+        telemetry.confidence = allowDetail
+            ? telemetry.confidence + (confidence - telemetry.confidence) * smoothing(0.065) : 0
+        if !phaseCompatible { evidenceStatus = .phase }
+        else if rms <= 0.015 { evidenceStatus = .quiet }
+        else if presenceRatio <= 0.035 && (telemetry.spectralSeedShare ?? 0) <= 0.06 { evidenceStatus = .insufficientSeed }
+        else if !hasEvidence { evidenceStatus = .sufficientHighBand }
+        else { evidenceStatus = .buildingConfidence }
         // Squaring a quiet band otherwise creates almost inaudible harmonics.
         // Compensate modestly at low RMS, only with the existing AAC evidence gate.
         let detailScale: Float = lastMode == .maximum && rms > 0.015
             ? min(1.35, max(1, 0.18 / rms)) : 1
-        desiredDetail = phaseCompatible && telemetry.confidence > 0.45
+        desiredDetail = allowDetail && phaseCompatible && telemetry.confidence > 0.45
             ? min(0.432, telemetry.confidence * 0.32 * detailScale * spectralGuide) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
         desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)

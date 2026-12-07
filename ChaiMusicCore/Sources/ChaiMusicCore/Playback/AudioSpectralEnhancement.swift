@@ -55,6 +55,8 @@ final class EnhancementSpectrumAnalyzer {
         var sourceUpperHz: Double?
         var outputUpperHz: Double?
         var sourceHighShare: Float?
+        var sourceSeedShare: Float?
+        var bandDelta: AudioBandEnergyDelta
         var outputHighShare: Float?
         var repairWeight: Float
         var cubicMix: Float
@@ -68,6 +70,7 @@ final class EnhancementSpectrumAnalyzer {
         var lowerTarget: Float = 0
         var upperTarget: Float = 0
         var total: Float = 0
+        var powers = SIMD8<Float>(repeating: 0)
     }
 
     let length: Int
@@ -76,6 +79,8 @@ final class EnhancementSpectrumAnalyzer {
     private let power: vDSP_Length
     private let setup: FFTSetup
     private let window: [Float]
+    private let bandForBin: [Int]
+    private let seedBins: Range<Int>
     private var sourceLeft: [Float]
     private var sourceRight: [Float]
     private var outputLeft: [Float]
@@ -84,6 +89,7 @@ final class EnhancementSpectrumAnalyzer {
     private var imaginary: [Float]
     private var bins: [Float]
     private var position = 0
+    private var completedWindows = 0
 
     init?(rate: Double, stereo: Bool) {
         guard rate.isFinite, (44_100...192_000).contains(rate) else { return nil }
@@ -96,6 +102,19 @@ final class EnhancementSpectrumAnalyzer {
         self.power = log2n
         self.setup = fft
         window = (0..<size).map { 0.5 - 0.5 * cos(2 * Float.pi * Float($0) / Float(size - 1)) }
+        let binHz = rate / Double(size)
+        bandForBin = (0...size / 2).map { i in
+            let hz = Double(i) * binHz
+            switch hz {
+            case 20..<140: return 0
+            case 140..<720: return 1
+            case 720..<5700: return 2
+            case 5700..<9200: return 3
+            case 9200...12900: return 4
+            default: return 5
+            }
+        }
+        seedBins = Int(ceil(2000 / binHz))..<(Int(floor(4500 / binHz)) + 1)
         sourceLeft = .init(repeating: 0, count: size)
         sourceRight = .init(repeating: 0, count: size)
         outputLeft = .init(repeating: 0, count: size)
@@ -107,11 +126,11 @@ final class EnhancementSpectrumAnalyzer {
 
     deinit { vDSP_destroy_fftsetup(setup) }
 
-    func reset() { position = 0 }
+    func reset() { position = 0; completedWindows = 0 }
 
     /// One aligned, nonoverlapping source/output window at a time. No output
     /// buffering or FFT resynthesis: spectral measurements guide causal repair.
-    func push(sourceL: Float, sourceR: Float, outputL: Float, outputR: Float) -> Measurement? {
+    func push(sourceL: Float, sourceR: Float, outputL: Float, outputR: Float, every: Int = 1) -> Measurement? {
         sourceLeft[position] = sourceL
         outputLeft[position] = outputL
         if stereo {
@@ -121,6 +140,9 @@ final class EnhancementSpectrumAnalyzer {
         position += 1
         guard position == length else { return nil }
         position = 0
+        completedWindows &+= 1
+        // High mode uses every second complete matched window; maximum every window.
+        guard completedWindows % max(1, every) == 0 else { return nil }
         let start = DispatchTime.now().uptimeNanoseconds
         let source = measure(sourceLeft, sourceRight)
         let output = measure(outputLeft, outputRight)
@@ -134,19 +156,40 @@ final class EnhancementSpectrumAnalyzer {
             weight = max(0.15, min(1, 1 - lowerRatio * 2.5))
             cubic = max(0, min(0.32, 0.32 * (1 - upperRatio * 4)))
         }
+        let floor = Float(length * length) * 0.000_000_001
+        func delta(_ index: Int) -> Float? {
+            let a = source.powers[index], b = output.powers[index]
+            return a > floor && b > floor ? 10 * log10(b / a) : nil
+        }
+        let bands = AudioBandEnergyDelta(bass: delta(0), body: delta(1), mid: delta(2),
+                                         lowerTreble: delta(3), upperTreble: delta(4))
         return Measurement(sourceUpperHz: source.upperHz, outputUpperHz: output.upperHz,
-                           sourceHighShare: source.highShare, outputHighShare: output.highShare,
+                           sourceHighShare: source.highShare,
+                           sourceSeedShare: source.total > 0 ? source.seed / source.total : nil,
+                           bandDelta: bands, outputHighShare: output.highShare,
                            repairWeight: weight, cubicMix: cubic,
                            elapsedMicroseconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1000)
     }
 
     private func transform(_ signal: [Float], accumulate: Bool) {
-        var sum: Float = 0
-        for i in 0..<length { sum += signal[i] }
-        let mean = sum / Float(length)
-        for i in 0..<length {
-            real[i] = (signal[i] - mean) * window[i]
-            imaginary[i] = 0
+        // Accelerate's vector kernels remove the scalar mean/window loops.
+        // Buffers are allocated once and uniquely owned by this analyzer.
+        signal.withUnsafeBufferPointer { input in
+            window.withUnsafeBufferPointer { win in
+                real.withUnsafeMutableBufferPointer { output in
+                    guard let src = input.baseAddress, let w = win.baseAddress,
+                          let dst = output.baseAddress else { return }
+                    let n = vDSP_Length(length)
+                    var mean: Float = 0
+                    vDSP_meanv(src, 1, &mean, n)
+                    mean = -mean
+                    vDSP_vsadd(src, 1, &mean, dst, 1, n)
+                    vDSP_vmul(dst, 1, w, 1, dst, 1, n)
+                }
+            }
+        }
+        imaginary.withUnsafeMutableBufferPointer { buffer in
+            if let base = buffer.baseAddress { vDSP_vclr(base, 1, vDSP_Length(length)) }
         }
         real.withUnsafeMutableBufferPointer { r in
             imaginary.withUnsafeMutableBufferPointer { i in
@@ -168,14 +211,14 @@ final class EnhancementSpectrumAnalyzer {
         var peak: Float = 0
         let hzPerBin = rate / Double(length)
         for i in 1..<bins.count {
-            let hz = Double(i) * hzPerBin
             let energy = bins[i]
             result.total += energy
             peak = max(peak, energy)
-            if (2000...4500).contains(hz) { result.seed += energy }
-            if hz >= 5700 && hz < 9200 { result.lowerTarget += energy }
-            if hz >= 9200 && hz <= 12_900 { result.upperTarget += energy }
+            result.powers[bandForBin[i]] += energy
+            if seedBins.contains(i) { result.seed += energy }
         }
+        result.lowerTarget = result.powers[3]
+        result.upperTarget = result.powers[4]
         // Do not report noise-floor bins as the highest occupied band.
         // -50 dB relative to strongest bin plus an absolute low-level guard.
         guard result.total > Float(length * length) * 0.000_000_001, peak > 0 else { return Bands() }

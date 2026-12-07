@@ -254,6 +254,46 @@ import Testing
         print("Stereo AAC \(bitrate) bits/s requested at 48000 Hz. RMS reference \(referenceRMS), decoded \(decodedRMS), enhanced \(enhancedRMS). Enhanced/decoded \(differenceDB) dB.")
     }
 
+    @Test func localAACTrackRecoveryMeasuresRealFileWithoutNetwork() async throws {
+        let rate = 44_100.0
+        let frames: AVAudioFrameCount = 88_200
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        let planes = try #require(buffer.floatChannelData)
+        buffer.frameLength = frames
+        for i in 0..<Int(frames) {
+            let x = Float(0.25 * sin(2 * .pi * 3020 * Double(i) / rate))
+            planes[0][i] = x; planes[1][i] = x * 0.8
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let writer = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: rate,
+                AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 96_000
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            try writer.write(from: buffer)
+        }
+        let stream = ResolvedStream(videoId: "local", url: url, userAgent: "", itag: 0,
+                                    contentLength: nil, duration: nil, loudnessDb: nil, expiresAt: nil)
+        let recovered = try #require(await LocalAudioMetadata.recover(stream))
+        #expect(recovered.codec == "AAC")
+        #expect(recovered.sampleRate == rate && recovered.channels == 2)
+        #expect(recovered.recoveredFromFile == true)
+        let bitrate = try #require(recovered.bitrate)
+        #expect(bitrate > 0 && recovered.bitrateIsEstimated == true)
+        #expect(AudioEnhancementSource(metadata: recovered).compressed)
+    }
+
+    @Test func harmonicStatusDistinguishesProtectedAndUnknownSources() throws {
+        let samples = (0..<48_000).map { Float(sin(Double($0) * 0.395)) * 0.2 }
+        let (_, unknown) = try render(samples, mode: .maximum, stereo: false, aacBitrate: nil)
+        #expect(unknown.harmonicStatus == .unknownCodec)
+        let (_, protected) = try render(samples, mode: .maximum, stereo: false, aacBitrate: 256_000)
+        #expect(protected.harmonicStatus == .protectedSource)
+        #expect(!protected.detailApplied && protected.harmonicOversampling == nil)
+    }
+
     @Test func highQualityPCMAndLowFrequencyAACDoNotTriggerHarmonics() throws {
         let low = (0..<48_000).flatMap { frame -> [Float] in
             let sample = Float(sin(2 * .pi * 60 * Double(frame) / 48_000)) * 0.25
@@ -378,6 +418,8 @@ import Testing
         #expect(abs(try #require(result.outputUpperHz) - 9000) < 150)
         #expect(try #require(result.outputHighShare) > #require(result.sourceHighShare))
         #expect(result.repairWeight > 0.9)
+        #expect(try #require(result.sourceSeedShare) > 0.9)
+        #expect(abs(try #require(result.bandDelta.mid)) < 0.1)
     }
 
     @Test(arguments: [44_100, 48_000])

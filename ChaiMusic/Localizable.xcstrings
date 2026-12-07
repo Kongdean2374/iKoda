@@ -36600,6 +36600,470 @@
           }
         }
       }
+    },
+    "Source Metadata Origin": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source Metadata Origin"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源資訊來源"
+          }
+        }
+      }
+    },
+    "Recovered from local audio track": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recovered from local audio track"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從本機音軌補齊"
+          }
+        }
+      }
+    },
+    "Declared by stream resolver": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Declared by stream resolver"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串流來源原始宣告"
+          }
+        }
+      }
+    },
+    "Harmonic Processing Status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic Processing Status"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "諧波處理狀態"
+          }
+        }
+      }
+    },
+    "Emergency Audio Guard Events": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emergency Audio Guard Events"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "緊急音訊保護觸發次數"
+          }
+        }
+      }
+    },
+    "Emergency Audio Guard Status": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emergency Audio Guard Status"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "緊急音訊保護狀態"
+          }
+        }
+      }
+    },
+    "Emergency attenuation active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Emergency attenuation active"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "緊急衰減中"
+          }
+        }
+      }
+    },
+    "Monitoring digital PCM": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Monitoring digital PCM"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "監測數位 PCM 中"
+          }
+        }
+      }
+    },
+    "Harmonic Seed Band Share": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic Seed Band Share"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "諧波種子頻帶能量占比"
+          }
+        }
+      }
+    },
+    "Bass 20–140 Hz Delta": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bass 20–140 Hz Delta"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低頻 20–140 Hz 能量變化"
+          }
+        }
+      }
+    },
+    "Body 140–720 Hz Delta": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Body 140–720 Hz Delta"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中低頻 140–720 Hz 能量變化"
+          }
+        }
+      }
+    },
+    "Mid 720–5700 Hz Delta": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mid 720–5700 Hz Delta"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中頻 720–5700 Hz 能量變化"
+          }
+        }
+      }
+    },
+    "Treble 5.7–9.2 kHz Delta": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Treble 5.7–9.2 kHz Delta"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高頻 5.7–9.2 kHz 能量變化"
+          }
+        }
+      }
+    },
+    "Treble 9.2–12.9 kHz Delta": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Treble 9.2–12.9 kHz Delta"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高頻 9.2–12.9 kHz 能量變化"
+          }
+        }
+      }
+    },
+    "Original audio or comparison bypass": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Original audio or comparison bypass"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原音或 A/B 對照旁路"
+          }
+        }
+      }
+    },
+    "Requires high or maximum mode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Requires high or maximum mode"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "需要高品質或極致模式"
+          }
+        }
+      }
+    },
+    "Harmonic detail disabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic detail disabled"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "諧波細節已關閉"
+          }
+        }
+      }
+    },
+    "Unsupported source sample rate": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsupported source sample rate"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源取樣率不支援"
+          }
+        }
+      }
+    },
+    "Source codec unknown": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source codec unknown"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原始音訊編碼未知"
+          }
+        }
+      }
+    },
+    "Source is not supported AAC": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Source is not supported AAC"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非支援的 AAC 音源"
+          }
+        }
+      }
+    },
+    "Bitrate unknown with source protection enabled": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bitrate unknown with source protection enabled"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音源位元率未知，保護機制已阻止重建"
+          }
+        }
+      }
+    },
+    "High-quality source protected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "High-quality source protected"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "高品質音源保護中"
+          }
+        }
+      }
+    },
+    "Waiting for audio evidence": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for audio evidence"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待有效音訊證據"
+          }
+        }
+      }
+    },
+    "Signal too quiet for reconstruction": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Signal too quiet for reconstruction"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音訊能量過低，暫不重建"
+          }
+        }
+      }
+    },
+    "Stereo phase protection": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stereo phase protection"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "立體聲相位保護中"
+          }
+        }
+      }
+    },
+    "Insufficient harmonic seed energy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Insufficient harmonic seed energy"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "諧波種子能量不足"
+          }
+        }
+      }
+    },
+    "Existing high-frequency content or insufficient evidence": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing high-frequency content or insufficient evidence"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已有高頻內容或重建證據不足"
+          }
+        }
+      }
+    },
+    "Accumulating harmonic evidence": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accumulating harmonic evidence"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在累積諧波處理證據"
+          }
+        }
+      }
+    },
+    "Harmonic reconstruction active": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harmonic reconstruction active"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "諧波重建運作中"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

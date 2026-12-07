@@ -2,18 +2,25 @@ import Foundation
 import Observation
 
 /// Optional fields from the selected streaming format, not from a quality preference
-/// or an itag lookup. Missing declarations stay unknown, including for old local files.
+/// or an itag lookup. Legacy local files may recover missing fields from their own track;
+/// recovered fields and estimated bitrates are explicitly distinguished from declarations.
 public struct AudioStreamMetadata: Codable, Sendable, Equatable {
     public var mimeType: String?
     public var bitrate: Int?
     public var sampleRate: Double?
     public var channels: Int?
+    public var recoveredFromFile: Bool?
+    public var bitrateIsEstimated: Bool?
 
     public init(mimeType: String? = nil, bitrate: Int? = nil, sampleRate: Double? = nil, channels: Int? = nil) {
         self.mimeType = mimeType
         self.bitrate = bitrate.flatMap { $0 > 0 ? $0 : nil }
         self.sampleRate = sampleRate.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         self.channels = channels.flatMap { $0 > 0 ? $0 : nil }
+    }
+
+    var needsLocalRecovery: Bool {
+        codec == nil || bitrate == nil || sampleRate == nil || channels == nil
     }
 
     public var codec: String? {

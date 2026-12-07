@@ -173,6 +173,9 @@ private struct AudioEngineDiagnostics: View {
             IntegrityReadout(title: "Audio Engine Diagnostics", sections: [
                 ("Audio Format", [
                     row(String(localized: "Source Format"), format(player.enhancementSourceFormat)),
+                    row(String(localized: "Source Metadata Origin"), player.enhancementSourceFormat.map {
+                        $0.recoveredFromFile == true ? String(localized: "Recovered from local audio track") : String(localized: "Declared by stream resolver")
+                    }),
                     row(String(localized: "Decoded Track Format"), format(player.enhancementTrackFormat)),
                     row(String(localized: "Tap PCM Format"), format(.init(sampleRate: t.sampleRate, channels: t.channels))),
                     row(String(localized: "Negotiated Output Format"), format(player.enhancementOutputFormat)),
@@ -185,6 +188,11 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Active Mode"), t.active ? t.mode.displayName : String(localized: "Original Audio")),
                     row(String(localized: "Processing Limit"), t.limit?.label),
                     row(String(localized: "Active Effects"), t.active ? modules.filter(\.0).map(\.1).joined(separator: ", ") : nil),
+                    row(String(localized: "Harmonic Processing Status"), harmonicStatus(t.harmonicStatus)),
+                    row(String(localized: "Emergency Audio Guard Events"), t.emergencyEvents?.formatted()),
+                    row(String(localized: "Emergency Audio Guard Status"), t.emergencyAttenuating.map {
+                        $0 ? String(localized: "Emergency attenuation active") : String(localized: "Monitoring digital PCM")
+                    }),
                     row(String(localized: "Algorithmic Latency"), t.sampleRate == nil ? nil : "0 samples"),
                     row(String(localized: "Audio Meter Position"), String(localized: "Enhancement output, before EQ and transitions")),
                     row(String(localized: "Last playback error"), player.audioInformation.lastFailure?.message)
@@ -209,6 +217,12 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "FFT Window Frames"), t.spectralWindowFrames?.formatted()),
                     row(String(localized: "FFT Analysis Time"), t.spectralAnalysisMicroseconds.map { $0.formatted(.number.precision(.fractionLength(1))) + " µs" }),
                     row(String(localized: "Spectral Repair Weight"), t.spectralRepairWeight?.formatted(.percent.precision(.fractionLength(0)))),
+                    row(String(localized: "Harmonic Seed Band Share"), powerDB(t.spectralSeedShare)),
+                    row(String(localized: "Bass 20–140 Hz Delta"), deltaDB(t.spectralBandDelta?.bass)),
+                    row(String(localized: "Body 140–720 Hz Delta"), deltaDB(t.spectralBandDelta?.body)),
+                    row(String(localized: "Mid 720–5700 Hz Delta"), deltaDB(t.spectralBandDelta?.mid)),
+                    row(String(localized: "Treble 5.7–9.2 kHz Delta"), deltaDB(t.spectralBandDelta?.lowerTreble)),
+                    row(String(localized: "Treble 9.2–12.9 kHz Delta"), deltaDB(t.spectralBandDelta?.upperTreble)),
                     row(String(localized: "Harmonic Oversampling"), t.harmonicOversampling.map { $0.formatted() + "×" }),
                     row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent.precision(.fractionLength(1))))
                 ])
@@ -222,10 +236,35 @@ private struct AudioEngineDiagnostics: View {
 
     private func format(_ value: AudioStreamMetadata?) -> String? {
         guard let value else { return nil }
-        return [value.mimeType, value.codec, value.bitrate.map { ($0 / 1_000).formatted() + " kbps" },
+        return [value.mimeType, value.codec, value.bitrate.map { (value.bitrateIsEstimated == true ? "≈" : "") + ($0 / 1_000).formatted() + " kbps" },
                 value.sampleRate.map { $0.formatted(.number.precision(.fractionLength(0))) + " Hz" },
                 value.channels.map { String(localized: "\($0) channels") }]
             .compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func harmonicStatus(_ status: HarmonicProcessingStatus?) -> String? {
+        guard let status else { return nil }
+        switch status {
+        case .bypass: return String(localized: "Original audio or comparison bypass")
+        case .mode: return String(localized: "Requires high or maximum mode")
+        case .disabled: return String(localized: "Harmonic detail disabled")
+        case .sampleRate: return String(localized: "Unsupported source sample rate")
+        case .unknownCodec: return String(localized: "Source codec unknown")
+        case .unsupportedCodec: return String(localized: "Source is not supported AAC")
+        case .unknownBitrate: return String(localized: "Bitrate unknown with source protection enabled")
+        case .protectedSource: return String(localized: "High-quality source protected")
+        case .waiting: return String(localized: "Waiting for audio evidence")
+        case .quiet: return String(localized: "Signal too quiet for reconstruction")
+        case .phase: return String(localized: "Stereo phase protection")
+        case .insufficientSeed: return String(localized: "Insufficient harmonic seed energy")
+        case .sufficientHighBand: return String(localized: "Existing high-frequency content or insufficient evidence")
+        case .buildingConfidence: return String(localized: "Accumulating harmonic evidence")
+        case .active: return String(localized: "Harmonic reconstruction active")
+        }
+    }
+
+    private func deltaDB(_ value: Float?) -> String? {
+        value.map { ($0 > 0 ? "+" : "") + $0.formatted(.number.precision(.fractionLength(1))) + " dB" }
     }
 
     private func db(_ value: Float?) -> String? {

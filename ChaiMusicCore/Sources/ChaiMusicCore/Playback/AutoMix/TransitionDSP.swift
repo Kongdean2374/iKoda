@@ -38,6 +38,7 @@ final class TransitionDSP: @unchecked Sendable {
     private var enhancement: AudioEnhancementProcessor?
     private var enhancementTiming = AudioEnhancementTiming()
     private var emergencyGuard = EmergencySignalGuard(rate: 44_100)
+    private let emergencyReport = OSAllocatedUnfairLock(initialState: (events: UInt64(0), attenuating: false, available: false))
     private var enhancementFormat = AudioEnhancementTelemetry(limit: .prepared)
     private let enhancementReport = OSAllocatedUnfairLock(initialState: (AudioEnhancementTelemetry(limit: .prepared), AudioEnhancementTiming()))
     private var reportedEnhancementActive = false
@@ -45,6 +46,11 @@ final class TransitionDSP: @unchecked Sendable {
     var enhancementTelemetry: AudioEnhancementTelemetry {
         var (report, timing) = enhancementReport.withLock { $0 }
         timing.summarize(&report)
+        let safety = emergencyReport.withLock { $0 }
+        if safety.available {
+            report.emergencyEvents = safety.events
+            report.emergencyAttenuating = safety.attenuating
+        }
         return report
     }
 
@@ -277,6 +283,7 @@ final class TransitionDSP: @unchecked Sendable {
             && format.mBitsPerChannel == 32
         let channels = Int(format.mChannelsPerFrame)
         emergencyGuard = EmergencySignalGuard(rate: sampleRate)
+        emergencyReport.withLock { $0 = (0, false, false) }
         let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
         enhancementTiming = AudioEnhancementTiming()
         enhancement = isFloat ? AudioEnhancementProcessor(rate: format.mSampleRate, channels: channels, isInterleaved: interleaved,
@@ -304,6 +311,7 @@ final class TransitionDSP: @unchecked Sendable {
     func unprepare() {
         unregisterEqualizerRate()
         enhancement = nil
+        emergencyReport.withLock { $0 = (0, false, false) }
         enhancementTiming = AudioEnhancementTiming()
         enhancementReport.withLock { $0 = (.init(limit: .prepared), enhancementTiming) }
         reportedEnhancementActive = false
@@ -393,6 +401,9 @@ final class TransitionDSP: @unchecked Sendable {
         // Independent, mandatory guard after enhancement, EQ and transition automation.
         if let pcm = emergencyPCM(buffers, frames: frames) {
             emergencyGuard.process(left: pcm.left, stride: pcm.stride, right: pcm.right, rightStride: pcm.rightStride, frames: frames)
+            _ = emergencyReport.withLockIfAvailable { $0 = (emergencyGuard.events, emergencyGuard.isAttenuating, true) }
+        } else {
+            _ = emergencyReport.withLockIfAvailable { $0.available = false }
         }
         // Meter the protected samples, not the pre-guard signal.
         peak = 0; sumSquares = 0
@@ -619,6 +630,7 @@ struct EmergencySignalGuard {
     private var hold = 0
     private var gain: Float = 1
     private(set) var events: UInt64 = 0
+    var isAttenuating: Bool { hold > 0 || gain < 1 }
 
     init(rate: Double) {
         self.rate = rate.isFinite && (8_000...384_000).contains(rate) ? rate : 44_100
