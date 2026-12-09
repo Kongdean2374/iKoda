@@ -372,13 +372,13 @@ struct LyricRow: View {
                     VStack(alignment: alignment, spacing: 6) {
                         WordFlow(alignment: alignment, spacing: style.spacing) {
                             ForEach(Array(line.words.enumerated()), id: \.offset) { _, word in
-                                Text(word.text).font(style.font).layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
+                                Text(word.text).font(style.font).fixedSize().layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
                             }
                         }
                         if style.showsBackingVocals, !line.background.isEmpty {
                             WordFlow(alignment: alignment, spacing: style.backgroundSpacing) {
                                 ForEach(Array(line.background.enumerated()), id: \.offset) { _, word in
-                                    Text(word.text).font(style.backgroundFont).layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
+                                    Text(word.text).font(style.backgroundFont).fixedSize().layoutValue(key: SpaceAfter.self, value: word.spaceAfter)
                                 }
                             }
                             .opacity(0.7)
@@ -410,7 +410,7 @@ struct LyricRow: View {
         .compositingGroup()
         .opacity(isCurrent || !style.fadeNeighbors ? 1 : distance <= 1 ? 0.42 : 0.3)
         .blur(radius: isCurrent || !style.fadeNeighbors ? 0 : min(Double(max(distance - 1, 0)) * 0.7, 2.4))
-        .scaleEffect(isCurrent || reduceMotion ? 1 : 0.97, anchor: UnitPoint(x: voice == .duet ? 1 : voice == .together ? 0.5 : 0, y: 0.5))
+        .scaleEffect(isCurrent || reduceMotion || style.immersiveAlignment != nil ? 1 : 0.97, anchor: UnitPoint(x: voice == .duet ? 1 : voice == .together ? 0.5 : 0, y: 0.5))
         .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.85), value: isCurrent)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(extra.map { "\(line.text), \($0)" } ?? line.text)

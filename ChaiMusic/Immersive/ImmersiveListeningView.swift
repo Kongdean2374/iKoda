@@ -131,6 +131,11 @@ struct ImmersiveListeningView: View {
                     .font(.caption2)
                     .accessibilityIdentifier("immersive.test.seekCount")
             }
+            if ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestTimedScroll") {
+                Button { player.seek(to: 125) } label: { Text(verbatim: "Next fixture cue") }
+                    .font(.caption2)
+                    .accessibilityIdentifier("immersive.test.nextCue")
+            }
         }
         #endif
         .foregroundStyle(.white)

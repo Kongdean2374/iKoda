@@ -1291,6 +1291,39 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testImmersiveTimedLyricsKeepRowHeightWhileFollowingNextCue() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(extraArguments: ["-ChaiMusicUITestCompactLyrics", "-ChaiMusicUITestImmersiveMatrix", "-ChaiMusicUITestTimedScroll"])
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        let cue = app.buttons["immersive.test.nextCue"]
+        XCTAssertTrue(cue.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let first = app.descendants(matching: .any)["immersive.lyric.0"].firstMatch
+        let second = app.descendants(matching: .any)["immersive.lyric.1"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        let firstBefore = first.frame
+        let secondBefore = second.frame
+        XCTAssertGreaterThan(firstBefore.height, 0)
+        cue.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        let moved = NSPredicate { _, _ in second.frame.midY < secondBefore.midY - 4 }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: nil)], timeout: 5)
+        XCTAssertEqual(result, .completed, "The same second row must move vertically toward the focus")
+        XCTAssertEqual(second.frame.height, secondBefore.height, accuracy: 2, "A row's layout must not change when it becomes active")
+        if first.exists && first.frame.height > 0 {
+            XCTAssertEqual(first.frame.height, firstBefore.height, accuracy: 2)
+        }
+    }
+
+    @MainActor
     func testImmersivePlainLyricsScrollWithoutSeekingAndReclaimDockSpace() {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = openPlainReading(lineCount: 20)

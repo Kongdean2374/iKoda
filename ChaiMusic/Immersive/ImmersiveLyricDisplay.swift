@@ -16,6 +16,8 @@ struct ImmersiveLyricDisplay: View {
     @State private var imported: [Int: String] = [:]
     @State private var follows = true
     @State private var lyricsScrolling = false
+    @State private var syncedFirstHeight: CGFloat = 0
+    @State private var syncedLastHeight: CGFloat = 0
     @State private var importedIdentity: LyricsCandidate.Identity?
     @State private var chineseRows: [Int: LyricLine] = [:]
     @State private var chineseIdentity: LyricsCandidate.Identity?
@@ -88,7 +90,9 @@ struct ImmersiveLyricDisplay: View {
             chineseIdentity = candidate.id
         }
         .task(id: Identity(candidate: candidate?.id, edits: versions.editRevision)) {
-            follows = profile.autoFollow
+            follows = profile.visibleLines != 0 || profile.autoFollow
+            syncedFirstHeight = 0
+            syncedLastHeight = 0
             guard let candidate else { imported = [:]; importedIdentity = nil; return }
             let original = Self.rows(candidate.lyrics)
             let document = versions.importedDocument(for: candidate)
@@ -111,7 +115,9 @@ struct ImmersiveLyricDisplay: View {
             importsEnabled: app.settings.importedLyricsEnabled).lines : [:]
         return Group {
             switch candidate.lyrics {
-            case .synced(let lines): synced(lines, extras: extras, size: size)
+            case .synced(let lines):
+                synced(lines, extras: extras, size: size)
+                    .id(candidate.songID + ":" + candidate.id.cacheNamespace)
             case .plain:
                 ImmersivePlainLyrics(rows: lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.map {
                     let line = presentedLine($0, extra: extras[$0.id])
@@ -188,31 +194,20 @@ struct ImmersiveLyricDisplay: View {
     }
 
     private func lyricRow(_ original: LyricLine, extra: String?, current: Bool, distance: Int, hasDuet: Bool,
-                          available: CGSize, height: CGFloat, focusedStyle: LyricsStyle? = nil,
-                          isFocus: Bool = false) -> some View {
+                          available: CGSize, height: CGFloat) -> some View {
         let line = presentedLine(original, extra: extra)
         var row = line.original
-        var rowStyle = style
-        rowStyle.immersiveGlow = 0.14
-        if !current {
-            rowStyle.fontSize = max(13, min(rowStyle.fontSize * 0.67, (focusedStyle?.fontSize ?? rowStyle.fontSize) * 0.75))
-            rowStyle.translationFontSize = max(10, min(rowStyle.translationFontSize * 0.8,
-                (focusedStyle?.translationFontSize ?? rowStyle.translationFontSize) * 0.85))
-        }
+        // A row's font and wrapping depend only on its own content and the viewport.
+        // The playback cursor must never resize it (or its neighbours).
         let width = textWidth(available, hasDuet: hasDuet)
-        if isFocus, let focusedStyle {
-            rowStyle = focusedStyle
-            rowStyle.immersiveGlow = 0.14
-        } else {
-            rowStyle = fittedStyle(for: line, starting: rowStyle, width: width, height: height, minimum: current ? 18 : 13)
-        }
+        var rowStyle = fittedStyle(for: line, starting: style, width: width,
+                                   height: height, minimum: 18)
+        rowStyle.immersiveGlow = 0.14
         let font = UIFont.systemFont(ofSize: rowStyle.fontSize, weight: .bold)
         let backingFont = UIFont.systemFont(ofSize: rowStyle.fontSize * 0.7, weight: .semibold)
         if row.words.contains(where: { ($0.text as NSString).size(withAttributes: [.font: font]).width > width })
             || row.background.contains(where: { ($0.text as NSString).size(withAttributes: [.font: backingFont]).width > width }) {
-            // Some providers assign one timing range to an entire phrase. If an
-            // individual token cannot fit, line highlighting preserves all text
-            // and its real cue rather than clipping the token or inventing times.
+            // Preserve the original cue and text if an indivisible word cannot fit.
             row.words = []
         }
         return LyricRow(line: row, isCurrent: current, distance: distance, hasDuet: hasDuet,
@@ -236,55 +231,75 @@ struct ImmersiveLyricDisplay: View {
 
     private func synced(_ lines: [LyricLine], extras: [Int: String], size: CGSize) -> some View {
         let hasDuet = lines.contains { $0.voice != .lead }
-        return TimelineView(.animation(minimumInterval: 0.10, paused: !player.wantsToPlay || scene != .active)) { context in
+        let spacing = min(profile.lineSpacing, size.height * 0.045)
+        let slots = max(1, profile.visibleLines == 0 ? 3 : profile.visibleLines)
+        let pitch = max(20, (size.height - CGFloat(slots - 1) * spacing) / CGFloat(slots))
+        // The visible-lines preference controls the row pitch, not which rows
+        // exist. A long or bilingual row can grow without truncating the lyric.
+        let fitHeight = max(20, profile.visibleLines == 0 ? size.height - 10 : pitch - 4)
+        return TimelineView(.animation(minimumInterval: 0.05, paused: !player.wantsToPlay || scene != .active)) { context in
             let index = Lyrics.index(of: player.position(at: context.date) + SyncedLyrics.lead - offset, in: lines)
             let current = index.map { lines[$0].time }
-            let vector = visibleRange(lines, index: index)
-            let spacing = min(profile.lineSpacing, size.height * 0.045)
-            let neighborCount = profile.visibleLines == 0 ? 2 : max(0, vector.count - 1)
-            let lineRoom = max(20, size.height - 10 - CGFloat(neighborCount) * spacing)
-            let currentRoom = neighborCount == 0 ? lineRoom : lineRoom * 0.60
-            let neighborRoom = lineRoom * 0.40 / CGFloat(max(1, neighborCount))
-            let focusedStyle = index.map {
-                let row = lines[$0]
-                return fittedStyle(for: presentedLine(row, extra: extras[row.id]), starting: style,
-                                   width: textWidth(size, hasDuet: hasDuet), height: currentRoom, minimum: 18)
-            }
             ScrollViewReader { scroll in
                 ScrollView {
                     LazyVStack(spacing: spacing) {
-                        ForEach(vector, id: \.self) { i in
+                        ForEach(lines.indices, id: \.self) { i in
                             let row = lines[i]
                             let active = current == row.time
                             let lyric = lyricRow(row, extra: extras[row.id], current: active,
                                 distance: abs(i - (index ?? 0)), hasDuet: hasDuet,
-                                available: size, height: active ? currentRoom : neighborRoom,
-                                focusedStyle: focusedStyle, isFocus: i == index)
+                                available: size, height: fitHeight)
                             interactiveLyric(lyric, time: row.time)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: pitch)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    if i == lines.startIndex { syncedFirstHeight = height }
+                                    if i == lines.indices.last { syncedLastHeight = height }
+                                }
+                                .id(i)
                                 .accessibilityElement(children: .combine)
                                 .accessibilityIdentifier("immersive.lyric.\(row.id)")
                         }
                     }
-                    .padding(.vertical, 5)
                 }
-                .defaultScrollAnchor(.center, for: .alignment)
-                .scrollDisabled(!profile.manualScroll && profile.visibleLines == 0)
+                .contentMargins(.top, max(0, (size.height - max(pitch, syncedFirstHeight)) / 2), for: .scrollContent)
+                .contentMargins(.bottom, max(0, (size.height - max(pitch, syncedLastHeight)) / 2), for: .scrollContent)
+                .scrollIndicators(.hidden)
+                .scrollDisabled(!profile.manualScroll)
                 .onScrollPhaseChange { _, next in
                     lyricsScrolling = next == .interacting || next == .decelerating
-                    if profile.manualScroll, profile.visibleLines == 0, next == .interacting { follows = false }
+                    if profile.manualScroll, next == .interacting { follows = false }
                 }
-                .onChange(of: index, initial: true) { _, value in
+                .onChange(of: index, initial: true) { old, value in
                     guard follows, let value else { return }
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) { scroll.scrollTo(value, anchor: .center) }
+                    // A nearby cue moves the existing scroll content, rather
+                    // than replacing a three-line window. Large seeks and initial
+                    // positioning do not animate through unrelated lyrics.
+                    let nearby = old.map { $0 != value && abs($0 - value) <= 4 } ?? false
+                    withAnimation(style.motion && nearby ? .easeInOut(duration: 0.38) : nil) {
+                        scroll.scrollTo(value, anchor: .center)
+                    }
+                }
+                .onChange(of: size) { _, _ in
+                    if follows, let index { scroll.scrollTo(index, anchor: .center) }
+                }
+                .onChange(of: profile.visibleLines) { _, count in
+                    if count != 0 { follows = true }
+                    if follows, let index { scroll.scrollTo(index, anchor: .center) }
                 }
                 .onChange(of: follows) { _, value in
-                    if value, profile.visibleLines == 0, let index { scroll.scrollTo(index, anchor: .center) }
+                    if value, let index {
+                        withAnimation(style.motion ? .easeInOut(duration: 0.38) : nil) {
+                            scroll.scrollTo(index, anchor: .center)
+                        }
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !follows && profile.visibleLines == 0 {
+                    if !follows {
                         Button("Follow", systemImage: "arrow.down.to.line") { follows = true }
                             .frame(minHeight: 44)
                             .buttonStyle(.glass)
+                            .accessibilityIdentifier("immersive.timed.follow")
                     }
                 }
             }
@@ -328,15 +343,7 @@ struct ImmersiveLyricDisplay: View {
         }
     }
 
-    private func visibleRange(_ lines: [LyricLine], index: Int?) -> Range<Int> {
-        guard profile.visibleLines > 0, !lines.isEmpty else { return lines.indices }
-        let current = index ?? 0
-        var start = current
-        while start > 0 && lines[start - 1].time == lines[current].time { start -= 1 }
-        let previous = (profile.visibleLines - 1) / 2
-        let lower = max(0, start - previous)
-        return lower..<min(lines.count, max(current + 1, lower + profile.visibleLines))
-    }
+
 }
 
 private struct ImmersivePlainLyrics: View {
