@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import ChaiMusicCore
 
@@ -191,17 +192,38 @@ import Testing
 
     @Test func deadlineDistinguishesTimeoutFromNotFound() async {
         let track = Song(id: "fixture", title: "By the Sea", artistLine: "Fixture Artist")
-        let client = LyricsClient(transport: { _ in
-            try await Task.sleep(for: .seconds(5))
-            throw URLError(.cancelled)
-        }, deadline: .milliseconds(30))
-        var results: [LyricsSourceResult.State] = []
-        for await result in client.candidateResults(for: track, sources: [.lyricsOVH], customSources: []) {
-            results.append(result.state)
+        let start = ContinuousClock.now
+        let cutoff = start + .seconds(1)
+        let time = OSAllocatedUnfairLock(initialState: start)
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let deadlineReached = Task { for await _ in events { return } }
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            time.withLock { $0 = cutoff }
+            signal.yield(())
         }
-        #expect(results.first == .queued)
-        #expect(results.last == .budgetExhausted)
-        #expect(!results.contains(.empty) && !results.contains(.timedOut))
+        defer { watchdog.cancel(); signal.finish() }
+        let clock = LyricsClient.CandidateClock(now: { time.withLock { $0 } }, sleep: { _ in
+            await deadlineReached.value
+            try Task.checkCancellation()
+        })
+        let client = LyricsClient(transport: { _ in
+            time.withLock { $0 = cutoff }
+            signal.yield(())
+            // Only cancellation completes this fake transport; runner
+            // scheduling must not create a second real-clock deadline.
+            try await Task.sleep(for: .seconds(3600))
+            throw URLError(.cancelled)
+        }, deadline: .seconds(1), candidateClock: clock)
+        var results: [LyricsSourceResult] = []
+        for await result in client.candidateResults(for: track, sources: [.lyricsOVH], customSources: []) {
+            results.append(result)
+        }
+        #expect(results.first?.state == .queued)
+        #expect(results.last?.state == .budgetExhausted)
+        #expect(results.last?.diagnostics?.attempts == 1)
+        #expect(results.last?.diagnostics?.startedAt != nil)
+        #expect(!results.contains { $0.state == .empty || $0.state == .timedOut })
     }
 
     @Test func responseFailureTypesRemainDistinctFromAConfirmedEmptyResult() async {
@@ -246,10 +268,37 @@ import Testing
 
     @Test func aProviderThatNeverStartsIsNotReportedAsANetworkTimeout() async {
         let song = Song(id: "fixture", title: "Paper Lantern", artistLine: "Fixture Artist")
+        let start = ContinuousClock.now
+        let cutoff = start + .seconds(1)
+        let clockState = OSAllocatedUnfairLock(initialState: (now: start, requests: 0))
+        let (signals, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let deadlineReached = Task {
+            for await _ in signals { break }
+        }
+        // An admission regression must fail the request-count assertion, not hang this test.
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            clockState.withLock { $0.now = cutoff }
+            signal.yield(())
+        }
+        defer { watchdog.cancel(); signal.finish() }
+        let clock = LyricsClient.CandidateClock(now: { clockState.withLock { $0.now } }, sleep: { _ in
+            await deadlineReached.value
+            try Task.checkCancellation()
+        })
         let client = LyricsClient(transport: { _ in
-            try await Task.sleep(for: .seconds(5))
+            let full = clockState.withLock { state in
+                state.requests += 1
+                if state.requests != 4 { return false }
+                state.now = cutoff
+                return true
+            }
+            if full { signal.yield(()) }
+            // Only cancellation completes this fake transport; runner
+            // scheduling must not create a second real-clock deadline.
+            try await Task.sleep(for: .seconds(3600))
             throw URLError(.cancelled)
-        }, deadline: .milliseconds(90))
+        }, deadline: .seconds(1), candidateClock: clock)
         var terminal: [String: LyricsSourceResult] = [:]
         for await event in client.candidateResults(for: song, sources: LyricsSource.allCases, customSources: []) {
             terminal[event.source] = event
@@ -257,6 +306,11 @@ import Testing
         let queued = terminal[LyricsSource.lyricsOVH.rawValue]
         #expect(queued?.state == .queueExpired)
         #expect(queued?.diagnostics?.startedAt == nil)
+        #expect(clockState.withLock { $0.requests } == 4)
+        for source in LyricsSource.allCases.prefix(4) {
+            #expect(terminal[source.rawValue]?.state == .budgetExhausted)
+            #expect(terminal[source.rawValue]?.diagnostics?.startedAt != nil)
+        }
         #expect(terminal.values.allSatisfy { $0.state != .timedOut && $0.state != .empty })
     }
 }

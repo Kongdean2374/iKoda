@@ -84,6 +84,25 @@ struct AutoMixTests {
         #expect(plan.incoming.highPass(at: plan.incomingTime(plan.cue + plan.overlap)) <= Automation.highPassOff)
         #expect(plan.outgoing.gain(at: plan.cue + plan.overlap) < 0.01)
         #expect(plan.incoming.gain(at: plan.inStart) < 0.01)
+        let swap = landing + (plan.cue + plan.overlap - landing) / 2
+        let afterBeat = swap + (try #require(plan.beatPeriod))
+        #expect(plan.outgoing.gain(at: afterBeat) <= 0.43)
+        #expect(plan.incoming.gain(at: plan.incomingTime(afterBeat)) >= 0.99)
+        #expect(plan.outgoing.lowPass(at: plan.cue + plan.overlap) < 2_500)
+    }
+
+    @Test func missingAnalysisUsesAnEQHandoffWithoutPretendingToMatchBeats() throws {
+        let plan = try #require(TransitionPlanner.unmeasuredHandoff(cue: 95, end: 100, incomingPosition: 0.4, outgoingRate: 1.03))
+        #expect(plan.style == .quickBlend)
+        #expect(plan.firstBeat == nil && plan.beatPeriod == nil)
+        #expect(abs(plan.rate * 1.03 - 1) < 0.000_1)
+        #expect(plan.outgoing.highPass(at: 95) == Automation.highPassOff)
+        #expect(plan.outgoing.highPass(at: 97) >= 270)
+        #expect(plan.incoming.highPass(at: plan.incomingTime(96.7)) >= 270)
+        #expect(plan.incoming.highPass(at: plan.incomingTime(99)) == Automation.highPassOff)
+        #expect(plan.outgoing.lowPass(at: 100) == 1_250)
+        #expect(plan.outgoing.gain(at: 100) == 0 && plan.incoming.gain(at: plan.incomingTime(100)) == 1)
+        #expect(TransitionPlanner.unmeasuredHandoff(cue: 99.8, end: 100, incomingPosition: 0, outgoingRate: 1) == nil)
     }
 
     @Test func doesNotStretchFarApartTempos() throws {

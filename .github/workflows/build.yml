@@ -33,7 +33,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 20801 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
 
       - name: Show toolchain
         run: |
@@ -149,7 +149,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 20801 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
 
       # One binary for Apple silicon and Intel. Ad-hoc signed: Apple silicon refuses to run
       # unsigned code, and without a Developer ID there is nothing better to sign with.
@@ -202,7 +202,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 20801 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
 
       - name: Validate controls on available iPhone Simulators
         timeout-minutes: 90
@@ -219,30 +219,59 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      - name: Upload downloadable simulator test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}-ui-logs-${{ matrix.device }}
+          path: |
+            ui-smoke-results/summary.json
+            ui-smoke-results/device-*.log
+            ui-smoke-results/device-*-test-summary.json
+          if-no-files-found: ignore
+          retention-days: 30
 
-  immersive-screenshots:
+
+  focused-iphone:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only || inputs.background_validation }}
     runs-on: xcode-27
-    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        focus: ${{ inputs.background_validation && fromJSON('["background"]') || fromJSON('["immersive", "background"]') }}
+    # Large simulator result bundles need time to export after test execution.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 20801 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
 
       - name: Check iPhone playback and presentation
-        timeout-minutes: 40
+        timeout-minutes: 60
         env:
           CHAIMUSIC_UI_DEVICE: compact
-          CHAIMUSIC_UI_FOCUS: ${{ inputs.background_validation && 'background' || 'immersive' }}
+          CHAIMUSIC_UI_FOCUS: ${{ matrix.focus }}
         run: python3 scripts/run-ui-smoke.py
+
+      - name: Upload focused simulator test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.artifact_name }}-${{ matrix.focus }}-ui-logs
+          path: |
+            ui-smoke-results/summary.json
+            ui-smoke-results/device-*.log
+            ui-smoke-results/device-*-test-summary.json
+          if-no-files-found: ignore
+          retention-days: 30
 
       - name: Upload landscape screenshots and UI results
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.version.outputs.artifact_name }}-${{ inputs.background_validation && 'background-playback' || 'immersive-screenshots' }}
+          name: ${{ steps.version.outputs.artifact_name }}-${{ matrix.focus == 'background' && 'background-playback' || 'immersive-screenshots' }}
           path: ui-smoke-results/
           if-no-files-found: warn
           retention-days: 30

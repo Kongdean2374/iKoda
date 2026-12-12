@@ -38,8 +38,19 @@ struct ImmersiveListeningView: View {
     private var preferences: ImmersivePreferences { app.settings.immersive }
     private var profile: ImmersiveProfile { preferences[preferences.last] }
     private var awake: Bool { appeared && scene == .active && player.sleepTimerState.completion == nil }
+    private var visualSurfaceVisible: Bool { awake && tool == nil }
+    private var spectrumPlacement: ImmersivePlacement {
+        switch preferences.last == .spectrum ? profile.spectrumLayout : .custom {
+        case .separate, .full: .bottom
+        case .backdrop: .background
+        case .custom: profile.spectrumPlacement
+        }
+    }
+    private var spectrumIsVisible: Bool {
+        profile.spectrumEnabled && (spectrumPlacement != .background || profile.backdropOpacity > 0)
+    }
     private var drawing: Bool {
-        awake && profile.spectrumEnabled && player.wantsToPlay && !player.isBuffering
+        visualSurfaceVisible && spectrumIsVisible && player.wantsToPlay && !player.isBuffering
             && player.current != nil && !pressure
     }
     private var constrainedGraphics: Bool { constrained || preferences.performance == .efficient }
@@ -117,7 +128,7 @@ struct ImmersiveListeningView: View {
                     settingsStage(size: geometry.size, wide: wide)
                 } else {
                     playerStage(wide: wide)
-                    if lock.isLocked { lockOverlay }
+                    if lock.isLocked { lockOverlay.zIndex(1) }
                 }
             }
             .onChange(of: wide, initial: true) { _, _ in
@@ -130,6 +141,11 @@ struct ImmersiveListeningView: View {
                 Text(player.audioVisualizationSeek.formatted())
                     .font(.caption2)
                     .accessibilityIdentifier("immersive.test.seekCount")
+            }
+            if ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestTimedScroll") {
+                Button { player.seek(to: 125) } label: { Text(verbatim: "Next fixture cue") }
+                    .font(.caption2)
+                    .accessibilityIdentifier("immersive.test.nextCue")
             }
         }
         #endif
@@ -325,16 +341,16 @@ struct ImmersiveListeningView: View {
 
     private var lockOverlay: some View {
         ZStack(alignment: .topTrailing) {
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture { revealLock() }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Show Unlock Button")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { revealLock() }
-                .accessibilityHidden(lock.revealUntil != nil)
-                .accessibilityIdentifier("immersive.lock.shield")
+            Button(action: revealLock) {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .ignoresSafeArea()
+            .accessibilityLabel("Show Unlock Button")
+            .accessibilityHidden(lock.revealUntil != nil)
+            .accessibilityIdentifier("immersive.lock.shield")
             if lock.revealUntil != nil {
                 Button {
                     if lock.unlock(at: .now) {
@@ -384,7 +400,7 @@ struct ImmersiveListeningView: View {
             case .color: profile.backgroundColor.color
             case .motion:
                 MeshBackground(palette: app.settings.playbackPalette(album: app.nowPlayingPalette.palette),
-                               isAnimating: awake && player.wantsToPlay && !constrainedGraphics && !reduceMotion)
+                               isAnimating: visualSurfaceVisible && !showSettings && player.wantsToPlay && !constrainedGraphics && !reduceMotion)
             }
             Color.black.opacity(max(0.44, 1 - profile.backgroundBrightness))
         }
@@ -452,11 +468,7 @@ struct ImmersiveListeningView: View {
     private func content(size: CGSize, wide: Bool) -> some View {
         let mainStyle = preferences.last == .spectrum
         let mode = mainStyle ? profile.spectrumLayout : .custom
-        let placement: ImmersivePlacement = switch mode {
-        case .separate, .full: .bottom
-        case .backdrop: .background
-        case .custom: profile.spectrumPlacement
-        }
+        let placement = spectrumPlacement
         let inBackground = profile.spectrumEnabled && placement == .background
         let aroundArtwork = profile.spectrumEnabled && profile.spectrum == .ring
             && placement == .aroundCover && profile.artwork
@@ -489,7 +501,7 @@ struct ImmersiveListeningView: View {
             }
         }
         .background {
-            if inBackground {
+            if inBackground && spectrumIsVisible {
                 spectrum.opacity(profile.backdropOpacity).allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -553,7 +565,7 @@ struct ImmersiveListeningView: View {
     }
 
     private var spectrum: some View {
-        ImmersiveVizLayer(model: visuals, profile: profile, limit: bandLimit, active: drawing, mayRender: awake && !pressure, fps: fps,
+        ImmersiveVizLayer(model: visuals, profile: profile, limit: bandLimit, active: drawing, mayRender: visualSurfaceVisible && !pressure, fps: fps,
                           albumColor: app.settings.playbackPalette(album: app.nowPlayingPalette.palette).accent, diagnostics: diagnostics)
     }
 
@@ -575,7 +587,7 @@ struct ImmersiveListeningView: View {
                     .padding(7).glassEffect(in: .rect(cornerRadius: 18))
             case .record:
                 TimelineView(.animation(minimumInterval: 1.0 / 30,
-                               paused: !awake || !player.wantsToPlay || reduceMotion || constrainedGraphics)) { _ in
+                               paused: !visualSurfaceVisible || !player.wantsToPlay || reduceMotion || constrainedGraphics)) { _ in
                     ZStack {
                         Circle().fill(.black.opacity(0.84))
                         ForEach(1..<6) { index in

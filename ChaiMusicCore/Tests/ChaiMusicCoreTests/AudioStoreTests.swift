@@ -84,6 +84,64 @@ struct AudioStoreTests {
         #expect(try Data(contentsOf: file.url) == Data(0..<10))
     }
 
+    @Test func cachedStreamPreservesFormatAcrossLaunchAndInvalidation() throws {
+        let (store, directory) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var source = stream("format", length: 4)
+        source.metadata = AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2",
+                                              bitrate: 131_000, sampleRate: 44_100, channels: 2)
+        store.prepare(source, song: nil)
+        try store.write(Data([1, 2, 3, 4]), at: 0, for: "format")
+        #expect(store.completeStream("format")?.metadata == source.metadata)
+        store.flush()
+        let reopened = AudioStore(directory: directory)
+        #expect(reopened.completeStream("format")?.metadata == source.metadata)
+        var replacement = source
+        replacement.itag = 141
+        replacement.metadata = nil
+        reopened.prepare(replacement, song: nil)
+        #expect(reopened.completeStream("format") == nil)
+        try reopened.write(Data([5, 6, 7, 8]), at: 0, for: "format")
+        #expect(reopened.completeStream("format")?.metadata == nil)
+    }
+
+    @Test func recoveredMetadataCannotLabelReplacementBytesAndSurvivesRestart() throws {
+        let (store, directory) = try makeStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = stream("legacy", length: 4)
+        store.prepare(source, song: nil)
+        try store.write(Data([1, 2, 3, 4]), at: 0, for: "legacy")
+        let legacy = try #require(store.completeStream("legacy"))
+        #expect(legacy.metadata == nil)
+        let measured = AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2",
+                                            bitrate: 131_000, sampleRate: 44_100, channels: 2)
+        let recovered = try #require(LocalAudioMetadata.merge(declared: nil, measured: measured))
+        #expect(recovered.recoveredFromFile == true && recovered.bitrateIsEstimated == true)
+        #expect(store.recordRecoveredMetadata(recovered, for: legacy))
+        #expect(store.completeStream("legacy")?.metadata == recovered)
+        #expect(try Data(contentsOf: legacy.url) == Data([1, 2, 3, 4]))
+        store.flush()
+        let reopened = AudioStore(directory: directory)
+        #expect(reopened.completeStream("legacy")?.metadata == recovered)
+        var replacement = source
+        replacement.itag = 141
+        store.prepare(replacement, song: nil)
+        try store.write(Data([5, 6, 7, 8]), at: 0, for: "legacy")
+        #expect(!store.recordRecoveredMetadata(recovered, for: legacy))
+        #expect(store.completeStream("legacy")?.metadata == nil)
+    }
+
+    @Test func declaredMetadataIsNotOverwrittenByAnEstimate() throws {
+        let declared = AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2",
+                                           bitrate: 256_000, channels: 2)
+        let measured = AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2",
+                                           bitrate: 131_000, sampleRate: 44_100, channels: 2)
+        let merged = try #require(LocalAudioMetadata.merge(declared: declared, measured: measured))
+        #expect(merged.bitrate == 256_000 && merged.bitrateIsEstimated != true)
+        #expect(merged.sampleRate == 44_100 && merged.recoveredFromFile == true)
+        #expect(!AudioEnhancementSource(metadata: merged).compressedLowRate)
+    }
+
     @Test func remembersWhatItHoldsAcrossLaunches() throws {
         let (store, directory) = try makeStore()
         defer { try? FileManager.default.removeItem(at: directory) }

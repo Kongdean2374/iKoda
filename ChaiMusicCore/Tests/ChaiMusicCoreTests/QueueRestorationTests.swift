@@ -9,6 +9,31 @@ struct QueueRestorationTests {
         (0..<count).map { Song(id: "\(prefix)-\($0)", title: "Song \($0)", artistLine: "Artist", duration: 180) }
     }
 
+    @Test func systemShuffleCommandsDoNotEraseTheSavedSmartPreferenceOrReorderAnActiveCycle() async throws {
+        let suite = "chaimusic.shuffle-preference." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let player = Player(music: YouTubeMusic(defaultsSuite: suite), defaults: defaults)
+        player.audioSessionActivator = { false }
+        player.setSmartShuffle(true)
+        let tracks = songs(527)
+        #expect(await player.playPlaylist(tracks, continuation: nil, startAt: 398, shuffled: true).value)
+        #expect(player.current?.id == "collection-398")
+        #expect(player.queue.currentIndex == 0 && player.upcoming.count == 526)
+        let order = player.queue.items.map(\.id)
+        player.setShuffle(true)
+        #expect(player.queue.items.map(\.id) == order)
+        #expect(player.isSmartShuffled)
+        player.setShuffle(false)
+        #expect(!player.isShuffled)
+        #expect(player.smartShuffleSettings.enabled)
+
+        let restored = Player(music: YouTubeMusic(defaultsSuite: suite), defaults: defaults)
+        #expect(restored.smartShuffleSettings.enabled)
+        restored.useOrdinaryShuffle()
+        #expect(!Player(music: YouTubeMusic(defaultsSuite: suite), defaults: defaults).smartShuffleSettings.enabled)
+    }
+
     /// Real Player save/recreate boundary, with audio-session activation rejected locally.
     /// No stream is loaded: the saved source must come from PlayQueue, not AVPlayer.items().
     @Test(arguments: [false, true])
@@ -53,6 +78,7 @@ struct QueueRestorationTests {
         #expect(restored.position() == 42)
         #expect(restored.repeatMode == .all)
         #expect(restored.isSmartShuffled == smart)
+        #expect(restored.smartShuffleSettings.enabled == smart)
         #expect(!restored.wantsToPlay)
         #expect(restored.loadedItemCount == 0)
         #expect(Set(restored.queue.items.map(\.song.id)) == Set(source.map(\.id)))

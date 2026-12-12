@@ -331,18 +331,16 @@ public nonisolated enum TransitionPlanner {
         plan.firstBeat = cueBeat
         plan.beatPeriod = p
         let blendEnd = cue + length
-        // The outgoing song: full until the swap, then its bass goes over one beat, then it fades.
-        plan.outgoing.gain = [.init(time: cue, value: 1), .init(time: mid, value: 1)]
-            + Automation.ramp(mid, blendEnd, from: 1, to: 0, .cosineOut)
-        plan.outgoing.highPass = [.init(time: mid - p / 2, value: Automation.highPassOff)]
-            + Automation.ramp(mid - p / 2, mid + p / 2, from: Automation.highPassOff, to: 300, .smooth)
-        // The incoming one: in under the old song without its bass, the bass arriving with the swap.
+        // Keep the outgoing phrase in front, then pass the lead and the bass
+        // on the same beat. Filter its remaining mids before they mask the new phrase.
+        plan.outgoing.gain = Automation.ramp(mid - p, mid + p, from: 1, to: 0.42, .smooth)
+            + Automation.ramp(mid + p, blendEnd, from: 0.42, to: 0, .smooth)
+        plan.outgoing.highPass = Automation.ramp(mid - p, mid + p / 2, from: Automation.highPassOff, to: 320, .smooth)
+        plan.outgoing.lowPass = Automation.ramp(mid, min(mid + 2 * p, blendEnd), from: Automation.lowPassOff, to: 2_300, .smooth)
         let t = plan.incomingTime
-        plan.incoming.gain = Automation.ramp(t(cue), t(cue + beats / 4 * p), from: 0, to: 0.6, .sineIn)
-            + Automation.ramp(t(cue + beats / 4 * p), t(mid), from: 0.6, to: 0.85)
-            + Automation.ramp(t(mid), t(mid + p), from: 0.85, to: 1, .smooth)
-        plan.incoming.highPass = [.init(time: t(cue), value: 300)]
-            + Automation.ramp(t(mid - p / 2), t(mid + p / 2), from: 300, to: Automation.highPassOff, .smooth)
+        plan.incoming.gain = Automation.ramp(t(cue), t(mid - p), from: 0, to: 0.48, .sineIn)
+            + Automation.ramp(t(mid - p), t(mid + p), from: 0.48, to: 1, .smooth)
+        plan.incoming.highPass = Automation.ramp(t(mid - p / 2), t(mid + p / 2), from: 320, to: Automation.highPassOff, .smooth)
         return plan
     }
 
@@ -360,6 +358,26 @@ public nonisolated enum TransitionPlanner {
                                     + (quietIntro ? " with its quiet intro" : ""))
         plan.outgoing.gain = [.init(time: cue, value: 1)] + Automation.ramp(cue + 0.6 * length, end, from: 1, to: 0, .smooth)
         plan.incoming = entrance(plan, quietIntro: quietIntro, over: 0.7 * length)
+        return plan
+    }
+
+    /// Use when measured cues haven't arrived but both playback channels are
+    /// ready. A short EQ handoff keeps one kick in front at a time.
+    static func unmeasuredHandoff(cue: Double, end: Double, incomingPosition: Double,
+                                 outgoingRate: Double) -> TransitionPlan? {
+        let length = end - cue
+        guard length.isFinite, length >= 1.4,
+              incomingPosition.isFinite, incomingPosition >= 0,
+              outgoingRate.isFinite, outgoingRate > 0 else { return nil }
+        var plan = TransitionPlan(style: .quickBlend, cue: cue, inStart: incomingPosition, overlap: length,
+                                  rate: 1 / outgoingRate, reason: "EQ handoff while musical analysis is unavailable")
+        let swap = cue + length * 0.38
+        plan.outgoing.highPass = Automation.ramp(cue, swap, from: Automation.highPassOff, to: 280, .smooth)
+        plan.outgoing.lowPass = Automation.ramp(swap, end, from: Automation.lowPassOff, to: 1_250, .smooth)
+        plan.outgoing.gain = Automation.ramp(swap, end, from: 1, to: 0, .smooth)
+        let t = plan.incomingTime
+        plan.incoming.highPass = Automation.ramp(t(swap), t(cue + length * 0.68), from: 280, to: Automation.highPassOff, .smooth)
+        plan.incoming.gain = Automation.ramp(t(cue), t(cue + length * 0.68), from: 0, to: 1, .smooth)
         return plan
     }
 

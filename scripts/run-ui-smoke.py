@@ -19,13 +19,22 @@ OUTPUT = ROOT / "ui-smoke-results"
 IMMERSIVE_TESTS = (
     "testImmersiveRegionsAndSettingsInLandscape",
     "testImmersiveLyricTapsDoNotSeekWithoutAnExplicitGesture",
+    "testImmersiveTimedLyricsKeepRowHeightWhileFollowingNextCue",
     "testImmersivePlainLyricsScrollWithoutSeekingAndReclaimDockSpace",
     "testImmersivePlainReadingSupportsShortAndLongTranscripts",
     "testImmersiveVisualizationGalleryUsesThePlaybackTap",
     "testImmersiveTouchLockInLandscapeKeepsPlaybackAndRequiresVisibleUnlock",
     "testShuffledPlaylistSurvivesRepeatedSimulatorProcessTermination",
 )
-BACKGROUND_TESTS = ("testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",)
+BACKGROUND_TESTS = (
+    "testAudioEnginePersistsModeAndCopiesDiagnostics",
+    "testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",
+)
+
+
+def missing_focused_tests(tests, log):
+    passed = set(re.findall(r"Test Case '-\[\S+ (\w+)\]' passed", log))
+    return [test for test in tests if test not in passed]
 
 
 def command(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -132,9 +141,16 @@ def main() -> int:
         print(f"Testing on {device['name']} ({device['runtime']})", flush=True)
         with log.open("w") as handle:
             completed = subprocess.run(arguments, cwd=ROOT, text=True, stdout=handle, stderr=subprocess.STDOUT)
-        lines = log.read_text(errors="replace").splitlines()
+        output = log.read_text(errors="replace")
+        lines = output.splitlines()
+        exit_code = completed.returncode
+        if exit_code == 0 and tests:
+            missing = missing_focused_tests(tests, output)
+            if missing:
+                print(f"::error::Focused tests have no passing result: {', '.join(missing)}", flush=True)
+                exit_code = 1
         print("\n".join(lines[-80:]), flush=True)
-        if completed.returncode:
+        if exit_code:
             # A failure early in a suite disappears from the final 80 lines.
             # Keep its assertion and nearby AX diagnostics in the Actions log.
             failures = [i for i, line in enumerate(lines)
@@ -146,12 +162,15 @@ def main() -> int:
             exported = command("xcrun", "xcresulttool", "export", "attachments", "--path", str(bundle),
                                "--output-path", str(attachments), check=False)
             (OUTPUT / f"device-{index}-export.log").write_text(exported.stdout)
+            test_summary = command("xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(bundle), check=False)
+            if test_summary.returncode == 0:
+                (OUTPUT / f"device-{index}-test-summary.json").write_text(test_summary.stdout)
         command("xcrun", "simctl", "shutdown", uid, check=False)
-        device["status"] = "passed" if completed.returncode == 0 else "failed"
-        if completed.returncode:
+        device["status"] = "passed" if exit_code == 0 else "failed"
+        if exit_code:
             result["status"] = "failed"
             record(result)
-            return completed.returncode
+            return exit_code
     result["status"] = "passed"
     record(result)
     return 0

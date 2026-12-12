@@ -957,8 +957,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let entry = app.buttons["Immersive Listening"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
-        let landscapeSong = app.staticTexts.matching(identifier: "immersive.song.landscape").firstMatch
+        let landscapeSong = control("immersive.song.landscape", in: app)
         XCTAssertTrue(landscapeSong.waitForExistence(timeout: 10), "The player must actually use its landscape layout")
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
         XCUIDevice.shared.orientation = .landscapeLeft
         let lock = app.buttons["immersive.lock.lock"]
         let unlock = app.buttons["immersive.lock.unlock"]
@@ -977,7 +978,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
         // This is the former lock's position. The first touch may reveal the
         // button but must not unlock, pause, or activate another control.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let shield = app.buttons["immersive.lock.shield"]
+        XCTAssertTrue(shield.isHittable)
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 4))
         XCTAssertFalse(transport.exists)
         unlock.tap()
@@ -990,24 +993,83 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioEnginePersistsModeAndCopiesDiagnostics() {
+        let arguments = ["-ChaiMusicUITestQueueSession=\(UUID().uuidString)"]
+        func openEngine(_ app: XCUIApplication) {
+            let sound = app.buttons["fixture.sound"]
+            reveal(sound, in: app)
+            sound.tap()
+            let engine = app.buttons["sound.enhancement"]
+            reveal(engine, in: app)
+            engine.tap()
+            XCTAssertTrue(app.navigationBars["Audio Engine Pro"].waitForExistence(timeout: 10))
+        }
+        var app = launch(extraArguments: arguments)
+        openEngine(app)
+        let enabled = app.switches["enhancement.enabled"]
+        reveal(enabled, in: app)
+        expectValue("0", from: enabled)
+        tapSwitchThumb(enabled)
+        expectValue("1", from: enabled)
+        let style = app.buttons["enhancement.style"]
+        style.tap()
+        app.buttons["Strong Impact"].tap()
+        let strongImpact = NSPredicate(format: "value == %@ OR label == %@",
+            "Strong Impact", "Listening Style, Strong Impact")
+        expectState(style, matching: strongImpact)
+        capture(app, "audio-engine-controls")
+
+        let diagnostics = app.buttons["enhancement.diagnostics"]
+        reveal(diagnostics, in: app)
+        diagnostics.tap()
+        XCTAssertTrue(app.navigationBars["Audio Engine Diagnostics"].waitForExistence(timeout: 10))
+        let copy = app.buttons["integrity.copy"]
+        reveal(copy, in: app)
+        copy.tap()
+        expectState(copy, matching: NSPredicate(format: "label == %@", "Diagnostics Copied"))
+        capture(app, "audio-engine-diagnostics")
+        app.buttons["integrity.done"].tap()
+        XCTAssertTrue(app.navigationBars["Audio Engine Pro"].waitForExistence(timeout: 10))
+
+        app = launch(extraArguments: arguments)
+        openEngine(app)
+        expectValue("1", from: app.switches["enhancement.enabled"])
+        expectState(app.buttons["enhancement.style"], matching: strongImpact)
+        let reset = app.buttons["enhancement.reset"]
+        reveal(reset, in: app)
+        reset.tap()
+        app.buttons["Reset"].tap()
+        expectValue("0", from: app.switches["enhancement.enabled"])
+        XCTAssertFalse(app.buttons["enhancement.style"].exists)
+    }
+
+    @MainActor
     func testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle() async throws {
-        let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback"])
+        // This scenario enables Audio Engine Pro. Keep its sound profile and
+        // 526-item working queue out of the suite's other simulator processes.
+        let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback", "-ChaiMusicUITestPlaybackScope=\(UUID().uuidString)"])
         let open = app.buttons["fixture.background.open"]
         XCTAssertTrue(open.waitForExistence(timeout: 15))
         open.tap()
         app.buttons["fixture.background.start"].tap()
-        expectState(app.staticTexts["fixture.background.playing"], matching: NSPredicate(format: "label == %@", "playing"))
+        expectState(app.staticTexts["fixture.background.playing"], matching: NSPredicate(format: "label == %@", "playing"),
+                    timeout: 30)
         XCTAssertEqual(app.staticTexts["fixture.background.upcoming"].label, "4")
         let process = app.staticTexts["fixture.background.process"].label
         let song = app.staticTexts["fixture.background.song"].label
         let previousPosition = try XCTUnwrap(Int(app.staticTexts["fixture.background.position"].label))
         let passes = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
+        let mode = app.staticTexts["fixture.background.enhancementMode"]
+        expectState(mode, matching: NSPredicate(format: "label != %@", "inactive"))
+        let initialBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
+        let maxFrames = app.staticTexts["fixture.background.maximumFrames"]
+        let initialMaxFrames = try XCTUnwrap(Int(maxFrames.label))
 
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch()
         XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 15))
         XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
-        for _ in 0..<13 {
+        for _ in 0..<41 {
             try await Task.sleep(for: .seconds(15))
             guard app.state == .runningBackground else {
                 return XCTFail("ChaiMusic stopped running in the background during playback. State: \(app.state)")
@@ -1020,9 +1082,15 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertEqual(app.staticTexts["fixture.background.song"].label, song)
         XCTAssertEqual(app.staticTexts["fixture.background.playing"].label, "playing")
         let position = try XCTUnwrap(Int(app.staticTexts["fixture.background.position"].label))
-        XCTAssertGreaterThanOrEqual(position - previousPosition, 180)
+        XCTAssertGreaterThanOrEqual(position - previousPosition, 600)
         let resumedPasses = try XCTUnwrap(Int(app.staticTexts["fixture.background.inputPasses"].label))
         XCTAssertLessThan(resumedPasses - passes, 50, "Background playback must not spin the lyric observer")
+        let resumedBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
+        XCTAssertGreaterThan(resumedBlocks - initialBlocks, 1_000, "The production audio tap must keep processing in the background")
+        let resumedMaxFrames = try XCTUnwrap(Int(maxFrames.label))
+        XCTAssertGreaterThanOrEqual(resumedMaxFrames - initialMaxFrames, 48_000 * 480,
+            "At least eight minutes of a ten-minute background measurement must use full enhancement. "
+            + "Limit on return: \(app.staticTexts["fixture.background.enhancementLimit"].label)")
         capture(app, "background-playback-same-process")
     }
 
@@ -1044,6 +1112,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         expectState(app.staticTexts["fixture.session.disk"], matching: NSPredicate(format: "label == %@", "saved"))
         let order = app.staticTexts["fixture.session.order"].label
         let first = app.staticTexts["fixture.session.current"].label
+        XCTAssertEqual(app.staticTexts["fixture.session.smartShuffle"].label, "enabled")
         XCTAssertNotEqual(first, "none")
         app.terminate()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
@@ -1052,6 +1121,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         open(app)
         XCTAssertEqual(app.staticTexts["fixture.session.count"].label, "529")
         XCTAssertEqual(app.staticTexts["fixture.session.order"].label, order)
+        XCTAssertEqual(app.staticTexts["fixture.session.smartShuffle"].label, "enabled")
         XCTAssertEqual(app.staticTexts["fixture.session.current"].label, first)
         reveal(app.buttons["fixture.session.jump"], in: app)
         app.buttons["fixture.session.jump"].tap()
@@ -1067,6 +1137,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         open(app)
         XCTAssertEqual(app.staticTexts["fixture.session.count"].label, "529")
         XCTAssertEqual(app.staticTexts["fixture.session.order"].label, order)
+        XCTAssertEqual(app.staticTexts["fixture.session.smartShuffle"].label, "enabled")
         XCTAssertEqual(app.staticTexts["fixture.session.current"].label, occurrence)
         XCTAssertEqual(app.staticTexts["fixture.session.index"].label, "450")
         XCTAssertEqual(app.staticTexts["fixture.session.cycle"].label, "1")
@@ -1133,9 +1204,14 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
             for (index, element) in elements.enumerated() {
                 XCTAssertTrue(element.exists, "Missing \(layout) \(names[index]) region")
                 XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1).contains(element.frame))
-                for other in elements.prefix(index) {
-                    let overlap = element.frame.intersection(other.frame)
-                    XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 4, "Regions overlap in \(layout)")
+                for (prior, other) in elements.prefix(index).enumerated() {
+                    let firstFrame = element.frame
+                    let secondFrame = other.frame
+                    let overlap = firstFrame.intersection(secondFrame)
+                    if !overlap.isNull && overlap.width * overlap.height >= 4 {
+                        captureLandscape("immersive-layout-overlap-\(layout)")
+                        XCTFail("\(layout) \(names[index]) \(firstFrame) overlaps \(names[prior]) \(secondFrame): \(overlap)")
+                    }
                 }
             }
             XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")
@@ -1149,7 +1225,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
             // Capturing the frame may straddle the real five-second lock
             // deadline. Expire it first, then use a fresh reveal and tap.
             XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let shield = app.buttons["immersive.lock.shield"]
+            XCTAssertTrue(shield.isHittable)
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(unlock.waitForExistence(timeout: 4))
             unlock.tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 4))
@@ -1227,6 +1305,51 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         guard let count = UInt64(original) else { XCTFail("Missing real Player seek counter"); return }
         expectState(number, matching: NSPredicate(format: "label == %@", String(count + 1)))
         XCTAssertTrue(settings.exists, "An explicit seek must not also toggle controls")
+    }
+
+    @MainActor
+    func testImmersiveTimedLyricsKeepRowHeightWhileFollowingNextCue() {
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = .portrait }
+        let app = launch(extraArguments: ["-ChaiMusicUITestCompactLyrics", "-ChaiMusicUITestImmersiveMatrix", "-ChaiMusicUITestTimedScroll"])
+        let demo = app.buttons["fixture.lyrics.player"]
+        reveal(demo, in: app)
+        demo.tap()
+        let more = app.buttons["player.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        app.buttons["Immersive Listening"].tap()
+        let cue = app.buttons["immersive.test.nextCue"]
+        XCTAssertTrue(cue.waitForExistence(timeout: 10))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let first = app.descendants(matching: .any)["immersive.lyric.0"].firstMatch
+        let second = app.descendants(matching: .any)["immersive.lyric.1"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        let firstBefore = first.frame
+        let secondBefore = second.frame
+        XCTAssertGreaterThan(firstBefore.height, 0)
+        XCTAssertTrue(first.label.contains("我們在海邊"), "The first timed row must include the long translated line")
+        cue.tap()
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        let moved = NSPredicate { _, _ in second.frame.midY < secondBefore.midY - 4 }
+        let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: nil)], timeout: 5)
+        XCTAssertEqual(result, .completed, "The same second row must move vertically toward the focus")
+        let samples = app.staticTexts["immersive.test.intermediateScrollFrames"]
+        expectState(samples, matching: NSPredicate { element, _ in
+            guard let sampleCount = (element as? XCUIElement).flatMap({ Int($0.label) }) else { return false }
+            return sampleCount >= 2
+        }, because: "A nearby cue must produce intermediate scroll positions")
+        XCTAssertEqual(second.frame.height, secondBefore.height, accuracy: 2, "A row's layout must not change when it becomes active")
+        if first.exists && first.frame.height > 0 {
+            XCTAssertEqual(first.frame.height, firstBefore.height, accuracy: 2)
+        }
+        let lyrics = control("immersive.region.lyrics", in: app)
+        lyrics.swipeDown()
+        let follow = app.buttons["immersive.timed.follow"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 5), "Manual scrolling must suspend timed follow")
+        follow.tap()
+        XCTAssertTrue(follow.waitForNonExistence(timeout: 5))
     }
 
     @MainActor

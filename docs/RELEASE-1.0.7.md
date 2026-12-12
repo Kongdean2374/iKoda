@@ -1,0 +1,10 @@
+# ChaiMusic 1.0.7 — Adaptive audio refinement
+
+Based on b39dde33c083f224f3c390d3ced7d52fedf1779b (verified 1.0.6 / PR #22). No changes to the user-facing audio controls, presets, persisted settings, UI, bundle IDs, playback queue, lyrics, or external services. Existing background full enhancement and mandatory emergency PCM guard remain intact.
+
+- Advanced/high and maximum processing add four stereo-linked, causal residual bands (260, 560, 2800, 6300 Hz) with independent fast/slow energy analysis. Dominant masking bands are gently reduced; the presence band may receive a bounded transient correction. The original audio is not rebuilt through the filter bank.
+- A bounded odd-harmonic residual from existing sub-bass (54 Hz seed and 165 Hz target band) uses remaining bass headroom and stereo-linked energy evidence, with no subharmonic generation. This is a psychoacoustic bass enhancement, not recovery of lost bass or a speaker calibration.
+- High-frequency reconstruction now checks the concentration of the seed band's FFT energy and does not begin from an assumed positive repair weight. Diffuse seeds and already populated target bands reduce the reconstruction weight. This is a heuristic, not perfect source classification or restoration of original master data.
+- All new audio state has fixed size, precomputed coefficients, sample-clock updates, no new network access, no new buffer/lookahead latency, and shares existing mode fallback, RMS matching and limiter. Emergency guard remains after EQ/transition. Original bypass, frame count and settings are preserved.
+
+Added direct tests for dominant-band reduction, silence, virtual bass harmonic, opposite-phase stereo and concentrated versus diffuse spectral evidence. Full existing regression suite and iOS Release packaging must pass before merging. This release does not claim implementation of STFT resynthesis, LUFS, true-peak limiting or a trained neural model. Real-device listening, thermal and battery acceptance remain pending. Prior verified fallback: 1.0.6 Build 23601.

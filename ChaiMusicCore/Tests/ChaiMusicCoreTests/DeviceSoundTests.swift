@@ -195,8 +195,40 @@ struct DeviceSoundPlayerTests {
         #expect(player.engineIdentifier == engine)
         #expect(!player.wantsToPlay)
         #expect(player.loadedItemCount == 0)
-        #expect(SoundSettingsStore.load(defaults: defaults) == sound)
+        #expect(SoundSettingsStore.load(defaults: defaults) == SoundSettings())
+        #expect(defaults.string(forKey: "chaimusic.equalizer") == nil)
         #expect(DeviceSoundStore.load(defaults: defaults) == settings)
+    }
+
+    @Test func deviceRoutingKeepsTheSavedEQAndGlobalEnhancementPreference() throws {
+        let domain = "chaimusic.device-sound-preference." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let player = Player(music: YouTubeMusic(defaultsSuite: domain), defaults: defaults)
+        player.equalizer = .jazz
+        var enhancement = AudioEnhancementSettings()
+        enhancement.setEnabled(true)
+        enhancement.selectStyle(.punchy)
+        player.setAudioEnhancement(enhancement)
+        let device = SoundProfile(name: "Device", settings: SoundSettings(), preset: .deep)
+        player.saveSoundProfiles([device])
+        var settings = DeviceSoundSettings()
+        settings.enabled = true
+        settings.fallback = .profile(device.id)
+        player.deviceSoundSettings = settings
+        player.receiveAudioOutputRoute(.init(outputs: [.init(kind: .usb, name: "USB")]))
+        player.applyCurrentDeviceSound()
+        #expect(player.equalizer == .deep)
+        #expect(player.soundSettings.enhancement == enhancement)
+        player.crossfades = false
+        #expect(defaults.string(forKey: "chaimusic.equalizer") == EqualizerPreset.jazz.rawValue)
+        enhancement.selectStyle(.smooth)
+        player.setAudioEnhancement(enhancement)
+        #expect(player.soundSettings.enhancement == enhancement)
+        let restored = Player(music: YouTubeMusic(defaultsSuite: domain), defaults: defaults)
+        #expect(restored.soundSettings.enhancement == enhancement)
+        #expect(restored.equalizer == .jazz)
+        #expect(!restored.crossfades)
     }
 
     @Test func manualEditWinsUntilAnActualDeviceChangeOrExplicitReapply() throws {

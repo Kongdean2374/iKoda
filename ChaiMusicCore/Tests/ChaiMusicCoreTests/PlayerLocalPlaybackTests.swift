@@ -52,8 +52,7 @@ struct PlayerLocalPlaybackTests {
                            duration: duration, loudnessDb: nil, expiresAt: nil)
         }
 
-        static func wave(seconds: Int) -> Data {
-            let sampleRate = 8_000
+        static func wave(seconds: Int, sampleRate: Int = 8_000, tone: Bool = false) -> Data {
             let count = seconds * sampleRate * 2
             var data = Data()
             func text(_ value: String) { data.append(contentsOf: value.utf8) }
@@ -67,7 +66,14 @@ struct PlayerLocalPlaybackTests {
             }
             text("RIFF"); u32(UInt32(36 + count)); text("WAVEfmt "); u32(16)
             u16(1); u16(1); u32(UInt32(sampleRate)); u32(UInt32(sampleRate * 2)); u16(2); u16(16)
-            text("data"); u32(UInt32(count)); data.append(Data(count: count))
+            text("data"); u32(UInt32(count))
+            if tone {
+                var period = (0..<sampleRate).map { Int16(5_000 * sin(Double($0) * (2 * .pi * 60) / Double(sampleRate))).littleEndian }
+                let batch = period.withUnsafeMutableBytes { Data($0) }
+                for _ in 0..<seconds { data.append(batch) }
+            } else {
+                data.append(Data(count: count))
+            }
             return data
         }
 
@@ -132,6 +138,39 @@ struct PlayerLocalPlaybackTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(player.playbackEngine.timeControlStatus == .paused)
         #expect(player.diagnosticEvents.filter { $0.kind == .unexpectedPause }.count == 1)
+    }
+
+    @Test func enablingAndDisablingEnhancementDuringPlaybackKeepsTheItem() async throws {
+        let h = try Harness()
+        defer { h.cleanUp() }
+        let player = h.player
+        player.autoMix = false
+        player.isMuted = false
+        try Harness.wave(seconds: 8, sampleRate: 48_000, tone: true).write(to: h.short)
+        player.play([h.songs[0]])
+        try await waitFor("original audio is playing") { player.position() > 0.1 }
+        let item = try #require(player.currentPlayerItem)
+        let occurrence = player.queue.current?.id
+        var enhancement = AudioEnhancementSettings()
+        enhancement.setEnabled(true)
+        enhancement.selectStyle(.punchy)
+        player.setAudioEnhancement(enhancement)
+        try await waitFor("real PCM enhanced by the AVFoundation output tap") {
+            let telemetry = player.audioEnhancementTelemetry
+            return telemetry.active && telemetry.mode == .maximum && telemetry.sampleRate == 48_000 && telemetry.measuredBlocks > 6
+                && telemetry.sourceRMS != nil && telemetry.samplePeak != nil
+        }
+        #expect(player.currentPlayerItem === item && player.queue.current?.id == occurrence)
+        let elapsed = player.position()
+        enhancement.setEnabled(false)
+        player.setAudioEnhancement(enhancement)
+        try await waitFor("original audio bypass") { !player.audioEnhancementTelemetry.active }
+        #expect(player.currentPlayerItem === item && player.queue.current?.id == occurrence)
+        #expect(player.position() >= elapsed)
+        enhancement.setEnabled(true)
+        player.setAudioEnhancement(enhancement)
+        try await waitFor("enhanced audio returns") { player.audioEnhancementTelemetry.active }
+        #expect(player.currentPlayerItem === item && player.queue.current?.id == occurrence)
     }
 
     @Test func manualNextRewindsAStandbyParkedAtAnAutoMixEntryPoint() async throws {

@@ -1,6 +1,7 @@
 import AppIntents
 import ChaiMusicCore
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @main
@@ -54,6 +55,9 @@ struct ChaiMusicApp: App {
                 .frame(minWidth: Platform.isMac ? 700 : nil, minHeight: Platform.isMac ? 520 : nil)
                 // Spotlight and Siri learn the liked songs and playlists, and again when they change.
                 .task(id: IntentsIndexKey(model)) { IntentsIndex.update(model) }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    model.player.audioEnhancementMemoryWarning()
+                }
         }
         // The root view's frame sets the smallest window and nothing sets a largest. No
         // `defaultSize`: on Catalyst it pins the scene's maximum size to the default size, so the

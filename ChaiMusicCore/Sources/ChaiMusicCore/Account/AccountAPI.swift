@@ -95,7 +95,7 @@ extension YouTubeMusic {
             let payload: [String: Any] = if let continuation { ["continuation": continuation] }
                 else { ["browseId": "FEmusic_liked_playlists"] }
             let root = try await api.music("browse", payload, signing: .required, catalogDiagnostics: true)
-            return AccountPages.playlistCatalogPage(root)
+            return AccountPages.playlistCatalogPage(root, isContinuation: continuation != nil)
         }
     }
 

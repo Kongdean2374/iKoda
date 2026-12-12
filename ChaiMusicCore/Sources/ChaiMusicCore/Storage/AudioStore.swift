@@ -16,6 +16,8 @@ public final class AudioStore: @unchecked Sendable {
         public var itag: Int?
         public var duration: TimeInterval?
         public var loudnessDb: Double?
+        /// Resolver-declared format for the stored bytes, absent on legacy entries.
+        public var metadata: AudioStreamMetadata?
         public var ranges = ByteRanges()
         /// Kept until removed, never evicted.
         public var isDownload = false
@@ -41,6 +43,7 @@ public final class AudioStore: @unchecked Sendable {
             itag = try c.decodeIfPresent(Int.self, forKey: .itag)
             duration = try c.decodeIfPresent(TimeInterval.self, forKey: .duration)
             loudnessDb = try c.decodeIfPresent(Double.self, forKey: .loudnessDb)
+            metadata = try c.decodeIfPresent(AudioStreamMetadata.self, forKey: .metadata)
             ranges = try c.decodeIfPresent(ByteRanges.self, forKey: .ranges) ?? ByteRanges()
             isDownload = try c.decodeIfPresent(Bool.self, forKey: .isDownload) ?? false
             added = try c.decodeIfPresent(Date.self, forKey: .added) ?? Date()
@@ -148,10 +151,30 @@ public final class AudioStore: @unchecked Sendable {
             fileVersions[videoId] = version
             return ResolvedStream(videoId: videoId, url: fileURL(videoId), userAgent: "", itag: entry.itag ?? 0,
                                   contentLength: entry.contentLength, duration: entry.duration,
-                                  loudnessDb: entry.loudnessDb, expiresAt: nil, localFileVersion: version)
+                                  loudnessDb: entry.loudnessDb, expiresAt: nil, metadata: entry.metadata, localFileVersion: version)
         }
         if changed { scheduleSave() }
         return result
+    }
+
+    /// Persist only for the exact complete file that was inspected asynchronously.
+    /// A stale result must not label replacement bytes, resurrect a removed download,
+    /// or discard any existing cache data.
+    @discardableResult
+    func recordRecoveredMetadata(_ metadata: AudioStreamMetadata, for stream: ResolvedStream) -> Bool {
+        let changed = lock.withLock {
+            guard stream.url.isFileURL, let version = stream.localFileVersion,
+                  fileVersions[stream.videoId] == version,
+                  stream.url == fileURL(stream.videoId),
+                  !validateStoredFile(stream.videoId),
+                  var entry = entries[stream.videoId], entry.isComplete,
+                  entry.metadata != metadata else { return false }
+            entry.metadata = metadata
+            entries[stream.videoId] = entry
+            return true
+        }
+        if changed { scheduleSave() }
+        return changed
     }
 
     func contiguousLength(_ videoId: String, from offset: Int64) -> Int64 {
@@ -189,12 +212,16 @@ public final class AudioStore: @unchecked Sendable {
         lock.withLock {
             _ = validateStoredFile(stream.videoId)
             var entry = entries[stream.videoId] ?? Entry(videoId: stream.videoId, song: song, at: Date())
-            if let length = stream.contentLength, entry.contentLength != nil, entry.contentLength != length {
+            let differentLength = stream.contentLength.map { entry.contentLength != nil && entry.contentLength != $0 } ?? false
+            let differentFormat = entry.itag.map { $0 > 0 && stream.itag > 0 && $0 != stream.itag } ?? false
+            if differentLength || differentFormat {
                 discardBytes(&entry)
+                entry.contentLength = nil
             }
             if let song { entry.song = song }
             entry.contentLength = stream.contentLength ?? entry.contentLength
             entry.itag = stream.itag
+            if let metadata = stream.metadata { entry.metadata = metadata }
             entry.duration = stream.duration ?? entry.duration
             entry.loudnessDb = stream.loudnessDb ?? entry.loudnessDb
             entry.lastUsed = Date()
@@ -370,6 +397,7 @@ public final class AudioStore: @unchecked Sendable {
         handles[entry.videoId] = nil
         try? FileManager.default.removeItem(at: fileURL(entry.videoId))
         entry.ranges = ByteRanges()
+        entry.metadata = nil
         fileVersions[entry.videoId] = UUID()
     }
 

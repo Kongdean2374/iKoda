@@ -362,7 +362,8 @@ final class LyricsVersions {
     }
 
     #if DEBUG
-    func installUITestVersions(for song: Song, playable: Bool = false, longLine: Bool = false, plainLines: Int? = nil) {
+    func installUITestVersions(for song: Song, playable: Bool = false, longLine: Bool = false, plainLines: Int? = nil,
+                               duet: Bool = false) {
         setProfile(FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
         resetContext(.init(song: song, sources: [.lrclib, .youLyPlus], custom: []))
         let original = longLine
@@ -371,6 +372,12 @@ final class LyricsVersions {
         let translation = longLine
             ? "我們在海邊靜靜等待，望著晚霞在遙遠的岸邊一點一點鋪展開來"
             : "我們等著晨光"
+        let agents = duet ? #"<ttm:agent type="person" xml:id="lead"/><ttm:agent type="person" xml:id="duet"/>"# : ""
+        let lead = duet ? #"ttm:agent="lead""# : ""
+        let duetVoice = duet ? #"ttm:agent="duet""# : ""
+        let backing = duet ? #"<span ttm:role="x-bg" begin="30s" end="115s">直到晨光</span>"# : ""
+        let nextLine = duet ? "The paper boat sails beyond the spring tide, carrying every word along the winding silver river" : "The paper boat sails"
+        let nextTranslation = duet ? #"<itunes:text for="b">紙船穿過春潮，載著每一句話沿著蜿蜒的銀河漂流</itunes:text>"# : ""
         let first: LyricsCandidate
         if let plainLines {
             let text = (1...max(1, plainLines)).map { index in
@@ -379,12 +386,13 @@ final class LyricsVersions {
             }.joined(separator: "\n")
             first = LyricsCandidate(song: song, source: "local", sourceName: "Fixture Lyrics", metadata: .init(), lyrics: .plain(text))
         } else if playable, let tagged = LyricsCandidate.imported(song: song, sourceName: "Fixture Lyrics", text: """
-        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
-        <head><metadata><itunes:translations><itunes:translation xml:lang="zh-Hant">
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+        <head><metadata>\(agents)<itunes:translations><itunes:translation xml:lang="zh-Hant">
         <itunes:text for="a">\(translation)</itunes:text>
+        \(nextTranslation)
         </itunes:translation></itunes:translations></metadata></head>
-        <body><div><p begin="0s" end="120s" itunes:key="a"><span begin="0s" end="30s">\(original)</span> <span begin="30s" end="115s">for dawn</span></p>
-        <p begin="120s" end="175s" itunes:key="b">The paper boat sails</p></div></body>
+        <body><div><p begin="0s" end="120s" itunes:key="a" \(lead)><span begin="0s" end="30s">\(original)</span> <span begin="30s" end="115s">for dawn</span>\(backing)</p>
+        <p begin="120s" end="175s" itunes:key="b" \(duetVoice)>\(nextLine)</p></div></body>
         </tt>
         """) {
             first = tagged
