@@ -210,7 +210,9 @@ import Testing
         let client = LyricsClient(transport: { _ in
             time.withLock { $0 = cutoff }
             signal.yield(())
-            try await Task.sleep(for: .seconds(10))
+            // Only cancellation completes this fake transport; runner
+            // scheduling must not create a second real-clock deadline.
+            try await Task.sleep(for: .seconds(3600))
             throw URLError(.cancelled)
         }, deadline: .seconds(1), candidateClock: clock)
         var results: [LyricsSourceResult] = []
@@ -292,7 +294,9 @@ import Testing
                 return true
             }
             if full { signal.yield(()) }
-            try await Task.sleep(for: .seconds(10))
+            // Only cancellation completes this fake transport; runner
+            // scheduling must not create a second real-clock deadline.
+            try await Task.sleep(for: .seconds(3600))
             throw URLError(.cancelled)
         }, deadline: .seconds(1), candidateClock: clock)
         var terminal: [String: LyricsSourceResult] = [:]

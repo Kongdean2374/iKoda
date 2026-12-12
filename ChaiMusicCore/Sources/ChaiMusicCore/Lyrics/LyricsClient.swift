@@ -524,9 +524,16 @@ extension LyricsClient {
                 do { try await candidateClock.sleep(limit) } catch { return nil }
                 return await progress.exhausted(provider)
             }
-            let winner = await group.next()
+            let first = await group.next()
+            let winner = first.flatMap { $0 } ?? provider.result(.cancelled)
             group.cancelAll()
-            return winner.flatMap { $0 } ?? provider.result(.cancelled)
+            // A transport and its deadline can both finish while the executor
+            // is busy. Preserve the elapsed-budget reason regardless of which
+            // completion becomes runnable first; caller cancellation stays separate.
+            if winner.state == .cancelled, !Task.isCancelled, candidateClock.now() >= limit {
+                return await progress.exhausted(provider)
+            }
+            return winner
         }
     }
 
