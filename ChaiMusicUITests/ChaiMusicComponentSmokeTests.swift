@@ -1204,9 +1204,14 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
             for (index, element) in elements.enumerated() {
                 XCTAssertTrue(element.exists, "Missing \(layout) \(names[index]) region")
                 XCTAssertTrue(app.windows.firstMatch.frame.insetBy(dx: -1, dy: -1).contains(element.frame))
-                for other in elements.prefix(index) {
-                    let overlap = element.frame.intersection(other.frame)
-                    XCTAssertTrue(overlap.isNull || overlap.width * overlap.height < 4, "Regions overlap in \(layout)")
+                for (prior, other) in elements.prefix(index).enumerated() {
+                    let firstFrame = element.frame
+                    let secondFrame = other.frame
+                    let overlap = firstFrame.intersection(secondFrame)
+                    if !overlap.isNull && overlap.width * overlap.height >= 4 {
+                        captureLandscape("immersive-layout-overlap-\(layout)")
+                        XCTFail("\(layout) \(names[index]) \(firstFrame) overlaps \(names[prior]) \(secondFrame): \(overlap)")
+                    }
                 }
             }
             XCTAssertEqual(app.buttons["immersive.transport"].label, "Pause")

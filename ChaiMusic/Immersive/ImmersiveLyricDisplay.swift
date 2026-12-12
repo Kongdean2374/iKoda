@@ -21,7 +21,6 @@ struct ImmersiveLyricDisplay: View {
     @State private var importedIdentity: LyricsCandidate.Identity?
     @State private var chineseRows: [Int: LyricLine] = [:]
     @State private var chineseIdentity: LyricsCandidate.Identity?
-    @State private var cursor: TimedCursor?
     @State private var fittedRows = RowFits()
     #if DEBUG
     @State private var testScrollOffset: CGFloat?
@@ -50,11 +49,6 @@ struct ImmersiveLyricDisplay: View {
     private struct Identity: Equatable {
         var candidate: LyricsCandidate.Identity?
         var edits: Int
-    }
-
-    private struct TimedCursor: Equatable {
-        let candidate: LyricsCandidate.Identity?
-        let index: Int?
     }
 
     private struct RowFitContext: Equatable {
@@ -292,101 +286,93 @@ struct ImmersiveLyricDisplay: View {
         // The visible-lines preference controls the row pitch, not which rows
         // exist. A long or bilingual row can grow without truncating the lyric.
         let fitHeight = max(20, profile.visibleLines == 0 ? size.height - 10 : pitch - 4)
-        let identity = candidate?.id
-        let index = cursor?.candidate == identity ? cursor?.index : Lyrics.index(
-            of: player.position() + SyncedLyrics.lead - offset, in: lines)
-        let current = index.flatMap { lines.indices.contains($0) ? lines[$0].time : nil }
-        return ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(spacing: spacing) {
-                    ForEach(lines.indices, id: \.self) { i in
-                        let row = lines[i]
-                        let active = current == row.time
-                        let lyric = lyricRow(row, extra: extras[row.id], current: active,
-                            distance: abs(i - (index ?? 0)), hasDuet: hasDuet,
-                            available: size, height: fitHeight)
-                        interactiveLyric(lyric, time: row.time)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(minHeight: pitch)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                if i == lines.startIndex { syncedFirstHeight = height }
-                                if i == lines.indices.last { syncedLastHeight = height }
-                            }
-                            .id(i)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("immersive.lyric.\(row.id)")
+        return TimelineView(.animation(minimumInterval: 0.05, paused: !player.wantsToPlay || scene != .active)) { context in
+            let index = Lyrics.index(of: player.position(at: context.date) + SyncedLyrics.lead - offset, in: lines)
+            let current = index.map { lines[$0].time }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVStack(spacing: spacing) {
+                        ForEach(lines.indices, id: \.self) { i in
+                            let row = lines[i]
+                            let active = current == row.time
+                            let lyric = lyricRow(row, extra: extras[row.id], current: active,
+                                distance: abs(i - (index ?? 0)), hasDuet: hasDuet,
+                                available: size, height: fitHeight)
+                            interactiveLyric(lyric, time: row.time)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minHeight: pitch)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    if i == lines.startIndex { syncedFirstHeight = height }
+                                    if i == lines.indices.last { syncedLastHeight = height }
+                                }
+                                .id(i)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityIdentifier("immersive.lyric.\(row.id)")
+                        }
                     }
                 }
-            }
-            .contentMargins(.top, max(0, (size.height - max(pitch, syncedFirstHeight)) / 2), for: .scrollContent)
-            .contentMargins(.bottom, max(0, (size.height - max(pitch, syncedLastHeight)) / 2), for: .scrollContent)
-            .scrollIndicators(.hidden)
-            .scrollDisabled(!profile.manualScroll)
-            #if DEBUG
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, position in
-                guard testsTimedScroll else { return }
-                testScrollOffset = position
-                if let last = testFollowOffsets.last, abs(last - position) >= 1, testFollowOffsets.count < 64 {
-                    testFollowOffsets.append(position)
-                }
-            }
-            .overlay(alignment: .topLeading) {
-                if testsTimedScroll {
-                    Text(max(0, testFollowOffsets.count - 2).formatted()).font(.caption2)
-                        .accessibilityIdentifier("immersive.test.intermediateScrollFrames")
-                        .allowsHitTesting(false)
-                }
-            }
-            #endif
-            .onScrollPhaseChange { _, next in
-                lyricsScrolling = next == .interacting || next == .decelerating
-                if profile.manualScroll, next == .interacting { follows = false }
-            }
-            .onChange(of: index, initial: true) { old, value in
-                guard follows, let value else { return }
-                // A nearby cue moves the existing scroll content, rather
-                // than replacing a three-line window. Large seeks and initial
-                // positioning do not animate through unrelated lyrics.
-                let nearby = old.map { $0 != value && abs($0 - value) <= 4 } ?? false
+                .contentMargins(.top, max(0, (size.height - max(pitch, syncedFirstHeight)) / 2), for: .scrollContent)
+                .contentMargins(.bottom, max(0, (size.height - max(pitch, syncedLastHeight)) / 2), for: .scrollContent)
+                .scrollIndicators(.hidden)
+                .scrollDisabled(!profile.manualScroll)
+                .frame(width: size.width, height: size.height)
+                .clipped()
                 #if DEBUG
-                if testsTimedScroll, nearby { testFollowOffsets = testScrollOffset.map { [$0] } ?? [] }
-                #endif
-                withAnimation(style.motion && nearby ? .easeInOut(duration: 0.38) : nil) {
-                    scroll.scrollTo(value, anchor: .center)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, position in
+                    guard testsTimedScroll else { return }
+                    testScrollOffset = position
+                    if let last = testFollowOffsets.last, abs(last - position) >= 1, testFollowOffsets.count < 64 {
+                        testFollowOffsets.append(position)
+                    }
                 }
-            }
-            .onChange(of: size) { _, _ in
-                if follows, let index { scroll.scrollTo(index, anchor: .center) }
-            }
-            .onChange(of: profile.visibleLines) { _, count in
-                if count != 0 { follows = true }
-                if follows, let index { scroll.scrollTo(index, anchor: .center) }
-            }
-            .onChange(of: follows) { _, value in
-                if value, let index {
-                    withAnimation(style.motion ? .easeInOut(duration: 0.38) : nil) {
-                        scroll.scrollTo(index, anchor: .center)
+                .overlay(alignment: .topLeading) {
+                    if testsTimedScroll {
+                        Text(max(0, testFollowOffsets.count - 2).formatted()).font(.caption2)
+                            .accessibilityIdentifier("immersive.test.intermediateScrollFrames")
+                            .allowsHitTesting(false)
+                    }
+                }
+                #endif
+                .onScrollPhaseChange { _, next in
+                    lyricsScrolling = next == .interacting || next == .decelerating
+                    if profile.manualScroll, next == .interacting { follows = false }
+                }
+                .onChange(of: index, initial: true) { old, value in
+                    guard follows, let value else { return }
+                    // A nearby cue moves the existing scroll content, rather
+                    // than replacing a three-line window. Large seeks and initial
+                    // positioning do not animate through unrelated lyrics.
+                    let nearby = old.map { $0 != value && abs($0 - value) <= 4 } ?? false
+                    #if DEBUG
+                    if testsTimedScroll, nearby { testFollowOffsets = testScrollOffset.map { [$0] } ?? [] }
+                    #endif
+                    withAnimation(style.motion && nearby ? .easeInOut(duration: 0.38) : nil) {
+                        scroll.scrollTo(value, anchor: .center)
+                    }
+                }
+                .onChange(of: size) { _, _ in
+                    if follows, let index { scroll.scrollTo(index, anchor: .center) }
+                }
+                .onChange(of: profile.visibleLines) { _, count in
+                    if count != 0 { follows = true }
+                    if follows, let index { scroll.scrollTo(index, anchor: .center) }
+                }
+                .onChange(of: follows) { _, value in
+                    if value, let index {
+                        withAnimation(style.motion ? .easeInOut(duration: 0.38) : nil) {
+                            scroll.scrollTo(index, anchor: .center)
+                        }
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !follows {
+                        Button("Follow", systemImage: "arrow.down.to.line") { follows = true }
+                            .frame(minHeight: 44)
+                            .buttonStyle(.glass)
+                            .accessibilityIdentifier("immersive.timed.follow")
                     }
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if !follows {
-                    Button("Follow", systemImage: "arrow.down.to.line") { follows = true }
-                        .frame(minHeight: 44)
-                        .buttonStyle(.glass)
-                        .accessibilityIdentifier("immersive.timed.follow")
-                }
-            }
-        }
-        .background {
-            TimelineView(.animation(minimumInterval: 0.05, paused: !player.wantsToPlay || scene != .active)) { context in
-                let index = Lyrics.index(of: player.position(at: context.date) + SyncedLyrics.lead - offset, in: lines)
-                Color.clear.onChange(of: TimedCursor(candidate: identity, index: index), initial: true) { _, next in
-                    cursor = next
-                }
-            }
-            .accessibilityHidden(true)
-            .allowsHitTesting(false)
         }
     }
 
