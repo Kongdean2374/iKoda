@@ -10,6 +10,14 @@ SPEC.loader.exec_module(UI)
 
 
 class SimulatorSelectionTests(unittest.TestCase):
+    def test_immersive_focus_requires_the_timed_lyrics_regression_to_pass(self):
+        test = "testImmersiveTimedLyricsKeepRowHeightWhileFollowingNextCue"
+        self.assertIn(test, UI.IMMERSIVE_TESTS)
+        prefix = f"Test Case '-[ChaiMusicComponentSmokeTests {test}]' "
+        self.assertEqual(UI.missing_focused_tests((test,), prefix + "passed (1.0 seconds)."), [])
+        self.assertEqual(UI.missing_focused_tests((test,), prefix + "skipped (1.0 seconds)."), [test])
+        self.assertEqual(UI.missing_focused_tests((test,), "** TEST SUCCEEDED **"), [test])
+
     def test_original_release_scheme_remains_shared_when_ui_scheme_is_added(self):
         # Xcode stops exposing the implicit ChaiMusic scheme once explicit shared schemes
         # exist. Preserve the entry point used by both existing release jobs.
