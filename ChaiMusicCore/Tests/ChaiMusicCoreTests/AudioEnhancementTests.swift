@@ -114,6 +114,78 @@ import Testing
         #expect(maximum.allSatisfy { $0.isFinite && abs($0) <= 1 })
     }
 
+    @Test func adaptiveRefinementReducesDominantMudWithoutInventingSilence() {
+        var stage = AdaptiveBandRefinement(rate: 48_000, stereo: true)
+        for _ in 0..<4_800 {
+            #expect(stage.run(0, 0, dynamics: 1, transient: 1, bassRoom: 1) == .zero)
+        }
+        var dry: Double = 0
+        var wet: Double = 0
+        for i in 0..<48_000 {
+            let x = Float(0.25 * sin(2 * Double.pi * 260 * Double(i) / 48_000))
+            let correction = stage.run(x, -x, dynamics: 1, transient: 0, bassRoom: 0)
+            #expect(abs(correction[0] + correction[1]) < 0.000_01)
+            if i >= 24_000 {
+                dry += Double(x * x)
+                let y = x + correction[0]
+                wet += Double(y * y)
+            }
+        }
+        let change = 10 * log10(wet / dry)
+        #expect(change < -0.5 && change > -5)
+    }
+
+    @Test func virtualBassUsesExistingBassAndPreservesOppositePhase() {
+        var stage = AdaptiveBandRefinement(rate: 48_000, stereo: true)
+        var dryThird = 0.0
+        var addedThird = 0.0
+        var addedThirdQuadrature = 0.0
+        for i in 0..<48_000 {
+            let phase = 2 * Double.pi * 55 * Double(i) / 48_000
+            let x = Float(0.3 * sin(phase))
+            let correction = stage.run(x, -x, dynamics: 0, transient: 0, bassRoom: 0.7)
+            #expect(abs(correction[0] + correction[1]) < 0.000_01)
+            #expect(abs(correction[0]) < 0.1)
+            if i >= 24_000 {
+                dryThird += Double(x) * sin(3 * phase)
+                addedThird += Double(correction[0]) * sin(3 * phase)
+                addedThirdQuadrature += Double(correction[0]) * cos(3 * phase)
+            }
+        }
+        #expect(hypot(addedThird, addedThirdQuadrature) * 2 / 24_000 > 0.001)
+        #expect(abs(dryThird) * 2 / 24_000 < 0.003)
+        stage.reset()
+        for _ in 0..<4_800 {
+            #expect(stage.run(0, 0, dynamics: 0, transient: 0, bassRoom: 1) == .zero)
+        }
+    }
+
+    @Test func spectralRepairRequiresConcentratedSeedEvidence() throws {
+        let rate = 48_000.0
+        let analyzer = try #require(EnhancementSpectrumAnalyzer(rate: rate, stereo: false))
+        let n = analyzer.length
+        var tonal: EnhancementSpectrumAnalyzer.Measurement?
+        for i in 0..<n {
+            let x = Float(0.25 * sin(2 * Double.pi * 128 * Double(i) / Double(n)))
+            tonal = analyzer.push(sourceL: x, sourceR: x, outputL: x, outputR: x) ?? tonal
+        }
+        analyzer.reset()
+        var diffuse: EnhancementSpectrumAnalyzer.Measurement?
+        for i in 0..<n {
+            var x: Double = 0
+            for k in 0..<24 {
+                let bin = 88 + 4 * k
+                x += 0.012 * sin(2 * Double.pi * Double(bin * i) / Double(n) + Double(k * k))
+            }
+            diffuse = analyzer.push(sourceL: Float(x), sourceR: Float(x), outputL: Float(x), outputR: Float(x)) ?? diffuse
+        }
+        let tone = try #require(tonal)
+        let noise = try #require(diffuse)
+        #expect(tone.repairWeight > 0.85)
+        #expect(noise.repairWeight < 0.35)
+        #expect(noise.repairWeight < tone.repairWeight)
+    }
+
     @Test func silentMonoAndStereoStaySilent() throws {
         let silence = [Float](repeating: 0, count: 16_384)
         for mode in AudioEnhancementMode.allCases {

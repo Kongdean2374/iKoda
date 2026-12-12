@@ -69,6 +69,7 @@ final class EnhancementSpectrumAnalyzer {
         var upperHz: Double?
         var highShare: Float?
         var seed: Float = 0
+        var seedConcentration: Float = 0
         var lowerTarget: Float = 0
         var upperTarget: Float = 0
         var total: Float = 0
@@ -157,8 +158,12 @@ final class EnhancementSpectrumAnalyzer {
         if source.total > 0, source.seed > source.total * 0.015 {
             let lowerRatio = source.lowerTarget / max(source.seed, 0.000_001)
             let upperRatio = source.upperTarget / max(source.seed, 0.000_001)
-            weight = max(0.15, min(1, 1 - lowerRatio * 2.5))
-            cubic = max(0, min(0.32, 0.32 * (1 - upperRatio * 4)))
+            // Suppress synthetic highs for diffuse/noise-like seeds. The
+            // strongest three adjacent bins are a conservative tonal cue,
+            // not a claim that we have identified a codec or the original master.
+            let tonal = max(0, min(1, (source.seedConcentration - 0.045) / 0.20))
+            weight = max(0, min(1, 1 - lowerRatio * 2.5)) * tonal
+            cubic = max(0, min(0.32, 0.32 * (1 - upperRatio * 4))) * tonal
         }
         let floor = Float(length * length) * 0.000_000_001
         func delta(_ index: Int) -> Float? {
@@ -231,6 +236,16 @@ final class EnhancementSpectrumAnalyzer {
             peak = max(peak, energy)
             result.powers[bandForBin[i]] += energy
             if seedBins.contains(i) { result.seed += energy }
+        }
+        if result.seed > 0 {
+            var strongest: Float = 0
+            for i in seedBins {
+                var nearby = bins[i]
+                if seedBins.contains(i - 1) { nearby += bins[i - 1] }
+                if seedBins.contains(i + 1) { nearby += bins[i + 1] }
+                strongest = max(strongest, nearby)
+            }
+            result.seedConcentration = min(1, strongest / result.seed)
         }
         result.lowerTarget = result.powers[3]
         result.upperTarget = result.powers[4]
