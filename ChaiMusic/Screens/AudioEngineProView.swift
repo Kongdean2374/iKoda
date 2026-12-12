@@ -134,7 +134,7 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Emergency Audio Guard Status"), t.emergencyAttenuating.map {
                         $0 ? String(localized: "Emergency attenuation active") : String(localized: "Monitoring digital PCM")
                     }),
-                    row(String(localized: "Algorithmic Latency"), t.sampleRate == nil ? nil : "0 samples"),
+                    row(String(localized: "Algorithmic Latency"), t.algorithmicLatencyFrames.map { $0.formatted() + " samples" }),
                     row(String(localized: "Audio Meter Position"), String(localized: "Enhancement output, before EQ and transitions")),
                     row(String(localized: "Last playback error"), player.audioInformation.lastFailure?.message)
                 ]),
@@ -147,6 +147,11 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Analysis Time"), t.analysisMicroseconds.map { $0.formatted(.number.precision(.fractionLength(1))) + " µs" }),
                     row(String(localized: "Source RMS"), db(t.sourceRMS)),
                     row(String(localized: "Enhanced RMS"), db(t.outputRMS)),
+                    row(String(localized: "Source Momentary Loudness"), t.sourceMomentaryLUFS.map { $0.formatted(.number.precision(.fractionLength(1))) + " LUFS" }),
+                    row(String(localized: "Enhanced Momentary Loudness"), t.outputMomentaryLUFS.map { $0.formatted(.number.precision(.fractionLength(1))) + " LUFS" }),
+                    row(String(localized: "Estimated Post-Processing True Peak"), t.estimatedTruePeak.map { $0 > 0 ? (20 * log10($0)).formatted(.number.precision(.fractionLength(1))) + " dBTP" : "−∞ dBTP" }),
+                    row(String(localized: "Adaptive DSP Bands"), t.adaptiveBandCount?.formatted()),
+                    row(String(localized: "Spectral Resynthesis"), t.spectralResynthesisActive.map { $0 ? String(localized: "Active") : String(localized: "Inactive") }),
                     row(String(localized: "Sample Peak"), db(t.samplePeak)),
                     row(String(localized: "Limiter Gain"), db(t.limiterGain)),
                     row(String(localized: "Comparison Gain"), db(t.comparisonGain)),

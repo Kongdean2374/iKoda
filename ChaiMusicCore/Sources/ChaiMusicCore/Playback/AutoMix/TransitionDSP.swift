@@ -38,6 +38,9 @@ final class TransitionDSP: @unchecked Sendable {
     private var enhancement: AudioEnhancementProcessor?
     private var enhancementTiming = AudioEnhancementTiming()
     private var emergencyGuard = EmergencySignalGuard(rate: 44_100)
+    private var peakLimiter = IntersamplePeakLimiter(rate: 44_100)
+    private var peakLastEnd: Double?
+    private let peakReport = OSAllocatedUnfairLock(initialState: (peak: Optional<Float>.none, latency: 0))
     private let emergencyReport = OSAllocatedUnfairLock(initialState: (events: UInt64(0), attenuating: false, available: false))
     private var enhancementFormat = AudioEnhancementTelemetry(limit: .prepared)
     private let enhancementReport = OSAllocatedUnfairLock(initialState: (AudioEnhancementTelemetry(limit: .prepared), AudioEnhancementTiming()))
@@ -51,6 +54,9 @@ final class TransitionDSP: @unchecked Sendable {
             report.emergencyEvents = safety.events
             report.emergencyAttenuating = safety.attenuating
         }
+        let peak = peakReport.withLock { $0 }
+        report.estimatedTruePeak = peak.peak
+        report.algorithmicLatencyFrames = report.sampleRate == nil ? nil : peak.latency
         return report
     }
 
@@ -283,6 +289,8 @@ final class TransitionDSP: @unchecked Sendable {
             && format.mBitsPerChannel == 32
         let channels = Int(format.mChannelsPerFrame)
         emergencyGuard = EmergencySignalGuard(rate: sampleRate)
+        peakLimiter = IntersamplePeakLimiter(rate: sampleRate); peakLastEnd = nil
+        peakReport.withLock { $0 = (nil, 0) }
         emergencyReport.withLock { $0 = (0, false, false) }
         let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
         enhancementTiming = AudioEnhancementTiming()
@@ -311,6 +319,8 @@ final class TransitionDSP: @unchecked Sendable {
     func unprepare() {
         unregisterEqualizerRate()
         enhancement = nil
+        peakLimiter.reset(); peakLastEnd = nil
+        peakReport.withLock { $0 = (nil, 0) }
         emergencyReport.withLock { $0 = (0, false, false) }
         enhancementTiming = AudioEnhancementTiming()
         enhancementReport.withLock { $0 = (.init(limit: .prepared), enhancementTiming) }
@@ -402,8 +412,31 @@ final class TransitionDSP: @unchecked Sendable {
         if let pcm = emergencyPCM(buffers, frames: frames) {
             emergencyGuard.process(left: pcm.left, stride: pcm.stride, right: pcm.right, rightStride: pcm.rightStride, frames: frames)
             _ = emergencyReport.withLockIfAvailable { $0 = (emergencyGuard.events, emergencyGuard.isAttenuating, true) }
+            // Protect the actual post-EQ/transition PCM, without feeding the
+            // emergency detector attenuated peaks or replaying a held sample
+            // after it has tripped. Reset lookahead across item-time jumps.
+            let end = start + Double(frames) * step
+            if let last = peakLastEnd, abs(start - last) > max(0.002, 4 * step) { peakLimiter.reset() }
+            peakLastEnd = end
+            if emergencyGuard.isAttenuating {
+                peakLimiter.reset()
+                _ = peakReport.withLockIfAvailable { $0 = (nil, 0) }
+            } else {
+                let enabled = enhanced || protectsSound || active
+                peakLimiter.beginBlock()
+                for i in 0..<frames {
+                    let l = i * pcm.stride, r = i * pcm.rightStride
+                    let a = pcm.left[l], b = pcm.right?[r] ?? a
+                    let y = peakLimiter.run(a, b, enabled: enabled)
+                    pcm.left[l] = y[0]; pcm.right?[r] = y[1]
+                }
+                let latency = peakLimiter.latencyFrames
+                let value: Float? = latency > 0 ? peakLimiter.measuredPeak : nil
+                _ = peakReport.withLockIfAvailable { $0 = (value, latency) }
+            }
         } else {
             _ = emergencyReport.withLockIfAvailable { $0.available = false }
+            _ = peakReport.withLockIfAvailable { $0 = (nil, 0) }
         }
         // Meter the protected samples, not the pre-guard signal.
         peak = 0; sumSquares = 0

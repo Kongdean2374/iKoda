@@ -186,6 +186,70 @@ import Testing
         #expect(noise.repairWeight < tone.repairWeight)
     }
 
+    @Test func sixteenBandControlAndSpectralResynthesisAreCausalAndStereoLinked() throws {
+        var bank = AdaptiveSixteenBands(rate: 48_000, stereo: true)
+        let convolution = try #require(CausalSpectralReconstruction(rate: 48_000, stereo: true))
+        var shares = SIMD16<Float>.zero
+        shares[10] = 0.65; shares[9] = 0.05; shares[11] = 0.04; shares[4] = 0.26
+        bank.update(shares: shares, dynamics: 1, transient: 0.6, width: 0.04, correlation: -1, tonal: 0.1)
+        for _ in 0..<20 { convolution.update(shares: shares, tonal: 0.1, strength: 1) }
+        #expect(convolution.active)
+        var dry = 0.0, wet = 0.0, tail = 0.0
+        for i in 0..<48_000 {
+            let x = Float(0.25 * sin(2 * Double.pi * 3500 * Double(i) / 48_000))
+            let a = bank.run(x, -x)
+            let b = convolution.run(x, -x)
+            #expect(abs(a[0] + a[1]) < 0.000_01 && abs(b[0] + b[1]) < 0.000_01)
+            if i > 24_000 {
+                dry += Double(x*x)
+                let y = x + a[0] + b[0]
+                wet += Double(y*y)
+                tail += Double(b[0]*b[0])
+            }
+        }
+        #expect(tail > 0.000_01)
+        #expect(10 * log10(wet / dry) < -0.3)
+        convolution.reset(); bank.reset()
+        #expect(convolution.run(0, 0) == .zero && bank.run(0, 0) == .zero)
+    }
+
+    @Test func momentaryKWeightingReportsGainAndFourHundredMillisecondWindow() throws {
+        var a = MomentaryKWeighting(rate: 48_000, stereo: true)
+        var b = MomentaryKWeighting(rate: 48_000, stereo: true)
+        for i in 0..<48_000 {
+            let x = Float(0.2 * sin(2 * Double.pi * 1000 * Double(i) / 48_000))
+            a.run(x, x); b.run(x * 0.5, x * 0.5)
+            if i == 19_198 { #expect(a.lufs == nil) }
+        }
+        let dry = try #require(a.lufs), wet = try #require(b.lufs)
+        #expect(abs((dry - wet) - 6.0206) < 0.05)
+        #expect((-15...(-13)).contains(dry))
+        a.reset(); #expect(a.lufs == nil)
+    }
+
+    @Test func intersampleLookaheadLimitsPeaksAndBypassIsExact() {
+        var limiter = IntersamplePeakLimiter(rate: 48_000)
+        for i in 0..<256 {
+            let x = Float(i % 4) / 10
+            #expect(limiter.run(x, -x, enabled: false) == SIMD2(x, -x))
+        }
+        limiter.beginBlock()
+        var measured: Float = 0
+        for i in 0..<4_800 {
+            // fs/4, 45-degree phase: sample peaks are lower than the
+            // reconstructed sine's continuous peak.
+            let x = Float(1.16 * sin(Double.pi * Double(i) / 2 + Double.pi / 4))
+            let y = limiter.run(x, -x, enabled: true)
+            #expect(abs(y[0] + y[1]) < 0.000_01)
+            if i > 512 { measured = max(measured, abs(y[0])) }
+        }
+        #expect(limiter.latencyFrames == 16)
+        #expect(measured < 0.80)
+        #expect(limiter.measuredPeak < 1)
+        limiter.reset()
+        #expect(limiter.latencyFrames == 0)
+    }
+
     @Test func silentMonoAndStereoStaySilent() throws {
         let silence = [Float](repeating: 0, count: 16_384)
         for mode in AudioEnhancementMode.allCases {

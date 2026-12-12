@@ -58,6 +58,8 @@ final class EnhancementSpectrumAnalyzer {
         var outputUpperHz: Double?
         var sourceHighShare: Float?
         var sourceSeedShare: Float?
+        var bandShares: SIMD16<Float>
+        var tonalConcentration: Float
         var bandDelta: AudioBandEnergyDelta
         var outputHighShare: Float?
         var repairWeight: Float
@@ -74,6 +76,7 @@ final class EnhancementSpectrumAnalyzer {
         var upperTarget: Float = 0
         var total: Float = 0
         var powers = SIMD8<Float>(repeating: 0)
+        var detailed = SIMD16<Float>.zero
     }
 
     let length: Int
@@ -83,6 +86,7 @@ final class EnhancementSpectrumAnalyzer {
     private let setup: FFTSetup
     private let window: [Float]
     private let bandForBin: [Int]
+    private let detailedBandForBin: [Int]
     private let seedBins: Range<Int>
     private var sourceLeft: [Float]
     private var sourceRight: [Float]
@@ -118,6 +122,7 @@ final class EnhancementSpectrumAnalyzer {
             default: return 5
             }
         }
+        detailedBandForBin = (0...size / 2).map { AdaptiveSixteenBands.band(for: Double($0) * binHz) }
         seedBins = Int(ceil(2000 / binHz))..<(Int(floor(4500 / binHz)) + 1)
         sourceLeft = .init(repeating: 0, count: size)
         sourceRight = .init(repeating: 0, count: size)
@@ -175,6 +180,8 @@ final class EnhancementSpectrumAnalyzer {
         return Measurement(sourceUpperHz: source.upperHz, outputUpperHz: output.upperHz,
                            sourceHighShare: source.highShare,
                            sourceSeedShare: source.total > 0 ? source.seed / source.total : nil,
+                           bandShares: source.total > 0 ? source.detailed / source.total : .zero,
+                           tonalConcentration: source.seedConcentration,
                            bandDelta: bands, outputHighShare: output.highShare,
                            repairWeight: weight, cubicMix: cubic,
                            elapsedMicroseconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1000)
@@ -235,6 +242,7 @@ final class EnhancementSpectrumAnalyzer {
             result.total += energy
             peak = max(peak, energy)
             result.powers[bandForBin[i]] += energy
+            result.detailed[detailedBandForBin[i]] += energy
             if seedBins.contains(i) { result.seed += energy }
         }
         if result.seed > 0 {
