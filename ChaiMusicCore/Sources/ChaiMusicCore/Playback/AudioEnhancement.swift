@@ -361,9 +361,11 @@ struct AudioEnhancementProcessor {
     let channels: Int
     let source: AudioEnhancementSource
     private var left, right: Channel
+    private var refinement: AdaptiveBandRefinement
+    private var refining = false
     private let spectrum: EnhancementSpectrumAnalyzer?
     private var spectrumActive = false
-    private var spectralGuide: Float = 1
+    private var spectralGuide: Float = 0
     private var evidenceStatus: HarmonicProcessingStatus = .waiting
     private var spectralCubicTarget: Float = 0
     private var spectralCubicMix: Float = 0
@@ -403,6 +405,7 @@ struct AudioEnhancementProcessor {
         self.source = source
         left = Channel(rate: rate)
         right = Channel(rate: rate)
+        refinement = AdaptiveBandRefinement(rate: rate, stereo: channels == 2)
         spectrum = EnhancementSpectrumAnalyzer(rate: rate, stereo: channels == 2)
         func coefficient(_ time: Double) -> Float { Float(1 - exp(-1 / (rate * time))) }
         wetCoefficient = coefficient(0.008)
@@ -455,6 +458,8 @@ struct AudioEnhancementProcessor {
         let advanced = workingMode.rank >= 3
         let oversampling = precision ? 4 : advanced ? 2 : 1
         if !advanced && spectrumActive { clearSpectrum() }
+        let refine = advanced && (settings.dynamics > 0 || settings.bass > 0)
+        if refining != refine { refinement.reset(); refining = refine }
         var usedOversampling: Int? = nil
         let analysisInterval = max(1, Int(rate / max(1, workingMode.analysisHz)))
         let bassCeiling = max(0, 6 - configuration.legacyBassDB)
@@ -525,8 +530,13 @@ struct AudioEnhancementProcessor {
             }
             let coefficients = SIMD4(bassGain + bassPunch, bodyGain, presenceGain, 0)
             let l = leftBands * coefficients, r = rightBands * coefficients
-            let rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side
-            let rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side
+            // Share the existing bass headroom and RMS/limiter stage; no new
+            // unconditional gain or playback delay. The extra bands operate on
+            // residuals, so the base signal and crossover phase stay intact.
+            let correction = refine ? refinement.run(a, b, dynamics: settings.dynamics,
+                transient: settings.transient, bassRoom: max(0, baseBass - bassGain - bassPunch)) : SIMD2<Float>.zero
+            let rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0]
+            let rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1]
             match += (desiredMatch - match) * dynamicsCoefficient
             let candidatePeak = max(abs(rawL * match), abs(rawR * match))
             let needed: Float = min(1, 0.90 / max(0.90, candidatePeak))
@@ -582,7 +592,7 @@ struct AudioEnhancementProcessor {
 
     private mutating func clearSpectrum() {
         spectrum?.reset(); spectrumActive = false
-        spectralGuide = 1; spectralCubicTarget = 0; spectralCubicMix = 0
+        spectralGuide = 0; spectralCubicTarget = 0; spectralCubicMix = 0
         telemetry.bandwidthHz = nil; telemetry.enhancedBandwidthHz = nil
         telemetry.sourceHighBandShare = nil; telemetry.enhancedHighBandShare = nil
         telemetry.spectralRepairWeight = nil; telemetry.spectralWindowFrames = nil
@@ -594,6 +604,7 @@ struct AudioEnhancementProcessor {
     private mutating func reset(revision: UInt64) {
         clearSpectrum()
         left.reset(); right.reset()
+        refinement.reset(); refining = false
         stats = Statistics()
         wet = 0; match = 1; desiredMatch = 1; limiter = 1; fast = 0; slow = 0
         bassGain = 0; bodyGain = 0; presenceGain = 0; detailGain = 0; widthGain = 0
@@ -635,8 +646,10 @@ struct AudioEnhancementProcessor {
         // that the occupied upper frequency is the codec's exact cutoff.
         let legacyEvidence = presenceRatio > 0.035 && highRatio < 0.012 && highRatio > 0.000_004
         let spectralEvidence = (telemetry.spectralSeedShare ?? 0) > 0.06
-            && (telemetry.sourceHighBandShare ?? 1) < 0.035 && spectralGuide > 0.65
-        let hasEvidence = legacyEvidence || spectralEvidence
+            && (telemetry.sourceHighBandShare ?? 1) < 0.035 && spectralGuide > 0.35
+        // Require actual spectral evidence, including the tonal concentration
+        // check, instead of letting a broadband filter ratio alone synthesize highs.
+        let hasEvidence = spectralGuide > 0.15 && (legacyEvidence || spectralEvidence)
         let confidence: Float = allowDetail && phaseCompatible && rms > 0.015 && hasEvidence ? 1 : 0
         telemetry.confidence = allowDetail
             ? telemetry.confidence + (confidence - telemetry.confidence) * smoothing(0.065) : 0
