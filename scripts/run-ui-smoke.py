@@ -136,6 +136,9 @@ def main() -> int:
                      "-destination-timeout", "120", "-derivedDataPath", "build-ui-smoke",
                      "-resultBundlePath", str(bundle), "-parallel-testing-enabled", "NO",
                      "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY="]
+        if focus == "background":
+            # Keep the DEBUG fixture and exercise DSP with release optimization.
+            arguments.append("SWIFT_OPTIMIZATION_LEVEL=-O")
         tests = {"immersive": IMMERSIVE_TESTS, "background": BACKGROUND_TESTS}.get(focus, ())
         arguments.extend(f"-only-testing:ChaiMusicUITests/ChaiMusicComponentSmokeTests/{test}" for test in tests)
         print(f"Testing on {device['name']} ({device['runtime']})", flush=True)

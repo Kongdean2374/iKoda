@@ -247,17 +247,23 @@ struct AudioEnhancementTiming: Sendable {
         if mode == .maximum { maximumModeFrames &+= UInt64(frames) }
         sum += microseconds
         max = Swift.max(max, microseconds)
-        if Double(nanoseconds) > Double(frames) / rate * 250_000_000 {
-            overloads &+= 1
-            consecutive = Swift.min(3, consecutive + 1)
-            if consecutive >= 3, mode != .original {
-                reducedTo = mode == .light ? .original : .light
-                reducedUntil = now &+ 15_000_000_000
-                consecutive = 0
-            }
-        } else {
+        let blockTime = Double(frames) / rate * 1_000_000_000
+        if Double(nanoseconds) > blockTime * 0.25 { overloads &+= 1 }
+        // Log early headroom misses. Lower processing only for sustained
+        // pressure that also leaves too little time for the rest of the tap.
+        guard Double(nanoseconds) > blockTime * 0.5, mode != .original else {
             consecutive = 0
+            return
         }
+        consecutive += 1
+        guard consecutive >= 3 else { return }
+        reducedTo = switch mode {
+        case .maximum: .high
+        case .high, .balanced: .light
+        case .light, .original: .original
+        }
+        reducedUntil = now &+ 15_000_000_000
+        consecutive = 0
     }
 
     func summarize(_ telemetry: inout AudioEnhancementTelemetry) {

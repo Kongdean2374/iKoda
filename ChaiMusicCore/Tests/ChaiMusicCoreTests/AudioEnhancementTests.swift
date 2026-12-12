@@ -168,12 +168,24 @@ import Testing
         timing.record(nanoseconds: 7_000_000, frames: 256, rate: 48_000, now: 2)
         #expect(timing.reducedUntil == 0)
         timing.record(nanoseconds: 8_000_000, frames: 256, rate: 48_000, now: 3)
-        #expect(timing.reducedUntil == 15_000_000_003)
+        #expect(timing.reducedUntil == 15_000_000_003 && timing.reducedTo == .high)
         var report = AudioEnhancementTelemetry()
         timing.summarize(&report)
         #expect(report.measuredBlocks == 3 && report.overloads == 3)
         #expect(report.averageMicroseconds == 7_000)
         #expect(report.p99Microseconds == 8_000)
+    }
+
+    @Test func earlyHeadroomMissesDoNotRepeatedlyDropTheFullMode() {
+        var timing = AudioEnhancementTiming()
+        for tick in 1...8 {
+            timing.record(nanoseconds: 2_000_000, frames: 256, rate: 48_000, now: UInt64(tick))
+        }
+        var report = AudioEnhancementTelemetry()
+        timing.summarize(&report)
+        #expect(report.overloads == 8)
+        #expect(report.maximumModeFrames == 8 * 256)
+        #expect(timing.reducedUntil == 0)
     }
 
     @Test func resourceBudgetKeepsTheRequestedSettingsAndHonorsSystemLimits() {

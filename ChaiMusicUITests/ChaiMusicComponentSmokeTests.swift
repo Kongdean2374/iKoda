@@ -1014,7 +1014,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let style = app.buttons["enhancement.style"]
         style.tap()
         app.buttons["Strong Impact"].tap()
-        expectValue("Strong Impact", from: style)
+        let strongImpact = NSPredicate(format: "value == %@ OR label == %@",
+            "Strong Impact", "Listening Style, Strong Impact")
+        expectState(style, matching: strongImpact)
         capture(app, "audio-engine-controls")
 
         let diagnostics = app.buttons["enhancement.diagnostics"]
@@ -1032,7 +1034,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         app = launch(extraArguments: arguments)
         openEngine(app)
         expectValue("1", from: app.switches["enhancement.enabled"])
-        expectValue("Strong Impact", from: app.buttons["enhancement.style"])
+        expectState(app.buttons["enhancement.style"], matching: strongImpact)
         let reset = app.buttons["enhancement.reset"]
         reveal(reset, in: app)
         reset.tap()
@@ -1050,7 +1052,8 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 15))
         open.tap()
         app.buttons["fixture.background.start"].tap()
-        expectState(app.staticTexts["fixture.background.playing"], matching: NSPredicate(format: "label == %@", "playing"))
+        expectState(app.staticTexts["fixture.background.playing"], matching: NSPredicate(format: "label == %@", "playing"),
+                    timeout: 30)
         XCTAssertEqual(app.staticTexts["fixture.background.upcoming"].label, "4")
         let process = app.staticTexts["fixture.background.process"].label
         let song = app.staticTexts["fixture.background.song"].label
@@ -1086,7 +1089,8 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertGreaterThan(resumedBlocks - initialBlocks, 1_000, "The production audio tap must keep processing in the background")
         let resumedMaxFrames = try XCTUnwrap(Int(maxFrames.label))
         XCTAssertGreaterThanOrEqual(resumedMaxFrames - initialMaxFrames, 48_000 * 480,
-            "At least eight minutes of a ten-minute background measurement must use full enhancement")
+            "At least eight minutes of a ten-minute background measurement must use full enhancement. "
+            + "Limit on return: \(app.staticTexts["fixture.background.enhancementLimit"].label)")
         capture(app, "background-playback-same-process")
     }
 

@@ -479,6 +479,8 @@ struct ChaiMusicUITestFixture: View {
                     .accessibilityIdentifier("fixture.background.enhancementMode")
                 Text(verbatim: String(audio.maximumModeFrames))
                     .accessibilityIdentifier("fixture.background.maximumFrames")
+                Text(verbatim: audio.limit?.rawValue ?? "unrestricted")
+                    .accessibilityIdentifier("fixture.background.enhancementLimit")
             }
         }
         .navigationTitle("Background Playback")
