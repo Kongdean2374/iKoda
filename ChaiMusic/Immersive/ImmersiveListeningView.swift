@@ -117,7 +117,7 @@ struct ImmersiveListeningView: View {
                     settingsStage(size: geometry.size, wide: wide)
                 } else {
                     playerStage(wide: wide)
-                    if lock.isLocked { lockOverlay }
+                    if lock.isLocked { lockOverlay.zIndex(1) }
                 }
             }
             .onChange(of: wide, initial: true) { _, _ in
@@ -330,16 +330,16 @@ struct ImmersiveListeningView: View {
 
     private var lockOverlay: some View {
         ZStack(alignment: .topTrailing) {
-            Color.clear
-                .contentShape(Rectangle())
-                .ignoresSafeArea()
-                .onTapGesture { revealLock() }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Show Unlock Button")
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction { revealLock() }
-                .accessibilityHidden(lock.revealUntil != nil)
-                .accessibilityIdentifier("immersive.lock.shield")
+            Button(action: revealLock) {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .ignoresSafeArea()
+            .accessibilityLabel("Show Unlock Button")
+            .accessibilityHidden(lock.revealUntil != nil)
+            .accessibilityIdentifier("immersive.lock.shield")
             if lock.revealUntil != nil {
                 Button {
                     if lock.unlock(at: .now) {

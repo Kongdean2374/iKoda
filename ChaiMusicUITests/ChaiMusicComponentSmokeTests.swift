@@ -957,8 +957,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let entry = app.buttons["Immersive Listening"]
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         entry.tap()
-        let landscapeSong = app.staticTexts.matching(identifier: "immersive.song.landscape").firstMatch
+        let landscapeSong = control("immersive.song.landscape", in: app)
         XCTAssertTrue(landscapeSong.waitForExistence(timeout: 10), "The player must actually use its landscape layout")
+        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
         XCUIDevice.shared.orientation = .landscapeLeft
         let lock = app.buttons["immersive.lock.lock"]
         let unlock = app.buttons["immersive.lock.unlock"]
@@ -977,7 +978,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
         // This is the former lock's position. The first touch may reveal the
         // button but must not unlock, pause, or activate another control.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        let shield = app.buttons["immersive.lock.shield"]
+        XCTAssertTrue(shield.isHittable)
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
         XCTAssertTrue(unlock.waitForExistence(timeout: 4))
         XCTAssertFalse(transport.exists)
         unlock.tap()
@@ -1210,7 +1213,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
             // Capturing the frame may straddle the real five-second lock
             // deadline. Expire it first, then use a fresh reveal and tap.
             XCTAssertTrue(unlock.waitForNonExistence(timeout: 8))
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            let shield = app.buttons["immersive.lock.shield"]
+            XCTAssertTrue(shield.isHittable)
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             XCTAssertTrue(unlock.waitForExistence(timeout: 4))
             unlock.tap()
             XCTAssertTrue(settings.waitForExistence(timeout: 4))
@@ -1312,15 +1317,27 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let firstBefore = first.frame
         let secondBefore = second.frame
         XCTAssertGreaterThan(firstBefore.height, 0)
+        XCTAssertTrue(first.label.contains("我們在海邊"), "The first timed row must include the long translated line")
         cue.tap()
         XCTAssertTrue(second.waitForExistence(timeout: 5))
         let moved = NSPredicate { _, _ in second.frame.midY < secondBefore.midY - 4 }
         let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: nil)], timeout: 5)
         XCTAssertEqual(result, .completed, "The same second row must move vertically toward the focus")
+        let samples = app.staticTexts["immersive.test.intermediateScrollFrames"]
+        expectState(samples, matching: NSPredicate { element, _ in
+            guard let sampleCount = (element as? XCUIElement).flatMap({ Int($0.label) }) else { return false }
+            return sampleCount >= 2
+        }, because: "A nearby cue must produce intermediate scroll positions")
         XCTAssertEqual(second.frame.height, secondBefore.height, accuracy: 2, "A row's layout must not change when it becomes active")
         if first.exists && first.frame.height > 0 {
             XCTAssertEqual(first.frame.height, firstBefore.height, accuracy: 2)
         }
+        let lyrics = control("immersive.region.lyrics", in: app)
+        lyrics.swipeDown()
+        let follow = app.buttons["immersive.timed.follow"]
+        XCTAssertTrue(follow.waitForExistence(timeout: 5), "Manual scrolling must suspend timed follow")
+        follow.tap()
+        XCTAssertTrue(follow.waitForNonExistence(timeout: 5))
     }
 
     @MainActor

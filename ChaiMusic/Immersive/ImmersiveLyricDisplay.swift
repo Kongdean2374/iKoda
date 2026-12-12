@@ -21,6 +21,11 @@ struct ImmersiveLyricDisplay: View {
     @State private var importedIdentity: LyricsCandidate.Identity?
     @State private var chineseRows: [Int: LyricLine] = [:]
     @State private var chineseIdentity: LyricsCandidate.Identity?
+    #if DEBUG
+    @State private var testScrollOffset: CGFloat?
+    @State private var testFollowOffsets: [CGFloat] = []
+    private let testsTimedScroll = ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestTimedScroll")
+    #endif
 
     private var versions: LyricsVersions { app.lyricsTranslation.versions }
     private var candidate: LyricsCandidate? {
@@ -266,6 +271,22 @@ struct ImmersiveLyricDisplay: View {
                 .contentMargins(.bottom, max(0, (size.height - max(pitch, syncedLastHeight)) / 2), for: .scrollContent)
                 .scrollIndicators(.hidden)
                 .scrollDisabled(!profile.manualScroll)
+                #if DEBUG
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, position in
+                    guard testsTimedScroll else { return }
+                    testScrollOffset = position
+                    if let last = testFollowOffsets.last, abs(last - position) >= 1, testFollowOffsets.count < 64 {
+                        testFollowOffsets.append(position)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if testsTimedScroll {
+                        Text(max(0, testFollowOffsets.count - 2).formatted()).font(.caption2)
+                            .accessibilityIdentifier("immersive.test.intermediateScrollFrames")
+                            .allowsHitTesting(false)
+                    }
+                }
+                #endif
                 .onScrollPhaseChange { _, next in
                     lyricsScrolling = next == .interacting || next == .decelerating
                     if profile.manualScroll, next == .interacting { follows = false }
@@ -276,6 +297,9 @@ struct ImmersiveLyricDisplay: View {
                     // than replacing a three-line window. Large seeks and initial
                     // positioning do not animate through unrelated lyrics.
                     let nearby = old.map { $0 != value && abs($0 - value) <= 4 } ?? false
+                    #if DEBUG
+                    if testsTimedScroll, nearby { testFollowOffsets = testScrollOffset.map { [$0] } ?? [] }
+                    #endif
                     withAnimation(style.motion && nearby ? .easeInOut(duration: 0.38) : nil) {
                         scroll.scrollTo(value, anchor: .center)
                     }

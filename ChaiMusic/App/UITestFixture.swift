@@ -290,6 +290,14 @@ struct ChaiMusicUITestFixture: View {
             app.settings.immersive[.spectrum].bands = 0
             demoAudio = try? await Task.detached(priority: .utility) { try Self.makeUITestWave(tone: true, wideband: true) }.value
         }
+        if ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestTimedScroll") {
+            app.settings.lyricsMotion = true
+            app.settings.immersive.last = .theater
+            app.settings.immersive[.theater].manualScroll = true
+            app.settings.immersive[.theater].spectrumEnabled = false
+            app.settings.immersive[.theater].translation = true
+            app.lyricsTranslation.versions.installUITestVersions(for: first, playable: true, longLine: true, duet: true)
+        }
         let plainReadingArgument = "-ChaiMusicUITestPlainReading="
         if let argument = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix(plainReadingArgument) }),
            let lineCount = Int(argument.dropFirst(plainReadingArgument.count)), (1...100).contains(lineCount) {
@@ -304,8 +312,9 @@ struct ChaiMusicUITestFixture: View {
         if ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestImmersiveLock") {
             // Exercise the lock's five-second timer independently of the
             // optional timer for hiding unlocked transport controls.
-            let style = app.settings.immersive.last
-            app.settings.immersive[style].autoHide = 0
+            app.settings.immersive.last = .theater
+            app.settings.immersive[.theater].showsSong = true
+            app.settings.immersive[.theater].autoHide = 0
         }
         if ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestAdvancedLyrics") {
             app.lyricsTranslation.versions.installUITestVersions(for: first)

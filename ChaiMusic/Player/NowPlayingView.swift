@@ -60,7 +60,7 @@ struct NowPlayingView: View {
 
     private func updateRotationWindow(_ window: UIWindow?) {
         // The presenting view's probe may detach behind a full-screen cover.
-        if window == nil, immersive != nil || dismissingImmersive { return }
+        if window == nil, immersive != nil || dismissingImmersive || enteringImmersive != nil { return }
         rotationWindow = window
         updateRotationPolicy()
     }
@@ -80,16 +80,13 @@ struct NowPlayingView: View {
         let request = UUID()
         enteringImmersive = request
         updateRotationPolicy()
-        if !scene.effectiveGeometry.interfaceOrientation.isLandscape {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in
-                Task { @MainActor in
-                    guard enteringImmersive == request else { return }
-                    cancelImmersiveEntry(showError: entry == .manual)
-                }
-            }
-        }
         rotationTask = Task { @MainActor in
+            // A menu can still be dismissing when its action updates the supported mask.
+            // Let UIKit apply it before asking the scene to rotate.
+            await Task.yield()
             let deadline = ContinuousClock.now + .seconds(2)
+            var nextRequest = ContinuousClock.now
+            var remainingRequests = 2
             while !Task.isCancelled, enteringImmersive == request, scenePhase == .active {
                 if scene.effectiveGeometry.interfaceOrientation.isLandscape, landscape,
                    let window = rotationWindow, window.windowScene === scene,
@@ -100,7 +97,13 @@ struct NowPlayingView: View {
                     updateRotationPolicy()
                     return
                 }
-                guard ContinuousClock.now < deadline else { break }
+                let now = ContinuousClock.now
+                guard now < deadline else { break }
+                if !scene.effectiveGeometry.interfaceOrientation.isLandscape, now >= nextRequest, remainingRequests > 0 {
+                    remainingRequests -= 1
+                    nextRequest = now + .milliseconds(400)
+                    scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscape)) { _ in }
+                }
                 do { try await Task.sleep(for: .milliseconds(30)) } catch { return }
             }
             if enteringImmersive == request { cancelImmersiveEntry(showError: entry == .manual && scenePhase == .active) }
