@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import ChaiMusicCore
 
@@ -246,10 +247,35 @@ import Testing
 
     @Test func aProviderThatNeverStartsIsNotReportedAsANetworkTimeout() async {
         let song = Song(id: "fixture", title: "Paper Lantern", artistLine: "Fixture Artist")
+        let start = ContinuousClock.now
+        let cutoff = start + .seconds(1)
+        let clockState = OSAllocatedUnfairLock(initialState: (now: start, requests: 0))
+        let (signals, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let deadlineReached = Task {
+            for await _ in signals { break }
+        }
+        // An admission regression must fail the request-count assertion, not hang this test.
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            clockState.withLock { $0.now = cutoff }
+            signal.yield(())
+        }
+        defer { watchdog.cancel(); signal.finish() }
+        let clock = LyricsClient.CandidateClock(now: { clockState.withLock { $0.now } }, sleep: { _ in
+            await deadlineReached.value
+            try Task.checkCancellation()
+        })
         let client = LyricsClient(transport: { _ in
-            try await Task.sleep(for: .seconds(5))
+            let full = clockState.withLock { state in
+                state.requests += 1
+                if state.requests != 4 { return false }
+                state.now = cutoff
+                return true
+            }
+            if full { signal.yield(()) }
+            try await Task.sleep(for: .seconds(10))
             throw URLError(.cancelled)
-        }, deadline: .milliseconds(90))
+        }, deadline: .seconds(1), candidateClock: clock)
         var terminal: [String: LyricsSourceResult] = [:]
         for await event in client.candidateResults(for: song, sources: LyricsSource.allCases, customSources: []) {
             terminal[event.source] = event
@@ -257,6 +283,11 @@ import Testing
         let queued = terminal[LyricsSource.lyricsOVH.rawValue]
         #expect(queued?.state == .queueExpired)
         #expect(queued?.diagnostics?.startedAt == nil)
+        #expect(clockState.withLock { $0.requests } == 4)
+        for source in LyricsSource.allCases.prefix(4) {
+            #expect(terminal[source.rawValue]?.state == .budgetExhausted)
+            #expect(terminal[source.rawValue]?.diagnostics?.startedAt != nil)
+        }
         #expect(terminal.values.allSatisfy { $0.state != .timedOut && $0.state != .empty })
     }
 }

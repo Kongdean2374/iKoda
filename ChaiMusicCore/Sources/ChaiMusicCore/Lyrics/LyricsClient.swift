@@ -13,9 +13,18 @@ public struct LyricsClient: Sendable {
     private let transport: Transport?
     private let cache: LyricsCache
     private let deadline: Duration
+    private let candidateClock: CandidateClock
     private let gate: LyricsRequestGate
     private static let sharedGate = LyricsRequestGate()
     private static let sharedCache = LyricsCache()
+    private static let minimumRequestBudget: Duration = .milliseconds(50)
+
+    struct CandidateClock: Sendable {
+        var now: @Sendable () -> ContinuousClock.Instant = { .now }
+        var sleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+            try await Task.sleep(until: $0, clock: .continuous)
+        }
+    }
 
     private static let youLyPlusMirrors = [
         "https://lyricsplus.binimum.org/",
@@ -36,16 +45,18 @@ public struct LyricsClient: Sendable {
         transport = nil
         cache = Self.sharedCache
         deadline = .seconds(16)
+        candidateClock = .init()
         gate = Self.sharedGate
     }
 
     /// A local transport seam keeps provider, cancellation and cache tests independent
     /// of the public services and of other LyricsClient instances.
-    init(transport: @escaping Transport, deadline: Duration = .seconds(12)) {
+    init(transport: @escaping Transport, deadline: Duration = .seconds(12), candidateClock: CandidateClock = .init()) {
         session = .shared
         self.transport = transport
         cache = LyricsCache()
         self.deadline = deadline
+        self.candidateClock = candidateClock
         gate = LyricsRequestGate()
     }
 
@@ -437,7 +448,7 @@ extension LyricsClient {
                 defer { continuation.finish() }
                 guard !providers.isEmpty, !lookup.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                 let progress = CandidateProgress()
-                let cutoff = ContinuousClock.now.advanced(by: deadline)
+                let cutoff = candidateClock.now() + deadline
                 for provider in providers { continuation.yield(provider.result(.queued)) }
                 await withTaskGroup(of: LyricsSourceResult?.self) { group in
                     var pending = Set(providers.map(\.id))
@@ -447,7 +458,7 @@ extension LyricsClient {
                             cutoff: cutoff, progress: progress, stream: continuation) }
                     }
                     var remaining = providers.dropFirst(width).makeIterator()
-                    group.addTask { try? await Task.sleep(until: cutoff, clock: .continuous); return nil }
+                    group.addTask { try? await candidateClock.sleep(cutoff); return nil }
                     while let result = await group.next() {
                         guard !Task.isCancelled else { break }
                         guard let result else {
@@ -459,7 +470,8 @@ extension LyricsClient {
                         pending.remove(result.source)
                         continuation.yield(result)
                         if pending.isEmpty { break }
-                        if let next = remaining.next() {
+                        if candidateClock.now().duration(to: cutoff) > Self.minimumRequestBudget,
+                           let next = remaining.next() {
                             group.addTask { await boundedCandidateResult(for: song, lookup: lookup, provider: next,
                                 cutoff: cutoff, progress: progress, stream: continuation) }
                         }
@@ -474,6 +486,14 @@ extension LyricsClient {
     private actor CandidateProgress {
         private var latest: [String: LyricsSourceResult] = [:]
         private var closed: Set<String> = []
+
+        func begin(_ event: LyricsSourceResult, limit: ContinuousClock.Instant, clock: CandidateClock,
+                   stream: AsyncStream<LyricsSourceResult>.Continuation) -> Bool {
+            guard !Task.isCancelled, !closed.contains(event.source),
+                  clock.now().duration(to: limit) > LyricsClient.minimumRequestBudget else { return false }
+            record(event, publish: true, stream: stream)
+            return true
+        }
 
         func record(_ event: LyricsSourceResult, publish: Bool, stream: AsyncStream<LyricsSourceResult>.Continuation) {
             guard !closed.contains(event.source) else { return }
@@ -494,22 +514,19 @@ extension LyricsClient {
     private func boundedCandidateResult(for song: Song, lookup: LyricsSearch, provider: CandidateProvider,
                                         cutoff: ContinuousClock.Instant, progress: CandidateProgress,
                                         stream: AsyncStream<LyricsSourceResult>.Continuation) async -> LyricsSourceResult {
-        let limit = min(cutoff, .now.advanced(by: .seconds(8)))
-        guard limit > .now else { return await progress.exhausted(provider) }
-        return await withTaskGroup(of: LyricsSourceResult.self) { group in
+        let limit = min(cutoff, candidateClock.now() + .seconds(8))
+        return await withTaskGroup(of: LyricsSourceResult?.self) { group in
             group.addTask {
-                await candidateResult(for: song, lookup: lookup, provider: provider, limit: limit) { event, publish in
-                    guard !Task.isCancelled else { return }
-                    await progress.record(event, publish: publish, stream: stream)
-                }
+                await candidateResult(for: song, lookup: lookup, provider: provider, limit: limit,
+                                      progress: progress, stream: stream)
             }
             group.addTask {
-                try? await Task.sleep(until: limit, clock: .continuous)
+                do { try await candidateClock.sleep(limit) } catch { return nil }
                 return await progress.exhausted(provider)
             }
-            let result = await group.next() ?? provider.result(.cancelled)
+            let winner = await group.next()
             group.cancelAll()
-            return result
+            return winner.flatMap { $0 } ?? provider.result(.cancelled)
         }
     }
 
@@ -538,7 +555,8 @@ extension LyricsClient {
 
     private func candidateResult(for song: Song, lookup: LyricsSearch, provider: CandidateProvider,
                                  limit: ContinuousClock.Instant,
-                                 emit: @escaping @Sendable (LyricsSourceResult, Bool) async -> Void) async -> LyricsSourceResult {
+                                 progress: CandidateProgress,
+                                 stream: AsyncStream<LyricsSourceResult>.Continuation) async -> LyricsSourceResult {
         let query = lookup.query
         let fallback = Self.fallbackQuery(query)
         let initial = Self.youLyParameters(query)
@@ -551,12 +569,14 @@ extension LyricsClient {
             .init(source: provider.id, name: provider.name, state: state, candidates: answers, retryAt: retryAt,
                   diagnostics: diagnostics)
         }
-        await emit(event(.searching), true)
+        guard await progress.begin(event(.searching), limit: limit, clock: candidateClock, stream: stream) else {
+            return await progress.exhausted(provider)
+        }
         func read(_ base: String, _ parameters: [String: String] = [:], upstream: String? = nil,
                   variant: LyricsQuery? = nil, fallback: Bool = false,
                   decode: (Data) throws -> [CandidatePayload]) async {
             guard !Task.isCancelled, retryAt == nil else { return }
-            let remaining = ContinuousClock.now.duration(to: limit).components
+            let remaining = candidateClock.now().duration(to: limit).components
             let timeout = min(3.5, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
             guard timeout > 0.05 else { status = .budgetExhausted; return }
             guard diagnostics.attempts < 6 else { return }
@@ -566,7 +586,7 @@ extension LyricsClient {
             if diagnostics.queries?.contains(requested) != true {
                 diagnostics.queries = (diagnostics.queries ?? []) + [requested]
             }
-            await emit(event(answers.isEmpty ? .searching : .found), false)
+            await progress.record(event(answers.isEmpty ? .searching : .found), publish: false, stream: stream)
             do {
                 let raw = try await fetchCandidate(base, parameters, source: provider.id, timeout: timeout)
                 let payloads = try decode(raw)
@@ -581,7 +601,9 @@ extension LyricsClient {
                         answers[index] = candidate.retainingTranslations(from: answers[index])
                     } else { answers.append(candidate) }
                 }
-                if !Task.isCancelled, answers.count > before { await emit(event(.found), true) }
+                if !Task.isCancelled, answers.count > before {
+                    await progress.record(event(.found), publish: true, stream: stream)
+                }
             } catch is CancellationError {
                 status = .cancelled
             } catch CandidateFetchError.empty(let code) {
