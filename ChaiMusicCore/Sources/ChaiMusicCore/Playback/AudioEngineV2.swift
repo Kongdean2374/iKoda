@@ -333,6 +333,7 @@ struct IntersamplePeakLimiter {
         }
     }
     private let coefficients: [SIMD16<Float>]
+    private let transitionCeiling: Float
     private let release: Float
     private var input = History(), output = History()
     private var gain: Float = 1
@@ -357,6 +358,11 @@ struct IntersamplePeakLimiter {
             }
             return c / Float(sum)
         }
+        transitionCeiling = 0.86 / coefficients.reduce(Float(1)) { maximum, c in
+            var sum: Float = 0
+            for k in 0..<12 { sum += abs(c[k]) }
+            return max(maximum, sum)
+        }
     }
     mutating func reset() {
         input = History(); output = History(); gain = 1; hold = 0
@@ -379,7 +385,13 @@ struct IntersamplePeakLimiter {
         let dry = SIMD2(a,b)
         let delayed = input.at(Self.latency)
         let wet = dry + (delayed - dry) * mix
-        let result = wet * (enabled ? gain : 1 - mix * (1 - gain))
+        var result = wet * (enabled ? gain : 1 - mix * (1 - gain))
+        // The changing phase during the latency crossfade invalidates the
+        // input-only peak estimate. Bound the linked output conservatively.
+        if mix < 1 && mix > 0 {
+            let amplitude = max(abs(result[0]), abs(result[1]))
+            result *= min(1, transitionCeiling / max(0.000_001, amplitude))
+        }
         output.push(result[0], result[1])
         measuredPeak = max(measuredPeak, output.peak(coefficients))
         return result
