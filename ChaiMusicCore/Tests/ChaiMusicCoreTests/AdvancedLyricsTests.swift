@@ -192,17 +192,36 @@ import Testing
 
     @Test func deadlineDistinguishesTimeoutFromNotFound() async {
         let track = Song(id: "fixture", title: "By the Sea", artistLine: "Fixture Artist")
-        let client = LyricsClient(transport: { _ in
-            try await Task.sleep(for: .seconds(5))
-            throw URLError(.cancelled)
-        }, deadline: .milliseconds(30))
-        var results: [LyricsSourceResult.State] = []
-        for await result in client.candidateResults(for: track, sources: [.lyricsOVH], customSources: []) {
-            results.append(result.state)
+        let start = ContinuousClock.now
+        let cutoff = start + .seconds(1)
+        let time = OSAllocatedUnfairLock(initialState: start)
+        let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let deadlineReached = Task { for await _ in events { return } }
+        let watchdog = Task {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            time.withLock { $0 = cutoff }
+            signal.yield(())
         }
-        #expect(results.first == .queued)
-        #expect(results.last == .budgetExhausted)
-        #expect(!results.contains(.empty) && !results.contains(.timedOut))
+        defer { watchdog.cancel(); signal.finish() }
+        let clock = LyricsClient.CandidateClock(now: { time.withLock { $0 } }, sleep: { _ in
+            await deadlineReached.value
+            try Task.checkCancellation()
+        })
+        let client = LyricsClient(transport: { _ in
+            time.withLock { $0 = cutoff }
+            signal.yield(())
+            try await Task.sleep(for: .seconds(10))
+            throw URLError(.cancelled)
+        }, deadline: .seconds(1), candidateClock: clock)
+        var results: [LyricsSourceResult] = []
+        for await result in client.candidateResults(for: track, sources: [.lyricsOVH], customSources: []) {
+            results.append(result)
+        }
+        #expect(results.first?.state == .queued)
+        #expect(results.last?.state == .budgetExhausted)
+        #expect(results.last?.diagnostics?.attempts == 1)
+        #expect(results.last?.diagnostics?.startedAt != nil)
+        #expect(!results.contains { $0.state == .empty || $0.state == .timedOut })
     }
 
     @Test func responseFailureTypesRemainDistinctFromAConfirmedEmptyResult() async {
