@@ -8,20 +8,17 @@ extension AudioEnhancementMode {
         case .light: String(localized: "Light Enhancement")
         case .balanced: String(localized: "Balanced Audio")
         case .high: String(localized: "High Quality Audio")
-        case .maximum: String(localized: "Maximum Detail")
+        case .maximum: String(localized: "Enhanced Audio")
         }
     }
 }
 
-private extension AudioEnhancementPreset {
+private extension AudioEnhancementStyle {
     var label: String {
         switch self {
-        case .original: String(localized: "Original Audio")
-        case .naturalDetail: String(localized: "Natural Detail")
-        case .richBass: String(localized: "Rich Bass")
-        case .clearVoice: String(localized: "Clear Vocals")
-        case .softTreble: String(localized: "Soft Treble")
-        case .balanced: String(localized: "Balanced Audio")
+        case .automatic: String(localized: "Automatic")
+        case .punchy: String(localized: "Strong Impact")
+        case .smooth: String(localized: "Smooth Detail")
         }
     }
 }
@@ -29,8 +26,6 @@ private extension AudioEnhancementPreset {
 private extension AudioEnhancementLimit {
     var label: String {
         switch self {
-        case .background: String(localized: "Background playback protection")
-        case .lowPower: String(localized: "Low Power Mode")
         case .thermal: String(localized: "Thermal protection")
         case .memoryPressure: String(localized: "Memory pressure")
         case .buffering: String(localized: "Waiting for audio")
@@ -50,21 +45,30 @@ struct AudioEngineProView: View {
     @State private var confirmsReset = false
 
     var body: some View {
-        @Bindable var player = player
         Form {
             Section {
-                Picker("Enhancement Mode", selection: $player.soundSettings.enhancement.mode) {
-                    ForEach(AudioEnhancementMode.allCases) { Text($0.displayName).tag($0) }
-                }
-                .pickerStyle(.menu)
-                .accessibilityIdentifier("enhancement.mode")
-                Menu("Listening Presets", systemImage: "slider.horizontal.3") {
-                    ForEach(AudioEnhancementPreset.allCases, id: \.self) { preset in
-                        Button(preset.label) { player.soundSettings.enhancement = preset.settings }
+                Toggle("Enhanced Audio", isOn: Binding(
+                    get: { player.soundSettings.enhancement.isEnabled },
+                    set: { enabled in
+                        var settings = player.soundSettings.enhancement
+                        settings.setEnabled(enabled)
+                        player.setAudioEnhancement(settings)
                     }
-                }
-                if !AudioEnhancementPreset.allCases.contains(where: { $0.settings == player.soundSettings.enhancement }) {
-                    Text("Custom Enhancement").font(.footnote).foregroundStyle(.secondary)
+                ))
+                .accessibilityIdentifier("enhancement.enabled")
+                if player.soundSettings.enhancement.isEnabled {
+                    Picker("Listening Style", selection: Binding(
+                        get: { player.soundSettings.enhancement.style },
+                        set: { style in
+                            var settings = player.soundSettings.enhancement
+                            settings.selectStyle(style)
+                            player.setAudioEnhancement(settings)
+                        }
+                    )) {
+                        ForEach(AudioEnhancementStyle.allCases) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("enhancement.style")
                 }
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let report = player.audioEnhancementTelemetry
@@ -73,36 +77,7 @@ struct AudioEngineProView: View {
                     if let limit = report.limit { Text(limit.label).font(.footnote).foregroundStyle(.secondary) }
                 }
             } footer: {
-                Text("Original Audio bypasses the new engine. Your equalizer, system volume and transitions keep their current settings.")
-            }
-            if player.soundSettings.enhancement.mode != .original {
-                Section("Audio Comparison") {
-                    Picker("Audio Comparison", selection: $player.comparesOriginalAudio) {
-                        Text("Original Audio").tag(true)
-                        Text("Enhanced Audio").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .accessibilityIdentifier("enhancement.comparison")
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
-                        Text(player.audioEnhancementTelemetry.comparisonGain != nil
-                             ? String(localized: "Level matching uses RMS")
-                             : String(localized: "Waiting for sufficient audio to match levels"))
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-                Section("Enhancement Controls") {
-                    slider("Enhancement Amount", value: $player.soundSettings.enhancement.amount, identifier: "enhancement.amount")
-                    module("Adaptive Bass", value: $player.soundSettings.enhancement.bass, fallback: 0.35)
-                    if player.soundSettings.enhancement.mode != .light {
-                        module("Dynamic Equalizer", value: $player.soundSettings.enhancement.dynamics, fallback: 0.45)
-                        module("Transient Detail", value: $player.soundSettings.enhancement.transient, fallback: 0.25)
-                        slider("Stereo Width", value: $player.soundSettings.enhancement.width, range: -0.2...0.2)
-                    }
-                    if [.high, .maximum].contains(player.soundSettings.enhancement.mode) {
-                        module("Harmonic Detail (DSP)", value: $player.soundSettings.enhancement.detail, fallback: 0.35)
-                        Toggle("Protect High-Quality Sources", isOn: $player.soundSettings.enhancement.protectsHighQuality)
-                    }
-                }
+                Text("Enhanced Audio switches immediately during playback. Listening style changes the sound while keeping full processing.")
             }
             Section {
                 Button("Audio Engine Diagnostics", systemImage: "waveform.path.ecg") { showsDiagnostics = true }
@@ -116,47 +91,12 @@ struct AudioEngineProView: View {
         .sheet(isPresented: $showsDiagnostics) { AudioEngineDiagnostics(player: player) }
         .confirmationDialog("Reset Audio Enhancement?", isPresented: $confirmsReset, titleVisibility: .visible) {
             Button("Reset", role: .destructive) {
-                player.soundSettings.enhancement = .init()
+                player.setAudioEnhancement(.init())
                 player.comparesOriginalAudio = false
             }
         }
     }
 
-    private func slider(_ title: LocalizedStringKey, value: Binding<Float>, range: ClosedRange<Float> = 0...1,
-                        identifier: String? = nil) -> some View {
-        VStack(alignment: .leading) {
-            LabeledContent {
-                Text(verbatim: percent(value.wrappedValue)).monospacedDigit()
-            } label: { Text(title) }
-            Slider(value: value, in: range, step: 0.01)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier(identifier ?? "")
-                .accessibilityValue(percent(value.wrappedValue))
-        }
-    }
-
-    private func percent(_ value: Float) -> String {
-        let normalized: Float = abs(value) < 0.005 ? 0 : value
-        return normalized.formatted(.percent.precision(.fractionLength(0)))
-    }
-
-    private func module(_ title: LocalizedStringKey, value: Binding<Float>, fallback: Float) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: Binding(get: { value.wrappedValue > 0 }, set: { value.wrappedValue = $0 ? fallback : 0 })) {
-                HStack {
-                    Text(title)
-                    Spacer()
-                    Text(verbatim: percent(value.wrappedValue))
-                        .monospacedDigit().foregroundStyle(.secondary)
-                }
-            }
-            if value.wrappedValue > 0 {
-                Slider(value: value, in: 0.01...1, step: 0.01)
-                    .accessibilityLabel(title)
-                    .accessibilityValue(percent(value.wrappedValue))
-            }
-        }
-    }
 }
 
 private struct AudioEngineDiagnostics: View {
@@ -185,6 +125,7 @@ private struct AudioEngineDiagnostics: View {
                 ]),
                 ("Enhancement Mode", [
                     row(String(localized: "Enhancement Mode"), player.soundSettings.enhancement.mode.displayName),
+                    row(String(localized: "Listening Style"), player.soundSettings.enhancement.style.label),
                     row(String(localized: "Active Mode"), t.active ? t.mode.displayName : String(localized: "Original Audio")),
                     row(String(localized: "Processing Limit"), t.limit?.label),
                     row(String(localized: "Active Effects"), t.active ? modules.filter(\.0).map(\.1).joined(separator: ", ") : nil),
@@ -246,13 +187,9 @@ private struct AudioEngineDiagnostics: View {
         guard let status else { return nil }
         switch status {
         case .bypass: return String(localized: "Original audio or comparison bypass")
-        case .mode: return String(localized: "Requires high or maximum mode")
+        case .mode: return String(localized: "Waiting for full processing")
         case .disabled: return String(localized: "Harmonic detail disabled")
         case .sampleRate: return String(localized: "Unsupported source sample rate")
-        case .unknownCodec: return String(localized: "Source codec unknown")
-        case .unsupportedCodec: return String(localized: "Source is not supported AAC")
-        case .unknownBitrate: return String(localized: "Bitrate unknown with source protection enabled")
-        case .protectedSource: return String(localized: "High-quality source protected")
         case .waiting: return String(localized: "Waiting for audio evidence")
         case .quiet: return String(localized: "Signal too quiet for reconstruction")
         case .phase: return String(localized: "Stereo phase protection")

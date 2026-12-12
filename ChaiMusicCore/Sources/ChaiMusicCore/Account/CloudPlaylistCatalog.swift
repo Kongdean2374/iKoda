@@ -55,6 +55,7 @@ public struct CloudPlaylistCatalogPageFormat: Codable, Sendable, Equatable {
     public internal(set) var page: Int?
     public let kind: Kind
     public let rendererTypes: [String]
+    public internal(set) var rowFieldShapes: [String]? = nil
 }
 
 public struct CloudPlaylistCatalogDiagnostics: Codable, Sendable, Equatable {

@@ -401,6 +401,8 @@ struct ChaiMusicUITestFixture: View {
         return List {
             Text(verbatim: "\(queue.items.count)").accessibilityIdentifier("fixture.session.count")
             Text(verbatim: queue.orderFingerprint).accessibilityIdentifier("fixture.session.order")
+            Text(verbatim: player.smartShuffleSettings.enabled ? "enabled" : "disabled")
+                .accessibilityIdentifier("fixture.session.smartShuffle")
             Text(verbatim: queue.current?.id.uuidString ?? "none").accessibilityIdentifier("fixture.session.current")
             Text(verbatim: "\(queue.currentIndex ?? -1)").accessibilityIdentifier("fixture.session.index")
             Text(verbatim: "\(queue.session?.cycleNumber ?? 0)").accessibilityIdentifier("fixture.session.cycle")
@@ -414,6 +416,7 @@ struct ChaiMusicUITestFixture: View {
                 player.autoplay = false
                 let checkpoint = PlaylistQueueLoader.Checkpoint(firstPage: .init(songs: tracks, continuation: nil,
                     expectedCount: 529, title: "529 Track Fixture"))
+                player.setSmartShuffle(true)
                 player.playPlaylist(tracks, continuation: nil, shuffled: true, sourceID: "test-fixture", checkpoint: checkpoint)
                 player.setRepeat(.all)
                 player.pause()
@@ -447,7 +450,7 @@ struct ChaiMusicUITestFixture: View {
                     Song(id: "background-\($0)", title: "Background \($0)", artistLine: "Fixture Artist", duration: duration)
                 }
                 player.useUITestAudio(at: audio, duration: duration)
-                player.soundSettings.enhancement = AudioEnhancementPreset.naturalDetail.settings
+                player.soundSettings.enhancement.setEnabled(true)
                 player.autoplay = false
                 player.setRepeat(.off)
                 player.setSmartShuffle(true)
@@ -474,6 +477,8 @@ struct ChaiMusicUITestFixture: View {
                     .accessibilityIdentifier("fixture.background.enhancementBlocks")
                 Text(verbatim: audio.active ? audio.mode.rawValue : "inactive")
                     .accessibilityIdentifier("fixture.background.enhancementMode")
+                Text(verbatim: String(audio.maximumModeFrames))
+                    .accessibilityIdentifier("fixture.background.maximumFrames")
             }
         }
         .navigationTitle("Background Playback")

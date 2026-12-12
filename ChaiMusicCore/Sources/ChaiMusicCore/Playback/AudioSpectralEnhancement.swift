@@ -33,16 +33,18 @@ struct OversampledHarmonic {
         let c1 = 0.5 * (p2 - p0)
         let c2 = p0 - 2.5 * p1 + 2 * p2 - 0.5 * x
         let c3 = 0.5 * (3 * (p1 - p2) + x - p0)
-        var result: Float = 0
-        for substep in 1...factor {
-            let t = Float(substep) / Float(factor)
-            let sample = min(1, max(-1, ((c3 * t + c2) * t + c1) * t + p1))
-            let square = sample * sample
-            let nonlinear = square + cubicMix * square * sample
-            result = antiAlias2.run(antiAlias1.run(nonlinear))
-        }
+        if factor == 4 { _ = filter(((c3 * 0.25 + c2) * 0.25 + c1) * 0.25 + p1, cubicMix: cubicMix) }
+        _ = filter(((c3 * 0.5 + c2) * 0.5 + c1) * 0.5 + p1, cubicMix: cubicMix)
+        if factor == 4 { _ = filter(((c3 * 0.75 + c2) * 0.75 + c1) * 0.75 + p1, cubicMix: cubicMix) }
+        let result = filter(p2, cubicMix: cubicMix)
         p0 = p1; p1 = p2; p2 = x
         return result
+    }
+
+    @inline(__always) private mutating func filter(_ input: Float, cubicMix: Float) -> Float {
+        let sample = min(1, max(-1, input))
+        let square = sample * sample
+        return antiAlias2.run(antiAlias1.run(square + cubicMix * square * sample))
     }
 }
 
@@ -88,6 +90,7 @@ final class EnhancementSpectrumAnalyzer {
     private var real: [Float]
     private var imaginary: [Float]
     private var bins: [Float]
+    private var channelPower: [Float]
     private var position = 0
     private var completedWindows = 0
 
@@ -122,6 +125,7 @@ final class EnhancementSpectrumAnalyzer {
         real = .init(repeating: 0, count: size)
         imaginary = .init(repeating: 0, count: size)
         bins = .init(repeating: 0, count: size / 2 + 1)
+        channelPower = bins.map { _ in 0 }
     }
 
     deinit { vDSP_destroy_fftsetup(setup) }
@@ -141,7 +145,7 @@ final class EnhancementSpectrumAnalyzer {
         guard position == length else { return nil }
         position = 0
         completedWindows &+= 1
-        // High mode uses every second complete matched window; maximum every window.
+        // Only complete aligned windows are measured.
         guard completedWindows % max(1, every) == 0 else { return nil }
         let start = DispatchTime.now().uptimeNanoseconds
         let source = measure(sourceLeft, sourceRight)
@@ -191,16 +195,27 @@ final class EnhancementSpectrumAnalyzer {
         imaginary.withUnsafeMutableBufferPointer { buffer in
             if let base = buffer.baseAddress { vDSP_vclr(base, 1, vDSP_Length(length)) }
         }
+        let halfCount = vDSP_Length(length / 2 + 1)
         real.withUnsafeMutableBufferPointer { r in
             imaginary.withUnsafeMutableBufferPointer { i in
                 var split = DSPSplitComplex(realp: r.baseAddress!, imagp: i.baseAddress!)
                 vDSP_fft_zip(setup, &split, 1, power, FFTDirection(FFT_FORWARD))
+                if accumulate {
+                    channelPower.withUnsafeMutableBufferPointer { scratch in
+                        vDSP_zvmags(&split, 1, scratch.baseAddress!, 1, halfCount)
+                        bins.withUnsafeMutableBufferPointer { values in
+                            let output = values.baseAddress!
+                            var half: Float = 0.5
+                            vDSP_vadd(output, 1, scratch.baseAddress!, 1, output, 1, halfCount)
+                            vDSP_vsmul(output, 1, &half, output, 1, halfCount)
+                        }
+                    }
+                } else {
+                    bins.withUnsafeMutableBufferPointer {
+                        vDSP_zvmags(&split, 1, $0.baseAddress!, 1, halfCount)
+                    }
+                }
             }
-        }
-        for i in 1..<bins.count {
-            let energy = real[i] * real[i] + imaginary[i] * imaginary[i]
-            if accumulate { bins[i] = (bins[i] + energy) * 0.5 }
-            else { bins[i] = energy }
         }
     }
 

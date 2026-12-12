@@ -232,9 +232,13 @@ jobs:
           retention-days: 30
 
 
-  immersive-screenshots:
+  focused-iphone:
     if: ${{ github.event_name != 'workflow_dispatch' || !inputs.ios_only || inputs.background_validation }}
     runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        focus: ${{ inputs.background_validation && fromJSON('["background"]') || fromJSON('["immersive", "background"]') }}
     # Large simulator result bundles need time to export after test execution.
     timeout-minutes: 75
     steps:
@@ -248,14 +252,14 @@ jobs:
         timeout-minutes: 60
         env:
           CHAIMUSIC_UI_DEVICE: compact
-          CHAIMUSIC_UI_FOCUS: ${{ inputs.background_validation && 'background' || 'immersive' }}
+          CHAIMUSIC_UI_FOCUS: ${{ matrix.focus }}
         run: python3 scripts/run-ui-smoke.py
 
       - name: Upload focused simulator test logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.version.outputs.artifact_name }}-${{ inputs.background_validation && 'background-ui-logs' || 'immersive-ui-logs' }}
+          name: ${{ steps.version.outputs.artifact_name }}-${{ matrix.focus }}-ui-logs
           path: |
             ui-smoke-results/summary.json
             ui-smoke-results/device-*.log
@@ -267,7 +271,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.version.outputs.artifact_name }}-${{ inputs.background_validation && 'background-playback' || 'immersive-screenshots' }}
+          name: ${{ steps.version.outputs.artifact_name }}-${{ matrix.focus == 'background' && 'background-playback' || 'immersive-screenshots' }}
           path: ui-smoke-results/
           if-no-files-found: warn
           retention-days: 30

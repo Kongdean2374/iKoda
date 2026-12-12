@@ -189,12 +189,12 @@ struct QueuePanel: View {
                 player.setShuffle(!player.isShuffled)
             }
             .contextMenu {
-                Button("Ordinary Shuffle", systemImage: "shuffle") { player.setShuffle(true) }
-                Button(player.isSmartShuffled ? String(localized: "Turn Off Smart Shuffle") : String(localized: "Smart Shuffle"),
-                       systemImage: "sparkles") { player.setSmartShuffle(!player.isSmartShuffled) }
+                Button("Ordinary Shuffle", systemImage: "shuffle") { player.useOrdinaryShuffle() }
+                Button(player.smartShuffleSettings.enabled ? String(localized: "Turn Off Smart Shuffle") : String(localized: "Smart Shuffle"),
+                       systemImage: "sparkles") { player.setSmartShuffle(!player.smartShuffleSettings.enabled) }
                 Button("Smart Shuffle Settings", systemImage: "slider.horizontal.3") { showsSmartShuffleSettings = true }
             }
-            .accessibilityAction(named: "Smart Shuffle") { player.setSmartShuffle(!player.isSmartShuffled) }
+            .accessibilityAction(named: "Smart Shuffle") { player.setSmartShuffle(!player.smartShuffleSettings.enabled) }
             .accessibilityAction(named: "Smart Shuffle Settings") { showsSmartShuffleSettings = true }
             toggle(player.repeatMode == .one ? "Repeat One" : "Repeat",
                    systemImage: player.repeatMode == .one ? "repeat.1" : "repeat",

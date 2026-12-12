@@ -159,6 +159,40 @@ private actor CatalogProgressProbe {
         #expect(try JSONDecoder().decode(CloudPlaylistCatalogDiagnostics.self, from: data) == result.diagnostics)
     }
 
+    @Test(arguments: [#"{"items":null,"trackingParams":"opaque"}"#,
+                      #"{"trackingParams":"opaque"}"#, #"{"continuations":[]}"#])
+    func directEmptyGridContinuationFinishesAnAccountCatalog(rows: String) async throws {
+        let cards = (0..<9).map { index in
+            #"{"musicTwoRowItemRenderer":{"title":{"simpleText":"Playlist"},"navigationEndpoint":{"browseEndpoint":{"browseId":"VLPL"#
+            + String(index) + #""}}}}"#
+        }
+        let system = [#"{"musicTwoRowItemRenderer":{"navigationEndpoint":{"createPlaylistEndpoint":{}}}}"#,
+                      #"{"musicTwoRowItemRenderer":{"navigationEndpoint":{"browseEndpoint":{"browseId":"VLLM"}}}}"#]
+        let first = try catalogJSON(#"{"gridRenderer":{"items":["# + (cards + system).joined(separator: ",")
+            + #"],"continuations":[{"nextContinuationData":{"continuation":"last"}}]}}"#)
+        let second = try catalogJSON(#"{"continuationContents":{"gridContinuation":"# + rows + "}}")
+        let result = try await CloudPlaylistCatalogLoader.load { cursor in
+            AccountPages.playlistCatalogPage(cursor == nil ? first : second, isContinuation: cursor != nil)
+        }
+        #expect(result.isComplete)
+        #expect(result.playlists.map(\.id) == (0..<9).map { "PL\($0)" })
+        #expect(result.diagnostics.successfulPages == 2)
+        #expect(result.diagnostics.systemCards == 2 && result.diagnostics.unknownCards == 0)
+        #expect(result.diagnostics.pageFormats == [])
+        #expect(AccountPages.playlistCatalogPage(second).issues == [.unrecognizedPage])
+        #expect(throws: CloudPlaylistError.incompleteResponse) { try AccountPages.completeLibraryItems(second) }
+    }
+
+    @Test func malformedDirectGridContinuationReportsOnlyFieldTypes() throws {
+        let page = try catalogJSON(#"{"continuationContents":{"gridContinuation":{"items":"private-value","trackingParams":"private-metadata"}}}"#)
+        let result = AccountPages.playlistCatalogPage(page, isContinuation: true)
+        #expect(result.issues == [.unrecognizedPage])
+        let format = try #require(result.pageFormat)
+        #expect(format.rendererTypes == ["gridContinuation"])
+        #expect(format.rowFieldShapes?.contains("gridContinuation.items=scalar") == true)
+        #expect(!String(decoding: try JSONEncoder().encode(format), as: UTF8.self).contains("private-"))
+    }
+
     @Test func malformedSiblingContainerStillBlocksAuthoritativeReplacement() throws {
         let root = try catalogJSON(#"{"contents":[{"gridRenderer":{"items":[]}},{"gridContinuation":{"items":null}}]}"#)
         let page = AccountPages.playlistCatalogPage(root)

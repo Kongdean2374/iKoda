@@ -27,20 +27,70 @@ public enum AudioEnhancementMode: String, Codable, CaseIterable, Identifiable, S
     }
 }
 
+public enum AudioEnhancementStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case automatic, punchy, smooth
+    public var id: Self { self }
+}
+
 public struct AudioEnhancementSettings: Codable, Equatable, Sendable {
-    public var mode: AudioEnhancementMode = .original
-    public var amount: Float = 0.6
-    public var detail: Float = 0.35
-    public var dynamics: Float = 0.45
-    public var bass: Float = 0.35
-    public var transient: Float = 0.25
+    public internal(set) var mode: AudioEnhancementMode = .original
+    public private(set) var style: AudioEnhancementStyle = .automatic
+    var amount: Float = 0.86
+    var detail: Float = 0.58
+    var dynamics: Float = 0.77
+    var bass: Float = 0.76
+    var transient: Float = 0.62
     /// Zero is native stereo. Positive and negative settings stay near the source width.
-    public var width: Float = 0
-    public var protectsHighQuality = true
+    var width: Float = 0.04
 
     public init() {}
 
     public var isEnabled: Bool { mode != .original && amount > 0 }
+    public mutating func setEnabled(_ enabled: Bool) { mode = enabled ? .maximum : .original }
+
+    public mutating func selectStyle(_ selected: AudioEnhancementStyle) {
+        let currentMode = mode
+        self = Self()
+        mode = currentMode
+        style = selected
+        switch selected {
+        case .automatic: break
+        case .punchy:
+            amount = 0.94
+            detail = 0.73
+            dynamics = 0.88
+            bass = 0.94
+            transient = 0.85
+            width = 0.05
+        case .smooth:
+            amount = 0.85
+            detail = 0.32
+            dynamics = 0.60
+            bass = 0.72
+            transient = 0.52
+            width = 0.025
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case mode, style, amount }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let savedMode = try values.decodeIfPresent(AudioEnhancementMode.self, forKey: .mode) ?? .original
+        let savedAmount = try values.decodeIfPresent(Float.self, forKey: .amount) ?? 1
+        let savedStyle = try values.decodeIfPresent(AudioEnhancementStyle.self, forKey: .style) ?? .automatic
+        self.init()
+        selectStyle(savedStyle)
+        // Upgrade enabled legacy modes, including old device profiles. An
+        // original-mode or zero-strength profile keeps the DSP disabled.
+        setEnabled(savedMode != .original && savedAmount.isFinite && savedAmount > 0)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(isEnabled ? AudioEnhancementMode.maximum : .original, forKey: .mode)
+        try values.encode(style, forKey: .style)
+    }
 
     public var normalized: Self {
         var value = self
@@ -55,36 +105,8 @@ public struct AudioEnhancementSettings: Codable, Equatable, Sendable {
     }
 }
 
-public enum AudioEnhancementPreset: String, CaseIterable, Identifiable, Sendable {
-    case original, naturalDetail, richBass, clearVoice, softTreble, balanced
-    public var id: Self { self }
-
-    public var settings: AudioEnhancementSettings {
-        var settings = AudioEnhancementSettings()
-        if self != .original { settings.mode = .balanced }
-        switch self {
-        case .original, .balanced: break
-        case .naturalDetail:
-            settings.mode = .high
-            settings.detail = 0.48
-            settings.transient = 0.35
-        case .richBass:
-            settings.bass = 0.65
-            settings.detail = 0.18
-        case .clearVoice:
-            settings.dynamics = 0.7
-            settings.bass = 0.12
-        case .softTreble:
-            settings.detail = 0
-            settings.transient = 0.08
-            settings.dynamics = 0.62
-        }
-        return settings
-    }
-}
-
 public enum AudioEnhancementLimit: String, Equatable, Sendable {
-    case background, lowPower, thermal, memoryPressure, buffering, externalOutput, callbackBudget
+    case thermal, memoryPressure, buffering, externalOutput, callbackBudget
     case tapUnavailable, unsupportedPCM, noAudio, prepared
 }
 
@@ -93,8 +115,6 @@ struct AudioEnhancementResources {
     var memoryPressure = false
     var thermalState: ProcessInfo.ThermalState = .nominal
     var buffering = false
-    var lowPower = false
-    var foreground = true
 
     var budget: (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) {
         if externalOutput { return (.original, .externalOutput) }
@@ -105,8 +125,6 @@ struct AudioEnhancementResources {
         default: break
         }
         if buffering { return (.light, .buffering) }
-        if lowPower { return (.light, .lowPower) }
-        if !foreground { return (.light, .background) }
         return (.maximum, nil)
     }
 }
@@ -133,24 +151,19 @@ final class AudioEnhancementControl: Sendable {
 struct AudioEnhancementSource: Sendable {
     var compressedLowRate = false
     var compressed = false
-    var codecKnown = false
-    var bitrateKnown = false
 
     init(metadata: AudioStreamMetadata? = nil, decodedChannels: Int? = nil) {
         guard let metadata, let codec = metadata.codec else { return }
-        codecKnown = true
         guard codec.contains("AAC") else { return }
         compressed = true
         if let bitrate = metadata.bitrate, let channels = metadata.channels ?? decodedChannels, (1...2).contains(channels) {
-            bitrateKnown = bitrate > 0
-            compressedLowRate = bitrateKnown && bitrate / channels <= 72_000
+            compressedLowRate = bitrate > 0 && bitrate / channels <= 72_000
         }
     }
 }
 
 public enum HarmonicProcessingStatus: String, Equatable, Sendable {
-    case bypass, mode, disabled, sampleRate, unknownCodec, unsupportedCodec
-    case unknownBitrate, protectedSource, waiting, quiet, phase, insufficientSeed
+    case bypass, mode, disabled, sampleRate, waiting, quiet, phase, insufficientSeed
     case sufficientHighBand, buildingConfidence, active
 }
 
@@ -199,6 +212,7 @@ public struct AudioEnhancementTelemetry: Equatable, Sendable {
     public internal(set) var analysisFrames: UInt64 = 0
     public internal(set) var analysisMicroseconds: Double?
     public internal(set) var measuredBlocks: UInt64 = 0
+    public internal(set) var maximumModeFrames: UInt64 = 0
     public internal(set) var overloads: UInt64 = 0
     public internal(set) var averageMicroseconds: Double?
     public internal(set) var p95Microseconds: Double?
@@ -218,6 +232,7 @@ struct AudioEnhancementTiming: Sendable {
     private(set) var count: UInt64 = 0
     private var sum = 0.0
     private var max = 0.0
+    private var maximumModeFrames: UInt64 = 0
     private(set) var overloads: UInt64 = 0
     private var consecutive = 0
     private(set) var reducedUntil: UInt64 = 0
@@ -229,6 +244,7 @@ struct AudioEnhancementTiming: Sendable {
         let bin = Swift.min(15, 63 - whole.leadingZeroBitCount)
         histogram[bin] &+= 1
         count &+= 1
+        if mode == .maximum { maximumModeFrames &+= UInt64(frames) }
         sum += microseconds
         max = Swift.max(max, microseconds)
         if Double(nanoseconds) > Double(frames) / rate * 250_000_000 {
@@ -256,6 +272,7 @@ struct AudioEnhancementTiming: Sendable {
             return max
         }
         telemetry.measuredBlocks = count
+        telemetry.maximumModeFrames = maximumModeFrames
         telemetry.overloads = overloads
         telemetry.averageMicroseconds = sum / Double(count)
         telemetry.maxMicroseconds = max
@@ -411,6 +428,12 @@ struct AudioEnhancementProcessor {
             return
         }
         if mode != .original { lastMode = mode; lastSettings = configuration.settings }
+        if wet == 0 && targetWet > 0 {
+            // Start the audible contour in this block while the first measured
+            // analysis window gathers evidence. Harmonic synthesis still waits for evidence.
+            desiredBass = 0.42
+            desiredPresence = 0.035
+        }
         let workingMode = lastMode
         let settings = lastSettings
         let dynamic = workingMode.rank >= 2 && settings.dynamics > 0
@@ -419,10 +442,6 @@ struct AudioEnhancementProcessor {
         if workingMode.rank < 3 { detailBlock = .mode }
         else if settings.detail <= 0 { detailBlock = .disabled }
         else if rate < 44_100 { detailBlock = .sampleRate }
-        else if !source.codecKnown { detailBlock = .unknownCodec }
-        else if !source.compressed { detailBlock = .unsupportedCodec }
-        else if settings.protectsHighQuality && !source.bitrateKnown { detailBlock = .unknownBitrate }
-        else if settings.protectsHighQuality && !source.compressedLowRate { detailBlock = .protectedSource }
         else { detailBlock = nil }
         let canDetail = detailBlock == nil
         let canWiden = channels == 2 && settings.width != 0 && workingMode.rank >= 2
@@ -452,8 +471,8 @@ struct AudioEnhancementProcessor {
             // Higher modes make better use of the existing shared 6 dB bass budget.
             // Do not stack another bass shelf or raise the entire signal.
             let bassTarget = advanced && desiredBass > 0 ? min(1, desiredBass * 1.45 + 0.10) : desiredBass
-            let bodyTarget = advanced ? max(-0.24, desiredBody * 1.5) : desiredBody
-            let presenceTarget = advanced ? max(-0.15, min(0.21, desiredPresence * 1.6)) : desiredPresence
+            let bodyTarget = advanced ? max(-0.29, desiredBody * 1.8) : desiredBody
+            let presenceTarget = advanced ? max(-0.17, min(0.25, desiredPresence * 1.85)) : desiredPresence
             bassGain += (bassTarget * baseBass - bassGain) * dynamicsCoefficient
             bodyGain += ((dynamic ? bodyTarget * settings.dynamics : 0) - bodyGain) * dynamicsCoefficient
             presenceGain += ((dynamic ? presenceTarget * settings.dynamics : 0) - presenceGain) * dynamicsCoefficient
@@ -513,7 +532,7 @@ struct AudioEnhancementProcessor {
             if let second { second[ri] = outR }
             if advanced, let spectrum {
                 spectrumActive = true
-                if let measurement = spectrum.push(sourceL: a, sourceR: b, outputL: outL, outputR: outR, every: precision ? 1 : 2) {
+                if let measurement = spectrum.push(sourceL: a, sourceR: b, outputL: outL, outputR: outR, every: precision ? 2 : 3) {
                     telemetry.bandwidthHz = measurement.sourceUpperHz
                     telemetry.enhancedBandwidthHz = measurement.outputUpperHz
                     telemetry.sourceHighBandShare = measurement.sourceHighShare
@@ -621,11 +640,14 @@ struct AudioEnhancementProcessor {
         else if !hasEvidence { evidenceStatus = .sufficientHighBand }
         else { evidenceStatus = .buildingConfidence }
         // Squaring a quiet band otherwise creates almost inaudible harmonics.
-        // Compensate modestly at low RMS, only with the existing AAC evidence gate.
+        // Compensate modestly at low RMS, using the measured harmonic evidence.
+        // Known low-rate AAC can use a slightly larger residual, but format and
+        // bitrate never bypass the selected processing mode.
         let detailScale: Float = lastMode == .maximum && rms > 0.015
             ? min(1.35, max(1, 0.18 / rms)) : 1
+        let residual: Float = source.compressedLowRate ? 0.35 : 0.31
         desiredDetail = allowDetail && phaseCompatible && telemetry.confidence > 0.45
-            ? min(0.432, telemetry.confidence * 0.32 * detailScale * spectralGuide) : 0
+            ? min(0.44, telemetry.confidence * residual * detailScale * spectralGuide) : 0
         desiredBass = rms < 0.004 ? 0 : max(0, 1 - max(sqrt(bands[0]) * 3, rms * 0.85))
         desiredBody = rms < 0.009 ? 0 : -min(0.16, max(0, bands[1] / max(sourceEnergy, 0.000_001) - 0.10) * 0.4)
         desiredPresence = rms < 0.009 ? 0 : min(0.13, max(-0.12, (0.11 - presenceRatio) * 0.6 - highRatio * 0.45))

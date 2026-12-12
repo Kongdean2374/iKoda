@@ -1006,19 +1006,15 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         }
         var app = launch(extraArguments: arguments)
         openEngine(app)
-        let mode = app.buttons["enhancement.mode"]
-        mode.tap()
-        app.buttons["Balanced Audio"].tap()
-        let comparison = app.segmentedControls["enhancement.comparison"]
-        reveal(comparison, in: app)
-        comparison.buttons["Original Audio"].tap()
-        XCTAssertTrue(comparison.buttons["Original Audio"].isSelected)
-        comparison.buttons["Enhanced Audio"].tap()
-        XCTAssertTrue(comparison.buttons["Enhanced Audio"].isSelected)
-        let amount = app.sliders["enhancement.amount"]
-        reveal(amount, in: app)
-        amount.adjust(toNormalizedSliderPosition: 0.37)
-        let selectedAmount = amount.value as? String
+        let enabled = app.switches["enhancement.enabled"]
+        reveal(enabled, in: app)
+        expectValue("0", from: enabled)
+        tapSwitchThumb(enabled)
+        expectValue("1", from: enabled)
+        let style = app.buttons["enhancement.style"]
+        style.tap()
+        app.buttons["Strong Impact"].tap()
+        expectValue("Strong Impact", from: style)
         capture(app, "audio-engine-controls")
 
         let diagnostics = app.buttons["enhancement.diagnostics"]
@@ -1035,15 +1031,14 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
 
         app = launch(extraArguments: arguments)
         openEngine(app)
-        let restoredAmount = app.sliders["enhancement.amount"]
-        reveal(restoredAmount, in: app)
-        XCTAssertNotNil(selectedAmount)
-        XCTAssertEqual(restoredAmount.value as? String, selectedAmount)
+        expectValue("1", from: app.switches["enhancement.enabled"])
+        expectValue("Strong Impact", from: app.buttons["enhancement.style"])
         let reset = app.buttons["enhancement.reset"]
         reveal(reset, in: app)
         reset.tap()
         app.buttons["Reset"].tap()
-        XCTAssertFalse(restoredAmount.exists)
+        expectValue("0", from: app.switches["enhancement.enabled"])
+        XCTAssertFalse(app.buttons["enhancement.style"].exists)
     }
 
     @MainActor
@@ -1064,6 +1059,8 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let mode = app.staticTexts["fixture.background.enhancementMode"]
         expectState(mode, matching: NSPredicate(format: "label != %@", "inactive"))
         let initialBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
+        let maxFrames = app.staticTexts["fixture.background.maximumFrames"]
+        let initialMaxFrames = try XCTUnwrap(Int(maxFrames.label))
 
         let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         settings.launch()
@@ -1087,6 +1084,9 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         XCTAssertLessThan(resumedPasses - passes, 50, "Background playback must not spin the lyric observer")
         let resumedBlocks = try XCTUnwrap(Int(app.staticTexts["fixture.background.enhancementBlocks"].label))
         XCTAssertGreaterThan(resumedBlocks - initialBlocks, 1_000, "The production audio tap must keep processing in the background")
+        let resumedMaxFrames = try XCTUnwrap(Int(maxFrames.label))
+        XCTAssertGreaterThanOrEqual(resumedMaxFrames - initialMaxFrames, 48_000 * 480,
+            "At least eight minutes of a ten-minute background measurement must use full enhancement")
         capture(app, "background-playback-same-process")
     }
 
@@ -1108,6 +1108,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         expectState(app.staticTexts["fixture.session.disk"], matching: NSPredicate(format: "label == %@", "saved"))
         let order = app.staticTexts["fixture.session.order"].label
         let first = app.staticTexts["fixture.session.current"].label
+        XCTAssertEqual(app.staticTexts["fixture.session.smartShuffle"].label, "enabled")
         XCTAssertNotEqual(first, "none")
         app.terminate()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 10))
@@ -1116,6 +1117,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         open(app)
         XCTAssertEqual(app.staticTexts["fixture.session.count"].label, "529")
         XCTAssertEqual(app.staticTexts["fixture.session.order"].label, order)
+        XCTAssertEqual(app.staticTexts["fixture.session.smartShuffle"].label, "enabled")
         XCTAssertEqual(app.staticTexts["fixture.session.current"].label, first)
         reveal(app.buttons["fixture.session.jump"], in: app)
         app.buttons["fixture.session.jump"].tap()
@@ -1131,6 +1133,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         open(app)
         XCTAssertEqual(app.staticTexts["fixture.session.count"].label, "529")
         XCTAssertEqual(app.staticTexts["fixture.session.order"].label, order)
+        XCTAssertEqual(app.staticTexts["fixture.session.smartShuffle"].label, "enabled")
         XCTAssertEqual(app.staticTexts["fixture.session.current"].label, occurrence)
         XCTAssertEqual(app.staticTexts["fixture.session.index"].label, "450")
         XCTAssertEqual(app.staticTexts["fixture.session.cycle"].label, "1")

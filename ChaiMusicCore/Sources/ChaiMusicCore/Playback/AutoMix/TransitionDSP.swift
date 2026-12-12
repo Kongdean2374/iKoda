@@ -473,7 +473,8 @@ final class TransitionDSP: @unchecked Sendable {
                              configuration: enhancementConfiguration, budgetCeiling: budgetCeiling)
         let end = DispatchTime.now().uptimeNanoseconds
         if let report = enhancement?.telemetry {
-            enhancementTiming.record(nanoseconds: end - started, frames: frames, rate: sampleRate, now: end, mode: report.mode)
+            enhancementTiming.record(nanoseconds: end - started, frames: frames, rate: sampleRate, now: end,
+                                     mode: report.active ? report.mode : .original)
             if enhancementReport.withLockIfAvailable({ $0 = (report, enhancementTiming); return true }) == true {
                 reportedEnhancementActive = report.active
             }

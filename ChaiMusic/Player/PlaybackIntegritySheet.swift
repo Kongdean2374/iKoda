@@ -111,6 +111,7 @@ struct PlaybackIntegritySheet: View {
             .init(label: String(localized: "Upcoming Tracks"), value: IntegrityReadout.number(player.upcoming.count)),
             .init(label: String(localized: "Next Cycle Prepared"), value: IntegrityReadout.enabled(session?.nextCycle != nil)),
             .init(label: String(localized: "Last Ordering Change"), value: orderReason(session?.orderingReason)),
+            .init(label: String(localized: "Smart Shuffle Preference"), value: IntegrityReadout.enabled(player.smartShuffleSettings.enabled)),
             .init(label: String(localized: "Shuffle"), value: queue.isSmartShuffled ? String(localized: "Smart Shuffle") : IntegrityReadout.enabled(queue.isShuffled)),
             .init(label: String(localized: "Repeat"), value: repeatDescription(queue.repeatMode)),
         ]
@@ -295,7 +296,9 @@ struct CloudCatalogIntegritySheet: View {
             }
             let description = format.page.map { String(localized: "Page \($0) · \(reason)") } ?? reason
             guard !format.rendererTypes.isEmpty else { return description }
-            return description + " [" + format.rendererTypes.joined(separator: ", ") + "]"
+            let shapes = (format.rowFieldShapes ?? []).joined(separator: ", ")
+            let renderer = description + " [" + format.rendererTypes.joined(separator: ", ") + "]"
+            return shapes.isEmpty ? renderer : renderer + " · " + shapes
         }.joined(separator: "\n")
     }
 

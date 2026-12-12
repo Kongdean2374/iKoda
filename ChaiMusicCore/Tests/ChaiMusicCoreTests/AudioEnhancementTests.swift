@@ -182,10 +182,6 @@ import Testing
         var configuration = AudioEnhancementConfiguration()
         configuration.settings.mode = request
         #expect(state.budget.mode == request && state.budget.reason == nil)
-        state.foreground = false
-        #expect(state.budget.mode == .light && state.budget.reason == .background)
-        state.lowPower = true
-        #expect(state.budget.mode == .light && state.budget.reason == .lowPower)
         state.buffering = true
         #expect(state.budget.mode == .light && state.budget.reason == .buffering)
         state.thermalState = .serious
@@ -250,7 +246,7 @@ import Testing
         let differenceDB = 20 * log10(enhancedRMS / decodedRMS)
         #expect(abs(differenceDB) < 1.5)
         #expect(zip(wet.suffix(48_000), pcm.suffix(48_000)).contains { abs($0.0 - $0.1) > 0.001 })
-        if bitrate == 192_000 { #expect(!report.detailApplied) }
+        #expect(report.mode == .high && report.active)
         print("Stereo AAC \(bitrate) bits/s requested at 48000 Hz. RMS reference \(referenceRMS), decoded \(decodedRMS), enhanced \(enhancedRMS). Enhanced/decoded \(differenceDB) dB.")
     }
 
@@ -285,13 +281,22 @@ import Testing
         #expect(AudioEnhancementSource(metadata: recovered).compressed)
     }
 
-    @Test func harmonicStatusDistinguishesProtectedAndUnknownSources() throws {
-        let samples = (0..<48_000).map { Float(sin(Double($0) * 0.395)) * 0.2 }
-        let (_, unknown) = try render(samples, mode: .maximum, stereo: false, aacBitrate: nil)
-        #expect(unknown.harmonicStatus == .unknownCodec)
-        let (_, protected) = try render(samples, mode: .maximum, stereo: false, aacBitrate: 256_000)
-        #expect(protected.harmonicStatus == .protectedSource)
-        #expect(!protected.detailApplied && protected.harmonicOversampling == nil)
+    @Test(arguments: [nil, 256_000] as [Int?])
+    func harmonicDetailUsesDecodedPCMRegardlessOfBitrateMetadata(bitrate: Int?) throws {
+        let samples = (0..<96_000).map { Float(sin(Double($0) * 0.395)) * 0.28 }
+        let (_, report) = try render(samples, mode: .maximum, stereo: false, aacBitrate: bitrate)
+        #expect(report.harmonicStatus == .active)
+        #expect(report.detailApplied && report.harmonicOversampling == 4)
+    }
+
+    @Test func oldAudioModesMigrateWithoutEnablingAnOriginalProfile() throws {
+        for (oldMode, amount, active) in [("original", 0.9, false), ("light", 0.0, false), ("balanced", 0.9, true), ("maximum", 0.9, true)] {
+            let legacy = Data("{\"mode\":\"\(oldMode)\",\"amount\":\(amount)}".utf8)
+            let settings = try JSONDecoder().decode(AudioEnhancementSettings.self, from: legacy)
+            #expect(settings.isEnabled == active)
+            #expect(settings.mode == (active ? .maximum : .original))
+            #expect(settings.style == .automatic)
+        }
     }
 
     @Test func highQualityPCMAndLowFrequencyAACDoNotTriggerHarmonics() throws {
@@ -308,7 +313,7 @@ import Testing
 
         let bright = (0..<24_000).map { Float(sin(2 * .pi * 10_000 * Double($0) / 48_000)) * 0.21 }
         let (untouched, pcmReport) = try render(bright, mode: .maximum, stereo: false, aacBitrate: nil) {
-            $0.bass = 0; $0.dynamics = 0; $0.transient = 0; $0.protectsHighQuality = false
+            $0.bass = 0; $0.dynamics = 0; $0.transient = 0
         }
         #expect(!pcmReport.detailApplied)
         #expect(zip(untouched, bright).allSatisfy { abs($0.0 - $0.1) < 0.000_1 })
@@ -338,7 +343,7 @@ import Testing
             return output
         }
         #expect(apply(source) == source)
-        control.mailbox.withLock { $0.settings = AudioEnhancementPreset.richBass.settings }
+        control.mailbox.withLock { $0.settings.setEnabled(true); $0.settings.selectStyle(.punchy) }
         for _ in 0..<8 { _ = apply(source) }
         let output = apply(source)
         #expect(tap.enhancementTelemetry.active)
@@ -495,7 +500,8 @@ import Testing
         let old = try JSONDecoder().decode(SoundSettings.self, from: Data(#"{"bassBoostDB":4,"outputLimit":0.5}"#.utf8))
         #expect(old.bassBoostDB == 4 && old.outputLimit == 0.5 && old.enhancement.mode == .original)
         var selected = old
-        selected.enhancement = AudioEnhancementPreset.naturalDetail.settings
+        selected.enhancement.setEnabled(true)
+        selected.enhancement.selectStyle(.smooth)
         let profile = SoundProfile(name: "Headphones", settings: selected, preset: .off)
         let saved = try JSONEncoder().encode(profile)
         #expect(try JSONDecoder().decode(SoundProfile.self, from: saved) == profile)

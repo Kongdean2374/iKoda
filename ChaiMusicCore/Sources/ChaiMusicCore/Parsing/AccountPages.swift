@@ -87,6 +87,35 @@ enum AccountPages {
         return !present.isEmpty && present.allSatisfy { container[$0].raw is [Any] }
     }
 
+    private static let catalogRowFields = ["contents", "items", "continuationItems"]
+
+    /// An empty continuation can omit its rows or encode them as null. Accept
+    /// this only in the direct browse continuation envelope, with page metadata.
+    private static func isEmptyCatalogGridContinuation(_ container: JSON) -> Bool {
+        guard container.isObject,
+              Set(container.keys).isSubset(of: Set(catalogRowFields + ["trackingParams", "continuations"])),
+              container["trackingParams"].nonEmpty != nil || container["continuations"].raw is [Any] else { return false }
+        return catalogRowFields.allSatisfy { key in
+            guard let value = container[key].raw else { return true }
+            return value is NSNull || (value as? [Any])?.isEmpty == true
+        }
+    }
+
+    private static func catalogRowShapes(_ container: JSON) -> [String] {
+        guard container.isObject else { return ["container=\(catalogValueShape(container.raw))"] }
+        return catalogRowFields.map { "\($0)=\(catalogValueShape(container[$0].raw))" }
+    }
+
+    private static func catalogValueShape(_ value: Any?) -> String {
+        switch value {
+        case nil: "missing"
+        case is NSNull: "null"
+        case is [Any]: "array"
+        case is [String: Any]: "object"
+        default: "scalar"
+        }
+    }
+
     /// An authoritative directory may remove formerly cached entries. An unknown
     /// row or malformed container must therefore fail, never become an empty catalog.
     static func completeLibraryItems(_ root: JSON, expectedKind: LibraryChange.Kind? = nil) throws -> [MusicItem] {
@@ -131,7 +160,7 @@ enum AccountPages {
     /// Unknown cards can coexist with known remote IDs in the browsing directory.
     /// Unlike completeLibraryItems, this explicitly reports any discarded content;
     /// it can never be mistaken for an authoritative empty library.
-    static func playlistCatalogPage(_ root: JSON) -> CloudPlaylistCatalogPage {
+    static func playlistCatalogPage(_ root: JSON, isContinuation: Bool = false) -> CloudPlaylistCatalogPage {
         let scopes = libraryScopes(root)
         let containers = scopes.map(\.contents)
         var issues: [CloudPlaylistCatalogIssue] = []
@@ -150,13 +179,18 @@ enum AccountPages {
                 }
             }
         }
-        let invalidContainers = scopes.filter { !hasValidLibraryContents($0.contents) }
+        let hasEmptyContinuation = isContinuation && scopes.count == 1 && scopes[0].key == "gridContinuation"
+            && isEmptyCatalogGridContinuation(root["continuationContents"]["gridContinuation"])
+        let invalidContainers = hasEmptyContinuation ? [] : scopes.filter { !hasValidLibraryContents($0.contents) }
         let pageFormat: CloudPlaylistCatalogPageFormat?
         if containers.isEmpty {
             pageFormat = .init(kind: .missingContainer, rendererTypes: catalogEnvelopeTypes(root))
         } else if !invalidContainers.isEmpty {
             let types = Array(Set(invalidContainers.map(\.key))).sorted()
-            pageFormat = .init(kind: .invalidContainer, rendererTypes: types)
+            let shapes = Array(Set(invalidContainers.flatMap { scope in
+                catalogRowShapes(scope.contents).map { "\(scope.key).\($0)" }
+            })).sorted().prefix(12)
+            pageFormat = .init(kind: .invalidContainer, rendererTypes: types, rowFieldShapes: Array(shapes))
         } else {
             pageFormat = nil
         }

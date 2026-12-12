@@ -140,29 +140,36 @@ struct PlayerLocalPlaybackTests {
         #expect(player.diagnosticEvents.filter { $0.kind == .unexpectedPause }.count == 1)
     }
 
-    @Test func enhancementAloneInstallsThePlaybackTapAndComparisonKeepsTheItem() async throws {
+    @Test func enablingAndDisablingEnhancementDuringPlaybackKeepsTheItem() async throws {
         let h = try Harness()
         defer { h.cleanUp() }
         let player = h.player
         player.autoMix = false
         player.isMuted = false
         try Harness.wave(seconds: 8, sampleRate: 48_000, tone: true).write(to: h.short)
-        player.soundSettings.enhancement = AudioEnhancementPreset.richBass.settings
         player.play([h.songs[0]])
-        try await waitFor("real PCM enhanced by the AVFoundation output tap") {
-            let telemetry = player.audioEnhancementTelemetry
-            return telemetry.active && telemetry.sampleRate == 48_000 && telemetry.measuredBlocks > 6
-                && telemetry.sourceRMS != nil && telemetry.samplePeak != nil
-        }
+        try await waitFor("original audio is playing") { player.position() > 0.1 }
         let item = try #require(player.currentPlayerItem)
         let occurrence = player.queue.current?.id
+        var enhancement = AudioEnhancementSettings()
+        enhancement.setEnabled(true)
+        enhancement.selectStyle(.punchy)
+        player.setAudioEnhancement(enhancement)
+        try await waitFor("real PCM enhanced by the AVFoundation output tap") {
+            let telemetry = player.audioEnhancementTelemetry
+            return telemetry.active && telemetry.mode == .maximum && telemetry.sampleRate == 48_000 && telemetry.measuredBlocks > 6
+                && telemetry.sourceRMS != nil && telemetry.samplePeak != nil
+        }
+        #expect(player.currentPlayerItem === item && player.queue.current?.id == occurrence)
         let elapsed = player.position()
-        player.comparesOriginalAudio = true
-        try await waitFor("original comparison bypass") { !player.audioEnhancementTelemetry.active }
+        enhancement.setEnabled(false)
+        player.setAudioEnhancement(enhancement)
+        try await waitFor("original audio bypass") { !player.audioEnhancementTelemetry.active }
         #expect(player.currentPlayerItem === item && player.queue.current?.id == occurrence)
         #expect(player.position() >= elapsed)
-        player.comparesOriginalAudio = false
-        try await waitFor("enhanced comparison returns") { player.audioEnhancementTelemetry.active }
+        enhancement.setEnabled(true)
+        player.setAudioEnhancement(enhancement)
+        try await waitFor("enhanced audio returns") { player.audioEnhancementTelemetry.active }
         #expect(player.currentPlayerItem === item && player.queue.current?.id == occurrence)
     }
 

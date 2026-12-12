@@ -125,26 +125,26 @@ public final class Player {
     /// Keep playing related songs when the queue runs out.
     public var autoplay = true {
         didSet {
-            persistSettings()
+            persistPreference(autoplay, key: "chaimusic.autoplay")
             if !autoplay { cancelRadioLoading() }
         }
     }
     /// Bring loud masters down to YouTube's loudness target, so songs play at a similar volume.
     public var normalizesVolume = true {
         didSet {
-            persistSettings()
+            persistPreference(normalizesVolume, key: "chaimusic.normalizeVolume")
             applyLoudness(currentLoudnessDb)
         }
     }
     /// Keep songs on the phone as they stream, so they start at once next time.
     public var cachesWhileStreaming = true {
-        didSet { persistSettings() }
+        didSet { persistPreference(cachesWhileStreaming, key: "chaimusic.cacheWhileStreaming") }
     }
     /// Songs overlap as one ends and the next begins, the old fading out as the new fades in.
     /// Skips get a short fade too, so changing songs never cuts off mid-note.
     public var crossfades = true {
         didSet {
-            persistSettings()
+            persistPreference(crossfades, key: "chaimusic.crossfade")
             guard crossfades != oldValue else { return }
             // The next song moves between the queue player and the standby player.
             prepareNext()
@@ -154,7 +154,7 @@ public final class Player {
     /// How long songs overlap when one runs into the next, in seconds.
     public var crossfadeDuration: TimeInterval = 5 {
         didSet {
-            persistSettings()
+            persistPreference(crossfadeDuration, key: "chaimusic.crossfadeDuration")
             armCrossfade()
         }
     }
@@ -164,7 +164,7 @@ public final class Player {
     /// the place of crossfade while on.
     public var autoMix = false {
         didSet {
-            persistSettings()
+            persistPreference(autoMix, key: "chaimusic.autoMix")
             guard autoMix != oldValue else { return }
             AutoMixLog.note("AutoMix \(autoMix ? "on" : "off")")
             endTransition()
@@ -181,7 +181,7 @@ public final class Player {
     public var equalizer: EqualizerPreset = .off {
         didSet {
             guard !applyingSoundSelection else { return }
-            persistSettings()
+            persistPreference(equalizer.rawValue, key: "chaimusic.equalizer")
             guard equalizer != oldValue else { return }
             noteManualSoundChange()
             if soundSettings.customEnabled { soundSettings.customEnabled = false }
@@ -196,7 +196,7 @@ public final class Player {
         didSet {
             guard !applyingSoundSelection else { return }
             noteManualSoundChange()
-            SoundSettingsStore.save(soundSettings, defaults: preferenceDefaults)
+            if !restoringPlaybackPreferences { SoundSettingsStore.save(soundSettings, defaults: preferenceDefaults) }
             applySoundSettings()
         }
     }
@@ -223,7 +223,6 @@ public final class Player {
     @ObservationIgnored private var enhancementObservers: [Task<Void, Never>] = []
     @ObservationIgnored private var enhancementRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var enhancementMemoryRecoveryTask: Task<Void, Never>?
-    @ObservationIgnored private var enhancementForeground = true
     @ObservationIgnored private var enhancementMemoryPressure = false
     @ObservationIgnored private var enhancementLimit: (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) = (.maximum, nil)
     public var comparesOriginalAudio = false {
@@ -261,6 +260,7 @@ public final class Player {
 
     public var smartShuffleSettings = SmartShuffleSettings() {
         didSet {
+            guard !restoringPlaybackPreferences else { return }
             if let data = try? JSONEncoder().encode(smartShuffleSettings.validated) {
                 preferenceDefaults.set(data, forKey: "chaimusic.smartShuffle.settings.v1")
             }
@@ -281,11 +281,11 @@ public final class Player {
 
     /// Stream quality on Wi‑Fi and other unmetered networks.
     public var unmeteredQuality: StreamQuality = .high {
-        didSet { persistSettings() }
+        didSet { persistPreference(unmeteredQuality.rawValue, key: "chaimusic.streaming.unmetered") }
     }
     /// Stream quality on mobile data or a personal hotspot. Low Data Mode always streams the lighter format.
     public var meteredQuality: StreamQuality = .high {
-        didSet { persistSettings() }
+        didSet { persistPreference(meteredQuality.rawValue, key: "chaimusic.streaming.metered") }
     }
 
     /// The quality for a stream asked for now, on whatever network the device is on.
@@ -398,6 +398,7 @@ public final class Player {
     private var currentStream: ResolvedStream?
     private let storage: URL?
     private let preferenceDefaults: UserDefaults
+    @ObservationIgnored private var restoringPlaybackPreferences = true
 
     /// The occurrence each loaded AVPlayerItem plays.
     private var occurrences: [ObjectIdentifier: UUID] = [:]
@@ -1372,19 +1373,33 @@ public final class Player {
     // MARK: - Queue editing
 
     public func setShuffle(_ on: Bool) {
+        guard on != queue.isShuffled else { return }
+        applyShuffle(on, smart: smartShuffleSettings.enabled)
+    }
+
+    public func useOrdinaryShuffle() {
+        smartShuffleSettings.enabled = false
+        applyShuffle(true, smart: false)
+    }
+
+    private func applyShuffle(_ on: Bool, smart: Bool) {
         cancelPlaylistLoading()
         cancelRadioLoading()
-        smartShuffleSettings.enabled = false
-        queue.setShuffle(on)
+        if on && smart {
+            queue.setSmartShuffle(true, settings: smartShuffleSettings, context: shuffleContext())
+        } else {
+            queue.setShuffle(on)
+        }
         queueChanged()
     }
 
     public func setSmartShuffle(_ on: Bool) {
-        cancelPlaylistLoading()
-        cancelRadioLoading()
-        smartShuffleSettings.enabled = on
-        queue.setSmartShuffle(on, settings: smartShuffleSettings, context: shuffleContext())
-        queueChanged()
+        if on || queue.isSmartShuffled {
+            if on != smartShuffleSettings.enabled { smartShuffleSettings.enabled = on }
+            if on != queue.isSmartShuffled { applyShuffle(true, smart: on) }
+        } else if smartShuffleSettings.enabled {
+            smartShuffleSettings.enabled = false
+        }
     }
 
     public func clearSmartShuffleHistory() {
@@ -1827,6 +1842,17 @@ public final class Player {
         deviceSoundProfileMissing = false
     }
 
+    /// Keep the global enhancement controls independent of a temporary device profile.
+    public func setAudioEnhancement(_ settings: AudioEnhancementSettings) {
+        var saved = SoundSettingsStore.load(defaults: preferenceDefaults)
+        saved.enhancement = settings
+        SoundSettingsStore.save(saved, defaults: preferenceDefaults)
+        applyingSoundSelection = true
+        soundSettings.enhancement = settings
+        applyingSoundSelection = false
+        publishEnhancementConfiguration()
+    }
+
     private func installSoundProfile(_ settings: SoundSettings, preset: EqualizerPreset, automatically: Bool) {
         let previousLimit = routedOutputLimit ?? soundSettings.normalized.outputLimit
         let normalized = settings.normalized
@@ -1837,8 +1863,10 @@ public final class Player {
         equalizer = preset
         soundSettings = normalized
         applyingSoundSelection = false
-        persistSettings()
-        SoundSettingsStore.save(normalized, defaults: preferenceDefaults)
+        if !automatically {
+            preferenceDefaults.set(preset.rawValue, forKey: "chaimusic.equalizer")
+            SoundSettingsStore.save(normalized, defaults: preferenceDefaults)
+        }
         applySoundSettings()
         if automatically, normalized.outputLimit > previousLimit {
             soundOutputRampTask = Task { [weak self] in
@@ -1905,14 +1933,12 @@ public final class Player {
     }
 
     private func observeEnhancementResources() {
-        for name in [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification] {
-            enhancementObservers.append(Task { [weak self] in
-                for await _ in NotificationCenter.default.notifications(named: name) {
-                    guard let self else { return }
-                    self.refreshEnhancementLimits()
-                }
-            })
-        }
+        enhancementObservers.append(Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: ProcessInfo.thermalStateDidChangeNotification) {
+                guard let self else { return }
+                self.refreshEnhancementLimits()
+            }
+        })
         refreshEnhancementLimits()
     }
 
@@ -1932,8 +1958,7 @@ public final class Player {
     private func enhancementBudget() -> (mode: AudioEnhancementMode, reason: AudioEnhancementLimit?) {
         let externalOutput = avPlayer.isExternalPlaybackActive || audioOutputRoute.outputs.contains { $0.kind == .airPlay }
         return AudioEnhancementResources(externalOutput: externalOutput, memoryPressure: enhancementMemoryPressure,
-            thermalState: ProcessInfo.processInfo.thermalState, buffering: isBuffering,
-            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, foreground: enhancementForeground).budget
+            thermalState: ProcessInfo.processInfo.thermalState, buffering: isBuffering).budget
     }
 
     private func refreshEnhancementLimits() {
@@ -1992,8 +2017,10 @@ public final class Player {
         deviceSoundProfileMissing = false
         deviceSoundManuallyOverridden = false
         appliedDeviceSound = target
-        guard soundSettings != selected.settings || equalizer != selected.preset else { return }
-        installSoundProfile(selected.settings, preset: selected.preset, automatically: true)
+        var deviceSound = selected.settings
+        deviceSound.enhancement = soundSettings.enhancement
+        guard soundSettings != deviceSound || equalizer != selected.preset else { return }
+        installSoundProfile(deviceSound, preset: selected.preset, automatically: true)
     }
 
     private var limitedOutputGain: Float {
@@ -2082,7 +2109,26 @@ public final class Player {
         guard usesStandby, wantsToPlay, !stopsAtEndOfSong,
               let item = avPlayer.currentItem, occurrences[ObjectIdentifier(item)] == id, queue.current?.id == id,
               let standby, preparedTarget(for: standby.item) != nil else { return }
-        if autoMix { AutoMixLog.note("no plan in time for \(queue.current?.song.title ?? "?"): plain \(crossfadeDuration.s1) s crossfade") }
+        if autoMix,
+           !avPlayer.isExternalPlaybackActive, !standby.player.isExternalPlaybackActive,
+           standby.item.status == .readyToPlay,
+           TransitionDSP.of(item) != nil, TransitionDSP.of(standby.item) != nil,
+           let target = preparedTarget(for: standby.item) {
+            let now = item.currentTime().seconds
+            let end = item.forwardPlaybackEndTime.seconds
+            let cue = now + Self.autoMixLead * heardRate
+            standby.item.cancelPendingSeeks()
+            let incomingPosition = standby.item.currentTime().seconds
+            if let plan = TransitionPlanner.unmeasuredHandoff(cue: cue, end: end,
+                incomingPosition: incomingPosition, outgoingRate: heardRate) {
+                autoMixPlanningTask?.cancel()
+                let key = PlanKey(from: id, target: target, outgoingRate: heardRate)
+                autoMixPlan = (key, plan)
+                startAutoMix(from: id)
+                return
+            }
+        }
+        if autoMix { AutoMixLog.note("Audio channels or cue unavailable; using crossfade") }
         let left = item.forwardPlaybackEndTime.seconds - item.currentTime().seconds
         let fade = min(crossfadeDuration, max(1, left))
         trace("crossfade over \(fade)s")
@@ -2285,12 +2331,12 @@ public final class Player {
                   autoMix, queue.current?.id == fromId, standby?.item === next.item,
                   preparedTarget(for: next.item) == target else { return }
             guard let a, let b else {
-                AutoMixLog.note("plan \(from.song.title) → \(to.song.title): no measurements, plain crossfade")
+                AutoMixLog.note("plan \(from.song.title) → \(to.song.title): no measurements; EQ handoff if the channels are ready")
                 return
             }
             guard let plan = TransitionPlanner.plan(from: a, to: b, context: .init(outgoingEnd: end, albumNeighbours: neighbours,
                                                                                     outgoingRate: key.outgoingRate)) else {
-                AutoMixLog.note("plan \(from.song.title) → \(to.song.title): too short to mix, plain crossfade")
+                AutoMixLog.note("plan \(from.song.title) → \(to.song.title): too short for a measured mix")
                 return
             }
             AutoMixLog.note("plan \(from.song.title) → \(to.song.title): \(plan.summary)")
@@ -2309,7 +2355,7 @@ public final class Player {
             }
             autoMixPlan = (key, plan)
             if position() > plan.cue - Self.autoMixLead {
-                AutoMixLog.note("plan came after its cue (at \(position().s1) s); plain crossfade this time")
+                AutoMixLog.note("plan came after its cue (at \(position().s1) s); EQ handoff if the channels are ready")
             }
             armCrossfade()
         }
@@ -3087,7 +3133,6 @@ public final class Player {
 
     /// Foregrounding never overrides a pause or an exhausted/permanent failure.
     public func applicationBecameActive() {
-        enhancementForeground = true
         refreshEnhancementLimits()
         guard !evaluateSleepTimer(), !isPlaybackSessionFinished else { return }
         mayResumeRestoredQueue = true
@@ -3101,8 +3146,6 @@ public final class Player {
     /// Only cold-launch restoration needs a foreground scene. Existing background audio and
     /// an explicitly requested stream recovery continue normally when the scene deactivates.
     public func applicationBecameInactive() {
-        enhancementForeground = false
-        refreshEnhancementLimits()
         _ = evaluateSleepTimer()
         mayResumeRestoredQueue = false
     }
@@ -3577,22 +3620,15 @@ public final class Player {
         } else if playbackStorage.failure == nil { playbackStorage.failure = .positionWrite }
     }
 
-    private func persistSettings() {
-        preferenceDefaults.set(autoplay, forKey: "chaimusic.autoplay")
-        preferenceDefaults.set(normalizesVolume, forKey: "chaimusic.normalizeVolume")
-        preferenceDefaults.set(cachesWhileStreaming, forKey: "chaimusic.cacheWhileStreaming")
-        preferenceDefaults.set(crossfades, forKey: "chaimusic.crossfade")
-        preferenceDefaults.set(crossfadeDuration, forKey: "chaimusic.crossfadeDuration")
-        preferenceDefaults.set(autoMix, forKey: "chaimusic.autoMix")
-        preferenceDefaults.set(equalizer.rawValue, forKey: "chaimusic.equalizer")
-        preferenceDefaults.set(unmeteredQuality.rawValue, forKey: "chaimusic.streaming.unmetered")
-        preferenceDefaults.set(meteredQuality.rawValue, forKey: "chaimusic.streaming.metered")
+    private func persistPreference(_ value: Any, key: String) {
+        guard !restoringPlaybackPreferences else { return }
+        preferenceDefaults.set(value, forKey: key)
     }
 
     /// The last queue initially comes back paused; optional resume waits for foreground
     /// activation and an available stream or local file.
     private func restore() {
-        // Both are read before either is set: setting one saves both.
+        // Loading one setting can trigger the same observers as a user change.
         let defaults = preferenceDefaults
         let savedAutoplay = defaults.object(forKey: "chaimusic.autoplay") as? Bool
         let savedNormalize = defaults.object(forKey: "chaimusic.normalizeVolume") as? Bool
@@ -3619,6 +3655,7 @@ public final class Player {
         if let savedCaching { cachesWhileStreaming = savedCaching }
         if let savedCrossfade { crossfades = savedCrossfade }
         if let savedCrossfadeDuration { crossfadeDuration = min(12, max(1, savedCrossfadeDuration)) }
+        restoringPlaybackPreferences = false
         guard let queueFile else { return }
         let primary = PlaybackQueueSnapshot.read(queueFile)
         let backup = PlaybackQueueSnapshot.read(queueBackupFile)
