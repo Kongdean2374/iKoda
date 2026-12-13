@@ -37744,6 +37744,26 @@
           }
         }
       }
+    },
+    "Selected Effects": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已選音效"
+          }
+        }
+      }
+    },
+    "Compare with the enhancement and spatial sound bypassed. EQ and system volume remain active.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫時略過音質增強與空間音訊，等化器與系統音量仍會生效。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

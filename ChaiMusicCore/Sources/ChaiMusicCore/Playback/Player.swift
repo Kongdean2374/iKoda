@@ -2097,13 +2097,15 @@ public final class Player {
 
     /// Keep the global enhancement controls independent of a temporary device profile.
     public func setAudioEnhancement(_ settings: AudioEnhancementSettings) {
+        let leavesComparison = settings.isEnabled != soundSettings.enhancement.isEnabled
         var saved = SoundSettingsStore.load(defaults: preferenceDefaults)
         saved.enhancement = settings
         SoundSettingsStore.save(saved, defaults: preferenceDefaults)
         applyingSoundSelection = true
         soundSettings.enhancement = settings
         applyingSoundSelection = false
-        publishEnhancementConfiguration()
+        if leavesComparison && comparesOriginalAudio { comparesOriginalAudio = false }
+        else { publishEnhancementConfiguration() }
     }
 
     private func installSoundProfile(_ settings: SoundSettings, preset: EqualizerPreset, automatically: Bool) {

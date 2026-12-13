@@ -78,6 +78,17 @@ struct AudioEngineProView: View {
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("enhancement.style")
                 }
+                if player.soundSettings.enhancement.isEnabled || player.spatialRouteConfirmed {
+                    Button {
+                        player.comparesOriginalAudio.toggle()
+                    } label: {
+                        LabeledContent("Audio Comparison") {
+                            Text(player.comparesOriginalAudio ? AudioEnhancementMode.original.displayName : String(localized: "Selected Effects"))
+                        }
+                    }
+                    .accessibilityIdentifier("enhancement.compare")
+                    .accessibilityHint(Text("Compare with the enhancement and spatial sound bypassed. EQ and system volume remain active."))
+                }
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let report = player.audioEnhancementTelemetry
                     LabeledContent("Active Mode", value: report.active ? report.mode.displayName : String(localized: "Original Audio"))

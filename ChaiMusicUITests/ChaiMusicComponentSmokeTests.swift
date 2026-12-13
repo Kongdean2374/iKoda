@@ -1017,6 +1017,12 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let strongImpact = NSPredicate(format: "value == %@ OR label == %@",
             "Strong Impact", "Listening Style, Strong Impact")
         expectState(style, matching: strongImpact)
+        let compare = app.buttons["enhancement.compare"]
+        reveal(compare, in: app)
+        compare.tap()
+        expectState(compare, matching: NSPredicate(format: "label CONTAINS %@ OR value == %@", "Original Audio", "Original Audio"))
+        compare.tap()
+        expectState(compare, matching: NSPredicate(format: "label CONTAINS %@ OR value == %@", "Selected Effects", "Selected Effects"))
         capture(app, "audio-engine-controls")
 
         let diagnostics = app.buttons["enhancement.diagnostics"]
