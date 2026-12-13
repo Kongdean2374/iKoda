@@ -9,7 +9,7 @@ import Testing
             #expect(NeuralInferenceBackend.matches(backend.predict(input), AACBandEstimator.predict(input)))
         }
         #if canImport(Accelerate)
-        #expect(backend.name == "bnns-graph-cpu")
+        #expect(backend.name == "bnns-cpu")
         #expect(backend.failures == 0)
         #endif
     }

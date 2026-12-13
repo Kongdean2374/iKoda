@@ -3,9 +3,6 @@ import Foundation
 import Accelerate
 #endif
 
-/// Owns a prepared inference context for one processing pipeline. Graph creation,
-/// tensor allocation and reference parity checks happen during initialization,
-/// never inside predict(). A failed backend remains on native Swift.
 public struct NeuralInferenceMetrics: Codable, Equatable, Sendable {
     public internal(set) var modelVersion = "aac-relative-spectrum-v1"
     public internal(set) var asynchronousRequests: UInt64 = 0
@@ -18,6 +15,72 @@ public struct NeuralInferenceMetrics: Codable, Equatable, Sendable {
     public internal(set) var latestInferenceMicroseconds: Double?
 }
 
+#if canImport(Accelerate)
+/// Owns the two CPU filters and the descriptors backing their weights for one tap.
+private final class BNNSBandInference {
+    private let input, hidden, output: BNNSNDArrayDescriptor
+    private let weights1, weights2, bias1, bias2: BNNSNDArrayDescriptor
+    private var first, second: BNNS.FullyConnectedLayer?
+
+    private static func matrix(_ values: [Float], input: Int, output: Int) -> BNNSNDArrayDescriptor {
+        let descriptor = BNNSNDArrayDescriptor.allocate(initializingFrom: values, shape: .matrixRowMajor(input, output))
+        // The dense kernel expects the input coordinate to be contiguous.
+        if descriptor.size.0 == input && descriptor.size.1 == output { return descriptor }
+        descriptor.deallocate()
+        return .allocate(initializingFrom: values, shape: .matrixRowMajor(output, input))
+    }
+
+    init?() {
+        input = .allocate(repeating: Float.zero, shape: .vector(16))
+        hidden = .allocate(repeating: Float.zero, shape: .vector(24))
+        output = .allocate(repeating: Float.zero, shape: .vector(16))
+        weights1 = Self.matrix(AACBandEstimator.w1, input: 16, output: 24)
+        weights2 = Self.matrix(AACBandEstimator.w2, input: 24, output: 16)
+        bias1 = .allocate(initializingFrom: AACBandEstimator.b1, shape: .vector(24))
+        bias2 = .allocate(initializingFrom: AACBandEstimator.b2, shape: .vector(16))
+        var parameters = BNNSFilterParameters()
+        parameters.n_threads = 1
+        first = BNNS.FullyConnectedLayer(input: input, output: hidden, weights: weights1, bias: bias1,
+                                         activation: .tanh, filterParameters: parameters)
+        second = BNNS.FullyConnectedLayer(input: hidden, output: output, weights: weights2, bias: bias2,
+                                          activation: .identity, filterParameters: parameters)
+        // Returning nil after initialization invokes deinit for the owned arrays.
+        guard first != nil, second != nil else { return nil }
+    }
+
+    deinit {
+        first = nil
+        second = nil
+        input.deallocate()
+        hidden.deallocate()
+        output.deallocate()
+        weights1.deallocate()
+        weights2.deallocate()
+        bias1.deallocate()
+        bias2.deallocate()
+    }
+
+    func predict(_ shares: SIMD16<Float>) -> SIMD16<Float>? {
+        guard let first, let second, let featuresBuffer = input.data?.assumingMemoryBound(to: Float.self),
+              let resultBuffer = output.data?.assumingMemoryBound(to: Float.self) else { return nil }
+        let features = AACBandEstimator.features(shares)
+        for i in 0..<16 { featuresBuffer[i] = features[i] }
+        do {
+            try first.apply(batchSize: 1, input: input, output: hidden)
+            try second.apply(batchSize: 1, input: hidden, output: output)
+        } catch { return nil }
+        var result = SIMD16<Float>.zero
+        for i in 0..<16 {
+            guard resultBuffer[i].isFinite else { return nil }
+            result[i] = shares[i] > 0.000000316 ? min(3, max(-3, resultBuffer[i])) : 0
+        }
+        return result
+    }
+}
+#endif
+
+/// Keeps the network kernels and scratch buffers ready before the tap attaches,
+/// then selects a fresh asynchronous result or immediately computes a fallback.
 final class NeuralInferenceBackend {
     private(set) var name = "native-swift"
     private var nativeFailures: UInt64 = 0
@@ -29,71 +92,31 @@ final class NeuralInferenceBackend {
     private var coreML: CoreMLAsyncBackend?
     #endif
     #if canImport(Accelerate)
-    private var graph: BNNSGraph.Context?
-    private var bnnsReady = false
-    private var arguments: [BNNSTensor] = []
-    private var inputIndex = 0, outputIndex = 0
+    private var bnns: BNNSBandInference?
+    private var bnnsDisabled = false
     #endif
+
     init(preferAcceleration: Bool = true, preferCoreML: Bool = true) {
         #if canImport(CoreML) && canImport(os)
-        if preferAcceleration && preferCoreML, let url = CoreMLAsyncBackend.bundledURL() { coreML = CoreMLAsyncBackend(url: url) }
+        if preferAcceleration && preferCoreML, let url = CoreMLAsyncBackend.bundledURL() {
+            coreML = CoreMLAsyncBackend(url: url)
+        }
         #endif
         #if canImport(Accelerate)
         if preferAcceleration {
-            do {
-                var options = BNNSGraph.CompileOptions()
-                options.useSingleThread = true
-                let context = try BNNSGraph.makeContext(options: options) { builder in
-                    let input = builder.argument(name: "features", dataType: Float.self, shape: [1, 16])
-                    let w1: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.w1, shape: [24, 16])
-                    let w2: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.w2, shape: [16, 24])
-                    let b1: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.b1, shape: [1, 24])
-                    let b2: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.b2, shape: [1, 16])
-                    let hidden = input.matmul(other: w1, transposeOther: true, bias: b1).tanh()
-                    return [hidden.matmul(other: w2, transposeOther: true, bias: b2)]
-                }
-                let names = context.argumentNames()
-                guard names.count == 2, let index = names.firstIndex(of: "features") else { nativeFailures += 1; return }
-                var tensors: [BNNSTensor] = []
-                for name in names {
-                    guard let tensor = context.allocateTensor(argument: name, fillKnownDynamicShapes: false) else {
-                        for t in tensors { t.deallocate() }; nativeFailures += 1; return
-                    }
-                    tensors.append(tensor)
-                }
-                graph = context; arguments = tensors; inputIndex = index; outputIndex = 1 - index
-                // Validate the complete graph, including layout, bias and activation.
-                // Do not trust a backend that merely returns finite numbers.
-                for sample in Self.parityInputs() {
-                    guard let actual = accelerated(sample), Self.matches(actual, AACBandEstimator.predict(sample)) else {
-                        disableGraph(); nativeFailures += 1; return
-                    }
-                }
-                bnnsReady = true; name = "bnns-graph-cpu"
-            } catch { nativeFailures += 1; disableGraph() }
+            guard let candidate = BNNSBandInference(), Self.parityInputs().allSatisfy({ input in
+                guard let actual = candidate.predict(input) else { return false }
+                return Self.matches(actual, AACBandEstimator.predict(input))
+            }) else {
+                nativeFailures &+= 1
+                return
+            }
+            bnns = candidate
+            name = "bnns-cpu"
         }
         #endif
     }
-    #if canImport(Accelerate)
-    private func disableGraph() {
-        for tensor in arguments { tensor.deallocate() }
-        arguments.removeAll(); graph = nil; bnnsReady = false; name = "native-swift"
-    }
-    private func accelerated(_ shares: SIMD16<Float>) -> SIMD16<Float>? {
-        guard let graph, let input = arguments[inputIndex].data?.assumingMemoryBound(to: Float.self),
-              let output = arguments[outputIndex].data?.assumingMemoryBound(to: Float.self) else { return nil }
-        let features = AACBandEstimator.features(shares)
-        for i in 0..<16 { input[i] = features[i] }
-        do { try graph.executeFunction(arguments: &arguments) } catch { return nil }
-        var result = SIMD16<Float>.zero
-        for i in 0..<16 {
-            guard output[i].isFinite else { return nil }
-            result[i] = shares[i] > 0.000000316 ? min(3, max(-3, output[i])) : 0
-        }
-        return result
-    }
-    deinit { disableGraph() }
-    #endif
+
     func reset() { generation &+= 1 }
     func predict(_ shares: SIMD16<Float>) -> SIMD16<Float> {
         #if canImport(CoreML) && canImport(os)
@@ -112,10 +135,11 @@ final class NeuralInferenceBackend {
         if coreML != nil { metrics.fallbackCount &+= 1 }
         #endif
         #if canImport(Accelerate)
-        if bnnsReady {
-            if let result = accelerated(shares) { name = "bnns-graph-cpu"; return result }
-            // Mark failed; do not destroy tensors or allocate on the callback.
-            name = "native-swift"; bnnsReady = false; nativeFailures &+= 1
+        if let bnns, !bnnsDisabled {
+            if let result = bnns.predict(shares) { name = "bnns-cpu"; return result }
+            // Keep the filters allocated until the tap is released on failure.
+            bnnsDisabled = true
+            nativeFailures &+= 1
         }
         #endif
         name = "native-swift"
