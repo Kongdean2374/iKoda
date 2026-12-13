@@ -375,7 +375,16 @@ struct IntersamplePeakLimiter {
         if !enabled && mix == 0 { gain = 1; hold = 0; return SIMD2(a,b) }
         // Keep the dry path exact while disabled. Warm up history before
         // crossing to the fixed lookahead path, including mid-track switches.
-        if filled <= Self.latency { return SIMD2(a,b) }
+        if filled <= Self.latency {
+            // During initial/seek warmup there is no lookahead yet. Apply the
+            // conservative FIR absolute-sum bound before any hot EQ escapes.
+            let amplitude = max(abs(a), abs(b))
+            let safe = enabled ? min(1, transitionCeiling / max(0.000_001, amplitude)) : 1
+            let result = SIMD2(a,b) * safe
+            output.push(result[0], result[1])
+            measuredPeak = max(measuredPeak, output.peak(coefficients))
+            return result
+        }
         mix = enabled ? min(1, mix + 1/64) : max(0, mix - 1/64)
         let peak = input.peak(coefficients)
         let needed: Float = min(1, 0.86 / max(0.86, peak))

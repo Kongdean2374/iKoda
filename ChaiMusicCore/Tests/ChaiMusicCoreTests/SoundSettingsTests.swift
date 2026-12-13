@@ -95,6 +95,111 @@ struct SoundSettingsTests {
         #expect(10 * log10(outputPower / inputPower) < -11.5)
     }
 
+    @Test(arguments: [44_100, 48_000, 96_000], [false, true])
+    func adaptiveEQRecoversHeadroomWithStereoLinkedFinalPeakSafety(rate: Int, stereo: Bool) {
+        var settings = SoundSettings()
+        settings.bassBoostDB = 8
+        let design = Equalizer.soundDesign(settings, preset: .bassBooster, sampleRate: Double(rate))
+        var left = SoundProcessor(), right = SoundProcessor()
+        left.configure(design: design, sampleRate: Double(rate), smooth: false)
+        right.configure(design: design, sampleRate: Double(rate), smooth: false)
+        var recovery = AdaptiveEQHeadroom(rate: Double(rate), stereo: stereo)
+        recovery.configure(design)
+        var limiter = IntersamplePeakLimiter(rate: Double(rate))
+        var before = MomentaryKWeighting(rate: Double(rate), stereo: stereo)
+        var after = MomentaryKWeighting(rate: Double(rate), stereo: stereo)
+        var samplePeak: Float = 0
+        var finite = true
+        var stereoError: Float = 0
+        var fixedPower = 0.0, recoveredPower = 0.0
+        let started = DispatchTime.now().uptimeNanoseconds
+        limiter.beginBlock()
+        for i in 0..<(rate * 4) {
+            let t = Double(i) / Double(rate)
+            let a = Float(0.055 * sin(2 * Double.pi * 55 * t) + 0.24 * sin(2 * Double.pi * 1000 * t))
+            let b = stereo ? -a : a
+            let x = left.run(a), y = stereo ? right.run(b) : x
+            let wet = recovery.run(dryL: a, dryR: b, eqL: x, eqR: y)
+            let out = limiter.run(wet[0], wet[1], enabled: true)
+            before.run(x, y); after.run(out[0], out[1])
+            samplePeak = max(samplePeak, abs(out[0]), abs(out[1]))
+            finite = finite && out[0].isFinite && out[1].isFinite
+            stereoError = max(stereoError, abs(stereo ? out[0] + out[1] : out[0] - out[1]))
+            if i >= rate * 3 {
+                fixedPower += Double(x * x)
+                recoveredPower += Double(out[0] * out[0])
+            }
+        }
+        let gainDB = 10 * log10(recoveredPower / fixedPower)
+        #expect(gainDB > 4)
+        #expect(gainDB <= Double(20 * log10(design.recoveryLimit)) + 0.1)
+        #expect(finite && samplePeak < 1 && limiter.measuredPeak < 1)
+        #expect(stereoError < 0.000_01)
+        #expect((after.lufs ?? -100) - (before.lufs ?? -100) > 4)
+        print("EQ HEADROOM rate=\(rate) stereo=\(stereo) recovered=\(gainDB) dB momentary=\(after.lufs ?? -100) LUFS peak=\(limiter.measuredPeak) elapsed_ms=\(Double(DispatchTime.now().uptimeNanoseconds - started)/1e6)")
+    }
+
+    @Test func adaptiveEQDoesNotEraseManualPreampOrChaseQuietPassages() {
+        let rate = 48_000
+        var settings = SoundSettings()
+        settings.bassBoostDB = 12
+        settings.preampDB = -8
+        let design = Equalizer.soundDesign(settings, preset: .bassBooster, sampleRate: Double(rate))
+        var processor = SoundProcessor()
+        processor.configure(design: design, sampleRate: Double(rate), smooth: false)
+        var recovery = AdaptiveEQHeadroom(rate: Double(rate), stereo: false)
+        recovery.configure(design)
+        var limiter = IntersamplePeakLimiter(rate: Double(rate))
+        var loud = 0.0, quiet = 0.0
+        var gainAtLoud: Float = 1
+        for i in 0..<(rate * 6) {
+            let amplitude = i < rate * 3 ? 0.2 : 0.02
+            let x = Float(amplitude * sin(2 * Double.pi * 1000 * Double(i) / Double(rate)))
+            let eq = processor.run(x)
+            let y = recovery.run(dryL: x, dryR: x, eqL: eq, eqR: eq)
+            let out = limiter.run(y[0], y[1], enabled: true)[0]
+            if i >= rate * 2 && i < rate * 3 { loud += Double(out * out); gainAtLoud = recovery.gain }
+            if i >= rate * 5 { quiet += Double(out * out) }
+        }
+        #expect(recovery.gain <= design.recoveryLimit + 0.000_1)
+        #expect(gainAtLoud <= design.recoveryLimit + 0.000_1)
+        #expect(abs(10 * log10(loud / quiet) - 20) < 1)
+        recovery.reset()
+        #expect(recovery.gain == 1)
+        #expect(recovery.run(dryL: 0, dryR: 0, eqL: 0, eqR: 0) == .zero)
+    }
+
+    @Test func hotEQRetainsBassShapeAndBoundsPeaksWithoutStaticSoftClipping() {
+        let rate = 48_000
+        var settings = SoundSettings()
+        settings.bassBoostDB = 12
+        let design = Equalizer.soundDesign(settings, preset: .bassBooster, sampleRate: Double(rate))
+        var processor = SoundProcessor()
+        processor.configure(design: design, sampleRate: Double(rate), smooth: false)
+        var recovery = AdaptiveEQHeadroom(rate: Double(rate), stereo: false)
+        recovery.configure(design)
+        var limiter = IntersamplePeakLimiter(rate: Double(rate))
+        var fundamental = SIMD2<Double>.zero, third = SIMD2<Double>.zero
+        var maxPeak: Float = 0
+        limiter.beginBlock()
+        for i in 0..<(rate * 4) {
+            let phase = 2 * Double.pi * 60 * Double(i) / Double(rate)
+            let x = Float(0.65 * sin(phase))
+            let eq = processor.run(x)
+            let wet = recovery.run(dryL: x, dryR: x, eqL: eq, eqR: eq)
+            let y = limiter.run(wet[0], wet[1], enabled: true)[0]
+            maxPeak = max(maxPeak, abs(y))
+            if i >= rate * 3 {
+                fundamental += SIMD2(sin(phase), cos(phase)) * Double(y)
+                third += SIMD2(sin(3 * phase), cos(3 * phase)) * Double(y)
+            }
+        }
+        let thd3 = hypot(third[0], third[1]) / hypot(fundamental[0], fundamental[1])
+        #expect(thd3 < 0.01)
+        #expect(maxPeak < 1 && limiter.measuredPeak < 1)
+        print("EQ HEADROOM hot 60Hz third-harmonic ratio=\(thd3) peak=\(limiter.measuredPeak)")
+    }
+
     @Test func allPresetsSwitchWithoutNonFiniteSamplesAndSafetyBoundsTransients() {
         var processor = SoundProcessor()
         var settings = SoundSettings()

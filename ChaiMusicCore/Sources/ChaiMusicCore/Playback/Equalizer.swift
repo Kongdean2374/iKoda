@@ -73,6 +73,10 @@ nonisolated enum Equalizer {
         var sections: [Biquad.Coefficients]
         /// Linear gain applied after the sections.
         var preamp: Float
+        /// Explicit requested gain, separate from the conservative fixed fallback.
+        /// Recovery is only allowed on a validated mono/stereo PCM path with a final limiter.
+        var requestedPreamp: Float = 1
+        var recoveryLimit: Float { max(1, requestedPreamp / max(preamp, 0.000_001)) }
     }
 
     /// Nil when the curve is flat: the song passes untouched.
@@ -111,7 +115,8 @@ nonisolated enum Equalizer {
         let peak = peakResponse(sections, sampleRate: rate)
         // A positive user preamp consumes existing headroom, rather than silently clipping.
         let safeDB = min(requested, -peak)
-        return Design(sections: sections, preamp: pow(10, safeDB / 20))
+        return Design(sections: sections, preamp: pow(10, safeDB / 20),
+                      requestedPreamp: pow(10, requested / 20))
     }
 
     /// The curve's highest point in decibels, over the audible range.
