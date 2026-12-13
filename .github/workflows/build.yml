@@ -122,7 +122,16 @@ jobs:
         working-directory: ChaiMusicCore
         run: |
           set -o pipefail
-          swift test 2>&1 | tee ../core-tests.log
+          # Run the real-time freshness check before the large parallel suite.
+          # Both partitions must pass. The first keeps the 250 ms production gate
+          # and actually compiles, loads and checks the bundled model.
+          neural_status=0
+          swift test --filter AppleNeuralBackendTests 2>&1 | tee ../core-apple-neural-tests.log || neural_status=$?
+          grep -q 'Test bundledCoreMLModelProducesFreshPredictions() passed' ../core-apple-neural-tests.log || neural_status=1
+          grep -q 'Test nativeAndBNNSUseTheSameWeights() passed' ../core-apple-neural-tests.log || neural_status=1
+          core_status=0
+          swift test --skip AppleNeuralBackendTests 2>&1 | tee ../core-tests.log || core_status=$?
+          test "$neural_status" -eq 0 && test "$core_status" -eq 0
 
       - name: Collect Core test crash diagnostics
         if: failure()
@@ -156,6 +165,7 @@ jobs:
         with:
           name: ${{ steps.version.outputs.artifact_name }}-core-tests-log
           path: |
+            core-apple-neural-tests.log
             core-tests.log
             test-diagnostics/
           if-no-files-found: ignore
