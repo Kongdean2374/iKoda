@@ -48,22 +48,19 @@ struct AudioEngineProView: View {
     var body: some View {
         Form {
             Section {
-                HStack {
-                    Text("Enhanced Audio").accessibilityHidden(true)
-                    Spacer()
-                    Toggle("Enhanced Audio", isOn: Binding(
-                        get: { player.soundSettings.enhancement.isEnabled },
-                        set: { enabled in
-                            var settings = player.soundSettings.enhancement
-                            settings.setEnabled(enabled)
-                            player.setAudioEnhancement(settings)
-                        }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .accessibilityLabel(Text("Enhanced Audio"))
-                    .accessibilityIdentifier("enhancement.enabled")
+                Picker("Audio Quality", selection: Binding(
+                    get: { player.soundSettings.enhancement.isEnabled },
+                    set: { enabled in
+                        var settings = player.soundSettings.enhancement
+                        settings.setEnabled(enabled)
+                        player.setAudioEnhancement(settings)
+                    }
+                )) {
+                    Text("Original Audio").tag(false)
+                    Text("Enhanced Audio").tag(true)
                 }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("enhancement.mode")
                 if player.soundSettings.enhancement.isEnabled {
                     Picker("Listening Style", selection: Binding(
                         get: { player.soundSettings.enhancement.style },
@@ -86,6 +83,8 @@ struct AudioEngineProView: View {
                             Text(player.comparesOriginalAudio ? AudioEnhancementMode.original.displayName : String(localized: "Selected Effects"))
                         }
                     }
+                    .accessibilityLabel(Text("Audio Comparison"))
+                    .accessibilityValue(Text(player.comparesOriginalAudio ? AudioEnhancementMode.original.displayName : String(localized: "Selected Effects")))
                     .accessibilityIdentifier("enhancement.compare")
                     .accessibilityHint(Text("Compare with the enhancement and spatial sound bypassed. EQ and system volume remain active."))
                 }
@@ -254,7 +253,7 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Harmonic Oversampling"), t.harmonicOversampling.map { $0.formatted() + "×" }),
                     row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent.precision(.fractionLength(1))))
                 ])
-            ], reportIdentifier: "enhancement.report", header: AnyView(captureControls))
+            ], reportIdentifier: "enhancement.report", header: AnyView(captureControls), prefersInlineTitle: true)
         }
     }
 
@@ -272,8 +271,18 @@ private struct AudioEngineDiagnostics: View {
             if player.audioDiagnosticStatus == .recording || player.audioDiagnosticStatus == .armed {
                 Text(player.audioDiagnosticStatus == .armed ? String(localized: "Waiting for next song") : String(localized: "Recording audio diagnostics"))
                     .accessibilityIdentifier("enhancement.capture.state")
-                Text(player.audioDiagnosticSampleCount.formatted()).font(.caption).monospacedDigit()
-                    .accessibilityIdentifier("enhancement.capture.samples")
+                if player.audioDiagnosticStatus == .recording {
+                    HStack {
+                        Text("Recorded Samples")
+                        Text(player.audioDiagnosticSampleCount.formatted())
+                            .accessibilityIdentifier("enhancement.capture.samples")
+                        Spacer()
+                        Text(Duration.seconds(player.audioDiagnosticElapsedSeconds), format: .time(pattern: .minuteSecond))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                }
                 Button("Stop and Export Recording", systemImage: "stop.circle") { player.stopAudioDiagnostics() }
                     .accessibilityIdentifier("enhancement.capture.stop")
             } else if player.audioDiagnosticStatus == .exporting {
@@ -297,6 +306,8 @@ private struct AudioEngineDiagnostics: View {
             Text("Samples every 0.25 seconds while the app can run. Pauses, seeks and suspension can create gaps. No raw audio is stored.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        // Several actions share one list row. Each owns its touch region.
+        .buttonStyle(.borderless)
         .font(.subheadline)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)

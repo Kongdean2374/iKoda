@@ -1006,11 +1006,13 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         }
         var app = launch(extraArguments: arguments)
         openEngine(app)
-        let enabled = app.switches["enhancement.enabled"]
-        reveal(enabled, in: app)
-        expectValue("0", from: enabled)
-        enabled.tap()
-        expectValue("1", from: enabled)
+        let selected = NSPredicate(format: "selected == true")
+        let mode = app.segmentedControls["enhancement.mode"]
+        reveal(mode, in: app)
+        expectState(mode.buttons["Original Audio"], matching: selected)
+        let enhanced = mode.buttons["Enhanced Audio"]
+        enhanced.tap()
+        expectState(enhanced, matching: selected)
         let style = app.buttons["enhancement.style"]
         style.tap()
         app.buttons["Strong Impact"].tap()
@@ -1039,13 +1041,13 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
 
         app = launch(extraArguments: arguments)
         openEngine(app)
-        expectValue("1", from: app.switches["enhancement.enabled"])
+        expectState(app.segmentedControls["enhancement.mode"].buttons["Enhanced Audio"], matching: selected)
         expectState(app.buttons["enhancement.style"], matching: strongImpact)
         let reset = app.buttons["enhancement.reset"]
         reveal(reset, in: app)
         reset.tap()
         app.buttons["Reset"].tap()
-        expectValue("0", from: app.switches["enhancement.enabled"])
+        expectState(app.segmentedControls["enhancement.mode"].buttons["Original Audio"], matching: selected)
         XCTAssertFalse(app.buttons["enhancement.style"].exists)
     }
 

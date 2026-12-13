@@ -37764,6 +37764,16 @@
           }
         }
       }
+    },
+    "Recorded Samples": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已錄取樣數"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

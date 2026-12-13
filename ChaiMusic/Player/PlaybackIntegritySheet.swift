@@ -14,6 +14,7 @@ struct IntegrityReadout: View {
     var refresh: (() -> Void)? = nil
     var refreshing = false
     var header: AnyView? = nil
+    var prefersInlineTitle = false
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
@@ -62,6 +63,7 @@ struct IntegrityReadout: View {
                 .accessibilityIdentifier("integrity.copy")
             }
             .navigationTitle(title)
+            .navigationBarTitleDisplayMode(prefersInlineTitle ? .inline : .automatic)
             .accessibilityIdentifier(reportIdentifier)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

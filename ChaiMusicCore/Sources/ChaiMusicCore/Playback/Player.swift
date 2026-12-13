@@ -233,9 +233,7 @@ public final class Player {
 
     public var spatialTrackingAvailable: Bool {
         #if os(iOS)
-        let permission = CMHeadphoneMotionManager.authorizationStatus()
-        return spatialOutputCompatible && spatialAudioMode != .calibratedSpeakers
-            && permission != .denied && permission != .restricted && headphoneMotion.isDeviceMotionAvailable
+        spatialOutputCompatible && spatialAudioMode != .calibratedSpeakers && spatialMotionSupported != false
         #else
         return false
         #endif
@@ -251,7 +249,8 @@ public final class Player {
     @ObservationIgnored private var spatialRouteIdentity: [String] = []
     @ObservationIgnored private var spatialMotionTask: Task<Void, Never>?
     #if os(iOS)
-    @ObservationIgnored private let headphoneMotion = CMHeadphoneMotionManager()
+    @ObservationIgnored private var headphoneMotion: CMHeadphoneMotionManager?
+    private var spatialMotionSupported: Bool?
     @ObservationIgnored private var spatialYawOrigin: Double?
     @ObservationIgnored private var spatialMotionTimestamp: TimeInterval = -1
     #endif
@@ -259,6 +258,7 @@ public final class Player {
     public private(set) var lastAudioDiagnosticInterrupted = false
     public private(set) var audioDiagnosticStatus: AudioDiagnosticStatus = .idle
     public private(set) var audioDiagnosticSampleCount = 0
+    public var audioDiagnosticElapsedSeconds: Double { audioDiagnosticCapture?.samples.last?.elapsedSeconds ?? 0 }
     public private(set) var audioDiagnosticJSONFile: URL?
     public private(set) var audioDiagnosticCSVFile: URL?
     @ObservationIgnored private var audioDiagnosticTask: Task<Void, Never>?
@@ -2170,6 +2170,9 @@ public final class Player {
         if route.identity != audioOutputRoute.identity {
             spatialRouteConfirmed = false
             stopSpatialTracking()
+            #if os(iOS)
+            spatialMotionSupported = nil
+            #endif
         }
         audioOutputRoute = route
         publishSpatialPolicy()
@@ -2222,7 +2225,7 @@ public final class Player {
         spatialMotionTask?.cancel()
         spatialMotionTask = nil
         #if os(iOS)
-        headphoneMotion.stopDeviceMotionUpdates()
+        headphoneMotion?.stopDeviceMotionUpdates()
         spatialYawOrigin = nil
         spatialMotionTimestamp = -1
         #endif
@@ -2243,20 +2246,34 @@ public final class Player {
 
     private func refreshSpatialTracking() {
         #if os(iOS)
-        guard canRunSpatialTracking, spatialHeadTracking, spatialRouteConfirmed, spatialTrackingAvailable,
+        guard canRunSpatialTracking, spatialHeadTracking, spatialRouteConfirmed, spatialOutputCompatible,
               spatialAudioMode == .studio || spatialAudioMode == .concert else {
             if spatialMotionTask != nil { stopSpatialTracking() }
             return
         }
         guard spatialMotionTask == nil else { return }
-        headphoneMotion.startDeviceMotionUpdates()
+        let permission = CMHeadphoneMotionManager.authorizationStatus()
+        guard permission != .denied, permission != .restricted else {
+            spatialMotionSupported = false
+            return
+        }
+        // Constructing Core Motion may prompt for permission. Only do it
+        // for explicitly requested tracking on a confirmed, usable route.
+        let manager = headphoneMotion ?? CMHeadphoneMotionManager()
+        headphoneMotion = manager
+        spatialMotionSupported = manager.isDeviceMotionAvailable
+        guard manager.isDeviceMotionAvailable else { return }
+        manager.startDeviceMotionUpdates()
         spatialMotionTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
                 guard let self else { return }
-                guard self.headphoneMotion.isDeviceMotionAvailable else { self.stopSpatialTracking(); return }
-                guard let motion = self.headphoneMotion.deviceMotion,
-                      motion.timestamp > self.spatialMotionTimestamp else { continue }
+                guard let manager = self.headphoneMotion, manager.isDeviceMotionAvailable else {
+                    self.spatialMotionSupported = false
+                    self.stopSpatialTracking()
+                    return
+                }
+                guard let motion = manager.deviceMotion, motion.timestamp > self.spatialMotionTimestamp else { continue }
                 self.spatialMotionTimestamp = motion.timestamp
                 let yaw = motion.attitude.yaw
                 guard yaw.isFinite else { continue }
