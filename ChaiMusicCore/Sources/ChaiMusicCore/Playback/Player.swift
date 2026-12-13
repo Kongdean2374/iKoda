@@ -1,4 +1,7 @@
 import AVFoundation
+#if os(iOS)
+import CoreMotion
+#endif
 import AudioToolbox
 import Foundation
 import MediaPlayer
@@ -220,6 +223,36 @@ public final class Player {
     @ObservationIgnored private var applyingSoundSelection = false
     @ObservationIgnored private var restoringSoundSettings = true
     @ObservationIgnored private let enhancementControl = AudioEnhancementControl()
+    public private(set) var spatialAudioMode: SpatialAudioMode = .off
+    public private(set) var spatialRouteConfirmed = false
+    public private(set) var spatialHeadTracking = false
+    public private(set) var spatialCalibration = SpeakerCancellationCalibration()
+    private var systemSpatialAudio = false
+    @ObservationIgnored private var canRunSpatialTracking = false
+    private static let spatialSettingsKey = "chaimusic.audio.spatial.v1"
+
+    public var spatialTrackingAvailable: Bool {
+        #if os(iOS)
+        spatialOutputCompatible && spatialAudioMode != .calibratedSpeakers && headphoneMotion.isDeviceMotionAvailable
+        #else
+        false
+        #endif
+    }
+
+    public var spatialOutputCompatible: Bool {
+        guard !systemSpatialAudio, let output = audioOutputRoute.singleOutput else { return false }
+        return switch output.kind {
+        case .wired, .bluetooth, .usb: true
+        default: false
+        }
+    }
+    @ObservationIgnored private var spatialRouteIdentity: [String] = []
+    @ObservationIgnored private var spatialMotionTask: Task<Void, Never>?
+    #if os(iOS)
+    @ObservationIgnored private let headphoneMotion = CMHeadphoneMotionManager()
+    @ObservationIgnored private var spatialYawOrigin: Double?
+    @ObservationIgnored private var spatialMotionTimestamp: TimeInterval = -1
+    #endif
     public private(set) var audioDiagnosticStatus: AudioDiagnosticStatus = .idle
     public private(set) var audioDiagnosticSampleCount = 0
     public private(set) var audioDiagnosticJSONFile: URL?
@@ -227,7 +260,10 @@ public final class Player {
     @ObservationIgnored private var audioDiagnosticTask: Task<Void, Never>?
     @ObservationIgnored private var audioDiagnosticCapture: AudioDiagnosticCapture?
     @ObservationIgnored private var audioDiagnosticItem: ObjectIdentifier?
+    @ObservationIgnored private var audioDiagnosticTap: TransitionDSP?
     @ObservationIgnored private var audioDiagnosticArmedOccurrence: UUID?
+    @ObservationIgnored private var audioDiagnosticWaitForNext = false
+    @ObservationIgnored private var audioDiagnosticEndObserved = false
     @ObservationIgnored private var audioDiagnosticStart: UInt64 = 0
     @ObservationIgnored private var enhancementObservers: [Task<Void, Never>] = []
     @ObservationIgnored private var enhancementRecoveryTask: Task<Void, Never>?
@@ -270,12 +306,15 @@ public final class Player {
     /// Capture is owned by Player, not the sheet. No render callback allocates
     /// recording arrays or writes files. Background suspension may cause gaps.
     public func startAudioDiagnostics(nextSong: Bool = false) {
-        guard audioDiagnosticStatus != .recording, audioDiagnosticStatus != .armed else { return }
+        guard audioDiagnosticStatus != .recording, audioDiagnosticStatus != .armed, audioDiagnosticStatus != .exporting else { return }
         audioDiagnosticTask?.cancel()
         audioDiagnosticSampleCount = 0
+        audioDiagnosticJSONFile = nil; audioDiagnosticCSVFile = nil
         audioDiagnosticCapture = nil
         audioDiagnosticItem = avPlayer.currentItem.map(ObjectIdentifier.init)
         audioDiagnosticArmedOccurrence = queue.current?.id
+        audioDiagnosticWaitForNext = nextSong
+        audioDiagnosticEndObserved = false
         audioDiagnosticStatus = .armed
         if !nextSong { beginAudioDiagnosticCaptureIfReady() }
         audioDiagnosticTask = Task { [weak self] in
@@ -293,6 +332,8 @@ public final class Player {
               let song = current, occurrences[ObjectIdentifier(item)] == queue.current?.id else { return }
         audioDiagnosticItem = ObjectIdentifier(item)
         audioDiagnosticArmedOccurrence = queue.current?.id
+        audioDiagnosticTap = TransitionDSP.of(item)
+        audioDiagnosticTap?.beginDiagnosticCapture()
         audioDiagnosticStart = DispatchTime.now().uptimeNanoseconds
         audioDiagnosticCapture = .init(
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
@@ -303,11 +344,11 @@ public final class Player {
         pollAudioDiagnostics()
     }
 
-    private func diagnosticSample(elapsed: Double) -> AudioDiagnosticSample {
+    private func diagnosticSample(elapsed: Double, drainTapInterval: Bool = false) -> AudioDiagnosticSample {
         let seconds = avPlayer.currentTime().seconds
         let source = enhancementSourceFormat
         let output = enhancementOutputFormat
-        return .init(elapsedSeconds: elapsed,
+        var sample = AudioDiagnosticSample(elapsedSeconds: elapsed,
                      positionSeconds: seconds.isFinite ? max(0, seconds) : position(),
                      durationSeconds: duration,
                      playing: avPlayer.timeControlStatus == .playing,
@@ -321,35 +362,71 @@ public final class Player {
                      outputSampleRate: output?.sampleRate, outputChannels: output?.channels,
                      outputRoute: audioOutputRoute.singleOutput?.kind.title,
                      localSource: audioInformation.isLocal, telemetry: audioEnhancementTelemetry)
+        let settings = soundSettings.normalized
+        sample.equalizerPreset = equalizer.rawValue
+        sample.equalizerEnabled = settings.enabled
+        sample.customEQEnabled = settings.customEnabled
+        sample.equalizerGainsDB = settings.effectiveGains(preset: equalizer)
+        sample.bassBoostDB = settings.bassBoostDB
+        sample.requestedPreampDB = settings.preampDB
+        sample.appOutputLimit = settings.outputLimit
+        #if os(iOS)
+        sample.systemVolume = AVAudioSession.sharedInstance().outputVolume
+        #endif
+        sample.sourceMimeType = source?.mimeType
+        sample.sourceBitrateEstimated = source?.bitrateIsEstimated
+        sample.sourceMetadataRecovered = source?.recoveredFromFile
+        sample.spatialMode = spatialAudioMode.rawValue
+        sample.spatialRouteConfirmed = spatialRouteConfirmed
+        sample.spatialTrackingRequested = spatialHeadTracking
+        if drainTapInterval {
+            let tap = avPlayer.currentItem.flatMap(TransitionDSP.of)
+            // A replacement tap is a separate clock/counter domain. Do not
+            // merge the old tap's metrics into the new tap's current sample.
+            if let tap, audioDiagnosticTap !== tap {
+                sample.previousTapInterval = audioDiagnosticTap?.endDiagnosticCapture()
+                audioDiagnosticTap = tap
+                tap.beginDiagnosticCapture()
+            }
+            sample.tapInterval = audioDiagnosticTap?.takeDiagnosticInterval()
+        }
+        return sample
     }
 
     public func audioDiagnosticSnapshotJSON() -> String? {
-        guard let data = try? AudioDiagnosticCapture.encoder().encode(diagnosticSample(elapsed: 0)) else { return nil }
+        let snapshot = AudioDiagnosticSnapshot(capturedAt: Date(),
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+            buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+            songTitle: current?.title, sample: diagnosticSample(elapsed: 0))
+        guard let data = try? AudioDiagnosticCapture.encoder().encode(snapshot) else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     private func pollAudioDiagnostics() {
         let item = avPlayer.currentItem.map(ObjectIdentifier.init)
+        let occurrence = queue.current?.id
         if audioDiagnosticStatus == .armed {
-            if item != audioDiagnosticItem || queue.current?.id != audioDiagnosticArmedOccurrence {
+            let nextOccurrence = occurrence != audioDiagnosticArmedOccurrence
+            let repeated = audioDiagnosticEndObserved && item != audioDiagnosticItem
+            if !audioDiagnosticWaitForNext || nextOccurrence || repeated {
                 beginAudioDiagnosticCaptureIfReady()
+            } else {
+                // Playback recovery may replace the same occurrence before it ends.
+                audioDiagnosticItem = item
             }
             return
         }
         guard audioDiagnosticStatus == .recording else { return }
-        guard item == audioDiagnosticItem, queue.current?.id == audioDiagnosticArmedOccurrence else {
-            finishAudioDiagnostics(reason: "itemChanged")
+        guard occurrence == audioDiagnosticArmedOccurrence else {
+            finishAudioDiagnostics(reason: "songChanged")
             return
         }
+        guard let item, occurrences[item] == occurrence else { return }
+        audioDiagnosticItem = item
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - audioDiagnosticStart) / 1e9
-        let sample = diagnosticSample(elapsed: elapsed)
-        if let previous = audioDiagnosticCapture?.samples.last,
-           previous.durationSeconds > 0, previous.positionSeconds >= previous.durationSeconds - 2,
-           sample.positionSeconds < 1 {
-            finishAudioDiagnostics(reason: "loopOrSeekFromEnd")
-            return
-        }
+        let sample = diagnosticSample(elapsed: elapsed, drainTapInterval: true)
         audioDiagnosticCapture?.samples.append(sample)
+        audioDiagnosticCapture?.coverage.append(wall: sample.elapsedSeconds, position: sample.positionSeconds, playing: sample.playing, blocks: sample.telemetry.measuredBlocks)
         audioDiagnosticSampleCount += 1
         if elapsed >= 7200 || audioDiagnosticSampleCount >= 28_800 {
             finishAudioDiagnostics(reason: "captureLimit")
@@ -369,18 +446,31 @@ public final class Player {
         guard var capture = audioDiagnosticCapture, !capture.samples.isEmpty else {
             audioDiagnosticStatus = .idle
             audioDiagnosticCapture = nil
+            _ = audioDiagnosticTap?.endDiagnosticCapture()
+            audioDiagnosticTap = nil
             return
         }
         capture.completionReason = reason
-        do {
-            let urls = try capture.export()
-            audioDiagnosticJSONFile = urls.json
-            audioDiagnosticCSVFile = urls.csv
-            audioDiagnosticStatus = .finished
-        } catch {
-            audioDiagnosticStatus = .failed
+        capture.endedAt = Date()
+        capture.finalUnpolledTapInterval = audioDiagnosticTap?.endDiagnosticCapture()
+        audioDiagnosticTap = nil
+        audioDiagnosticCapture = capture
+        retryAudioDiagnosticExport()
+    }
+
+    public func retryAudioDiagnosticExport() {
+        guard audioDiagnosticStatus != .exporting, let capture = audioDiagnosticCapture else { return }
+        audioDiagnosticStatus = .exporting
+        Task { [weak self] in
+            do {
+                let urls = try await Task.detached(priority: .utility) { try capture.export() }.value
+                guard let self else { return }
+                self.audioDiagnosticJSONFile = urls.json; self.audioDiagnosticCSVFile = urls.csv
+                self.audioDiagnosticCapture = nil; self.audioDiagnosticStatus = .finished
+            } catch {
+                self?.audioDiagnosticStatus = .failed
+            }
         }
-        audioDiagnosticCapture = nil
     }
 
     public var smartShuffleSettings = SmartShuffleSettings() {
@@ -698,6 +788,12 @@ public final class Player {
         _ = SleepTimerStore.save(sleepTimerState, defaults: defaults)
         isPlaybackSessionFinished = sleepTimerState.completion?.action == .finishPlaybackSession
         restore()
+        if let data = defaults.data(forKey: Self.spatialSettingsKey),
+           let values = try? JSONDecoder().decode(SpatialPreferences.self, from: data) {
+            spatialAudioMode = values.mode
+            spatialHeadTracking = values.headTracking
+            if values.calibration.valid { spatialCalibration = values.calibration }
+        }
         if isPlaybackSessionFinished { releaseFinishedSessionResources(notifyApp: false) }
         synchronizeSleepTimer()
         soundProfiles = SoundSettingsStore.profiles(defaults: preferenceDefaults)
@@ -707,6 +803,13 @@ public final class Player {
         observeEnhancementResources()
         observeNetwork()
         refreshAudioInformation()
+        Task { [weak self] in
+            let latest = await Task.detached(priority: .utility) { AudioDiagnosticCapture.mostRecentExport() }.value
+            guard let self, self.audioDiagnosticStatus == .idle, let latest else { return }
+            self.audioDiagnosticJSONFile = latest.json
+            self.audioDiagnosticCSVFile = latest.csv
+            self.audioDiagnosticStatus = .finished
+        }
     }
 
     deinit {
@@ -723,6 +826,7 @@ public final class Player {
         enhancementRecoveryTask?.cancel()
         enhancementMemoryRecoveryTask?.cancel()
         audioDiagnosticTask?.cancel()
+        spatialMotionTask?.cancel()
         for observer in enhancementObservers { observer.cancel() }
         networkTask?.cancel()
         recoveryTask?.cancel()
@@ -2012,7 +2116,9 @@ public final class Player {
     /// Exposed for refreshing Settings; route notifications use the same debounced path.
     public func refreshAudioOutputRoute() {
         #if os(iOS)
-        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map { port in
+        let ports = AVAudioSession.sharedInstance().currentRoute.outputs
+        systemSpatialAudio = ports.contains { $0.isSpatialAudioEnabled }
+        let outputs = ports.map { port in
             let kind: AudioOutputDevice.Kind
             switch port.portType {
             case .builtInSpeaker, .builtInReceiver: kind = .speaker
@@ -2036,13 +2142,107 @@ public final class Player {
             audioVisualizationInput?.reset()
             enhancementControl.mailbox.withLock { $0.resetRevision &+= 1 }
         }
+        if route.identity != audioOutputRoute.identity {
+            spatialRouteConfirmed = false
+            stopSpatialTracking()
+        }
         audioOutputRoute = route
+        publishSpatialPolicy()
+        refreshSpatialTracking()
         refreshEnhancementLimits()
         guard soundRoutePolicy.observe(route) != nil else { return }
         deviceSoundManuallyOverridden = false
         appliedDeviceSound = nil
         deviceSoundProfileMissing = false
         scheduleDeviceSoundApplication(resetOverride: false)
+    }
+
+    public func configureSpatialAudio(_ mode: SpatialAudioMode, confirmed: Bool) {
+        spatialAudioMode = mode
+        spatialRouteConfirmed = confirmed && mode != .off && spatialOutputCompatible
+        spatialRouteIdentity = audioOutputRoute.identity
+        saveSpatialSettings()
+        publishSpatialPolicy()
+        refreshSpatialTracking()
+    }
+
+    public func configureSpeakerCancellation(delayMilliseconds: Float, crossGain: Float) {
+        var value = SpeakerCancellationCalibration()
+        value.delayMilliseconds = delayMilliseconds
+        value.crossGain = crossGain
+        guard value.valid else { return }
+        spatialCalibration = value
+        saveSpatialSettings()
+        publishSpatialPolicy()
+    }
+
+    private func saveSpatialSettings() {
+        let values = SpatialPreferences(mode: spatialAudioMode, headTracking: spatialHeadTracking, calibration: spatialCalibration)
+        if let data = try? JSONEncoder().encode(values) { preferenceDefaults.set(data, forKey: Self.spatialSettingsKey) }
+    }
+
+    private func publishSpatialPolicy() {
+        let confirmed = spatialRouteConfirmed && spatialOutputCompatible && spatialRouteIdentity == audioOutputRoute.identity
+        let mode = spatialAudioMode
+        let calibration = spatialCalibration
+        enhancementControl.mailbox.withLock {
+            $0.spatial.mode = mode
+            $0.spatial.headphonesConfirmed = confirmed && mode != .calibratedSpeakers
+            $0.spatial.speakersConfirmed = confirmed && mode == .calibratedSpeakers
+            $0.spatial.calibration = calibration
+        }
+    }
+
+    private func stopSpatialTracking() {
+        spatialMotionTask?.cancel()
+        spatialMotionTask = nil
+        #if os(iOS)
+        headphoneMotion.stopDeviceMotionUpdates()
+        spatialYawOrigin = nil
+        spatialMotionTimestamp = -1
+        #endif
+        enhancementControl.mailbox.withLock { $0.spatial.yaw = nil; $0.spatial.yawTime = 0 }
+    }
+
+    public func recenterSpatialAudio() {
+        #if os(iOS)
+        spatialYawOrigin = nil
+        #endif
+    }
+
+    public func setSpatialHeadTracking(_ enabled: Bool) {
+        spatialHeadTracking = enabled
+        saveSpatialSettings()
+        refreshSpatialTracking()
+    }
+
+    private func refreshSpatialTracking() {
+        #if os(iOS)
+        guard canRunSpatialTracking, spatialHeadTracking, spatialRouteConfirmed, spatialTrackingAvailable,
+              spatialAudioMode == .studio || spatialAudioMode == .concert else {
+            if spatialMotionTask != nil { stopSpatialTracking() }
+            return
+        }
+        guard spatialMotionTask == nil else { return }
+        headphoneMotion.startDeviceMotionUpdates()
+        spatialMotionTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
+                guard let self else { return }
+                guard self.headphoneMotion.isDeviceMotionAvailable else { self.stopSpatialTracking(); return }
+                guard let motion = self.headphoneMotion.deviceMotion,
+                      motion.timestamp > self.spatialMotionTimestamp else { continue }
+                self.spatialMotionTimestamp = motion.timestamp
+                let yaw = motion.attitude.yaw
+                guard yaw.isFinite else { continue }
+                if self.spatialYawOrigin == nil { self.spatialYawOrigin = yaw }
+                let delta = yaw - (self.spatialYawOrigin ?? yaw)
+                let relative = Float(atan2(sin(delta), cos(delta)))
+                let stamp = DispatchTime.now().uptimeNanoseconds
+                self.enhancementControl.mailbox.withLock { $0.spatial.yaw = relative; $0.spatial.yawTime = stamp }
+            }
+        }
+        #endif
     }
 
     private func publishEnhancementConfiguration() {
@@ -2893,6 +3093,13 @@ public final class Player {
             loadCurrent(at: position())
             return
         }
+        if changedItem, startsFresh {
+            if audioDiagnosticStatus == .recording {
+                finishAudioDiagnostics(reason: loops ? "endOfSong" : "songChanged")
+            } else if audioDiagnosticStatus == .armed, loops {
+                audioDiagnosticEndObserved = true
+            }
+        }
         if let previous, ObjectIdentifier(previous) != item {
             let finishedItem = ObjectIdentifier(previous)
             occurrences[finishedItem] = nil
@@ -2936,7 +3143,10 @@ public final class Player {
         armCrossfade()
         // Running straight on from the last song, the player never stops being "playing",
         // so the new song's start is reported here rather than on a status change.
-        if avPlayer.timeControlStatus == .playing { reportStart() }
+        if avPlayer.timeControlStatus == .playing {
+            reportStart()
+            if audioDiagnosticStatus == .armed { pollAudioDiagnostics() }
+        }
     }
 
     /// Every five seconds while playing, and when playback starts or stops.
@@ -2966,6 +3176,10 @@ public final class Player {
         guard phase == .ready, recovery.pending == nil, !recovery.waitingForNetwork,
               let item, let id = occurrences[item], id == queue.current?.id,
               (avPlayer.currentItem ?? lastAVItem).map(ObjectIdentifier.init) == item else { return }
+        if audioDiagnosticItem == item {
+            if audioDiagnosticStatus == .recording { finishAudioDiagnostics(reason: "endOfSong") }
+            if audioDiagnosticStatus == .armed { audioDiagnosticEndObserved = true }
+        }
         if item == sleepEndItem, sleepTimerSongEnded(occurrenceID: id) { return }
         if sleepTimerState.plan != nil, stopsAtEndOfSong { return }
         if stopsAtEndOfSong {
@@ -3259,6 +3473,9 @@ public final class Player {
 
     /// Foregrounding never overrides a pause or an exhausted/permanent failure.
     public func applicationBecameActive() {
+        canRunSpatialTracking = true
+        refreshAudioOutputRoute()
+        refreshSpatialTracking()
         refreshEnhancementLimits()
         guard !evaluateSleepTimer(), !isPlaybackSessionFinished else { return }
         mayResumeRestoredQueue = true
@@ -3272,6 +3489,9 @@ public final class Player {
     /// Only cold-launch restoration needs a foreground scene. Existing background audio and
     /// an explicitly requested stream recovery continue normally when the scene deactivates.
     public func applicationBecameInactive() {
+        // Continue the listener's fixed spatial scene and all audio DSP.
+        canRunSpatialTracking = false
+        if spatialMotionTask != nil { stopSpatialTracking() }
         _ = evaluateSleepTimer()
         mayResumeRestoredQueue = false
     }

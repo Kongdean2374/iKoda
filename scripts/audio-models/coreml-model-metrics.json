@@ -1,0 +1,5 @@
+{
+  "size": 3528,
+  "sha256": "59cb64508f05bc0bbdcbb76a177a806c686c27ff12b90b2691c86e7be556e6c1",
+  "verification": "wire structure and exact float32 weights only; Apple coremlcompiler and runtime prediction not yet verified"
+}

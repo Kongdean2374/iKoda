@@ -78,10 +78,8 @@ struct AdaptiveSixteenBands {
         spatialGain += (spatialTarget - spatialGain) * step
         let l = left.run(a, b0: b0, a1: a1, a2: a2) * gains
         let r = stereo ? right.run(b, b0: b0, a1: a1, a2: a2) * gains : l
-        var x: Float = 0, y: Float = 0
-        for i in 0..<16 { x += l[i]; y += r[i] }
         let side = stereo ? sideLow.run(sideHigh.run((a - b) * 0.5)) * spatialGain : 0
-        return SIMD2(x + side, y - side)
+        return SIMD2(l.sum() + side, r.sum() - side)
     }
 }
 
@@ -160,7 +158,17 @@ final class CausalSpectralReconstruction {
     private var imag = [Float](repeating: 0, count: 256)
     private let lowerBand: [Int]
     private let blend: [Float]
+    private let tailTaper = (0..<64).map { index in
+        index < 32 ? Float(1) : 0.5 + 0.5 * cos(Float.pi * Float(index - 32) / 32)
+    }
+    private static let dbToNepers = Float(log(10.0) / 20)
     private var smoothed = SIMD16<Float>.zero
+    private var neural = NeuralSpectralPolicy()
+    var neuralMetrics: NeuralInferenceMetrics { neural.metrics }
+    var neuralInferenceCount: UInt64 { neural.inferenceCount }
+    var neuralMaxCorrectionDB: Float { neural.maxCorrectionDB }
+    var neuralBackendName: String { neural.backendName }
+    var neuralBackendFailures: UInt64 { neural.backendFailures }
     private(set) var active = false
 
     init?(rate: Double, stereo: Bool) {
@@ -178,7 +186,8 @@ final class CausalSpectralReconstruction {
         lowerBand = bands; blend = fractions
     }
     deinit { vDSP_destroy_fftsetup(setup) }
-    func reset() {
+    func reset(clearNeural: Bool = true) {
+        if clearNeural { neural.reset() }
         left.reset(); right.reset(); smoothed = .zero; active = false
         for i in prefix.indices { prefix[i] = 0 }
         for i in tailReal.indices { tailReal[i] = 0; tailImag[i] = 0 }
@@ -187,7 +196,7 @@ final class CausalSpectralReconstruction {
     /// Spectral cuts have a modest, bounded transfer function; the separately
     /// measured nonlinear harmonic generator remains responsible for bandwidth
     /// expansion. Do not treat a low high-band share as proof of lost content.
-    func update(shares: SIMD16<Float>, tonal: Float, strength: Float) {
+    func update(shares: SIMD16<Float>, tonal: Float, strength: Float, lowRateAAC: Bool = false) {
         var requested = SIMD16<Float>.zero
         for i in 8..<15 {
             let p = shares[i]
@@ -200,11 +209,15 @@ final class CausalSpectralReconstruction {
         }
         // Attenuation only, no automatic treble lift. Changes are bounded per
         // analysis window, so old overlap tails cannot create large steps.
+        // Model estimates relative spectral correction of existing AAC energy,
+        // not lost waveform restoration. Keep all combined changes bounded.
+        let learned = neural.estimate(shares: shares, strength: strength, lowRateAAC: lowRateAAC)
+        for i in 4..<15 { requested[i] = min(1.2, max(-1.8, requested[i] + learned[i])) }
         smoothed += (requested - smoothed) * 0.24
         var maxCut: Float = 0
         for i in 0..<16 { maxCut = max(maxCut, abs(smoothed[i])) }
         if maxCut < 0.015 {
-            if active { reset() }
+            if active { reset(clearNeural: false) }
             return
         }
         active = true
@@ -212,7 +225,7 @@ final class CausalSpectralReconstruction {
             let bin = min(i, 256 - i)
             let band = lowerBand[bin], f = blend[bin]
             let dB = smoothed[band] * (1 - f) + smoothed[band + 1] * f
-            real[i] = dB * (Float(log(10.0)) / 20)
+            real[i] = dB * Self.dbToNepers
             imag[i] = 0
         }
         // Real cepstrum -> causal cepstrum -> complex minimum-phase response.
@@ -230,8 +243,7 @@ final class CausalSpectralReconstruction {
         Lane.fft(&real, &imag, setup: setup, power: 8, inverse: true)
         for i in 0..<64 {
             prefix[i] = real[i] / 256 - (i == 0 ? 1 : 0)
-            let taper = i < 32 ? Float(1) : 0.5 + 0.5 * cos(Float.pi * Float(i - 32) / 32)
-            tailReal[i] = real[i + 64] / 256 * taper
+            tailReal[i] = real[i + 64] / 256 * tailTaper[i]
             tailReal[i + 64] = 0
         }
         for i in 0..<128 { tailImag[i] = 0 }
@@ -310,10 +322,18 @@ struct IntersamplePeakLimiter {
     static let latency = 16
     private struct History {
         var left = SIMD32<Float>.zero, right = SIMD32<Float>.zero
+        var recentLeft = SIMD16<Float>.zero, recentRight = SIMD16<Float>.zero
         var cursor = 0
+
+        @inline(__always) private static func inserting(_ value: Float, into h: SIMD16<Float>) -> SIMD16<Float> {
+            SIMD16(value, h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], 0, 0, 0, 0)
+        }
+
         mutating func push(_ a: Float, _ b: Float) {
             cursor = (cursor + 31) & 31
             left[cursor] = a; right[cursor] = b
+            recentLeft = Self.inserting(a, into: recentLeft)
+            recentRight = Self.inserting(b, into: recentRight)
         }
         func at(_ delay: Int) -> SIMD2<Float> {
             let i = (cursor + delay) & 31
@@ -322,12 +342,7 @@ struct IntersamplePeakLimiter {
         func peak(_ coefficients: [SIMD16<Float>]) -> Float {
             var peak = max(abs(left[cursor]), abs(right[cursor]))
             for c in coefficients {
-                var l: Float = 0, r: Float = 0
-                for k in 0..<12 {
-                    let i = (cursor + k) & 31
-                    l += c[k] * left[i]; r += c[k] * right[i]
-                }
-                peak = max(peak, abs(l), abs(r))
+                peak = max(peak, abs((c * recentLeft).sum()), abs((c * recentRight).sum()))
             }
             return peak
         }

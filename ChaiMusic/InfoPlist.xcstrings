@@ -68,6 +68,16 @@
           }
         }
       }
+    },
+    "NSMotionUsageDescription": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChaiMusic 只在你啟用頭部追蹤時使用耳機動作資料。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

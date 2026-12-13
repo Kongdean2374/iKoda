@@ -8,6 +8,7 @@ import Testing
     private func render(_ original: [Float], rate: Int = 48_000, mode: AudioEnhancementMode,
                         amount: Float = 1, frames: Int = 256, stereo: Bool = true,
                         interleaved: Bool = true, aacBitrate: Int? = 96_000,
+                        spatial: SpatialRenderPolicy = .init(), comparisonDry: Bool = false,
                         adjust: (inout AudioEnhancementSettings) -> Void = { _ in }) throws -> ([Float], AudioEnhancementTelemetry) {
         let channels = stereo ? 2 : 1
         let metadata = aacBitrate.map { AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2", bitrate: $0, channels: channels) }
@@ -16,6 +17,8 @@ import Testing
         var samples = original
         var config = AudioEnhancementConfiguration()
         config.settings.mode = mode
+        config.spatial = spatial
+        config.comparisonDry = comparisonDry
         config.settings.amount = amount
         config.settings.width = 0.18
         adjust(&config.settings)
@@ -38,6 +41,20 @@ import Testing
         let original = (0..<8192).map { Float(sin(Double($0) * 0.155)) * 0.6 }
         #expect(try render(original, rate: rate, mode: .original, frames: block).0 == original)
         #expect(try render(original, rate: rate, mode: .maximum, amount: 0, frames: block).0 == original)
+    }
+
+    @Test(arguments: [44_100, 48_000, 96_000])
+    func confirmedSpatialSoundUsesDecodedPCMIndependentlyOfEnhancement(rate: Int) throws {
+        var input = Array(repeating: Float.zero, count: rate)
+        input[rate / 2] = 0.7
+        let unconfirmed = SpatialRenderPolicy(mode: .studio)
+        let confirmed = SpatialRenderPolicy(mode: .concert, headphonesConfirmed: true)
+        #expect(try render(input, rate: rate, mode: .original, spatial: unconfirmed).0 == input)
+        let (wet, report) = try render(input, rate: rate, mode: .original, spatial: confirmed)
+        #expect(report.mode == .original && report.spatialProcessingActive == true)
+        #expect(wet.enumerated().contains { $0.offset.isMultiple(of: 2) == false && abs($0.element) > 0.001 })
+        #expect(wet.allSatisfy { $0.isFinite && abs($0) <= 1 })
+        #expect(try render(input, rate: rate, mode: .maximum, spatial: confirmed, comparisonDry: true).0 == input)
     }
 
     @Test(arguments: [256, 4096])

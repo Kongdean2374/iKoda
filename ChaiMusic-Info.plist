@@ -15,6 +15,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSMotionUsageDescription</key>
+	<string>ChaiMusic uses headphone motion only when you enable head tracking.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>ChaiMusic uses the microphone only for voice search or when you choose to identify nearby music.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

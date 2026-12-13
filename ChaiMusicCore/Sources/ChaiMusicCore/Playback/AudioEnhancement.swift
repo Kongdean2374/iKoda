@@ -137,6 +137,7 @@ struct AudioEnhancementConfiguration: Sendable {
     var reason: AudioEnhancementLimit?
     var legacyBassDB: Float = 0
     var resetRevision: UInt64 = 0
+    var spatial = SpatialRenderPolicy()
 
     var mode: AudioEnhancementMode {
         guard settings.isEnabled else { return .original }
@@ -203,6 +204,20 @@ public struct AudioEnhancementTelemetry: Codable, Equatable, Sendable {
     public internal(set) var finalTapStartSeconds: Double?
     public internal(set) var finalTapFrames: Int?
     public internal(set) var eqRecoverySmoothedGain: Float?
+    public internal(set) var neuralMetrics: NeuralInferenceMetrics?
+    public internal(set) var neuralInferenceCount: UInt64?
+    public internal(set) var neuralEstimatedMaxCorrectionDB: Float?
+    public internal(set) var neuralBackendName: String?
+    public internal(set) var neuralBackendFailures: UInt64?
+    public internal(set) var spatialRenderedFrames: UInt64?
+    public internal(set) var spatialTrackingActive: Bool?
+    public internal(set) var virtualBassFrames: UInt64?
+    public internal(set) var virtualBassPeak: Float?
+    public internal(set) var crossTalkFrames: UInt64?
+    public internal(set) var waveformRepairModelVersion: String?
+    public internal(set) var spatialProcessingActive: Bool?
+    public internal(set) var waveformRepairFrames: UInt64?
+    public internal(set) var waveformRepairPeak: Float?
     public internal(set) var adaptiveBandCount: Int?
     public internal(set) var spectralResynthesisActive: Bool?
     public internal(set) var emergencyEvents: UInt64?
@@ -376,6 +391,10 @@ struct AudioEnhancementProcessor {
     private var refining = false
     private var detailedBands: AdaptiveSixteenBands
     private var perceptual: PerceptualAudioStage
+    private var binaural: ModeledBinauralStage
+    private var virtualBass: VirtualBassStage
+    private var crossTalk: CalibratedCrossTalkStage
+    private var waveformRepair: AACWaveformRepair
     private let spectralReconstruction: CausalSpectralReconstruction?
     private var v2Active = false
     private var sourceLoudness: MomentaryKWeighting
@@ -426,6 +445,10 @@ struct AudioEnhancementProcessor {
         refinement = AdaptiveBandRefinement(rate: rate, stereo: channels == 2)
         detailedBands = AdaptiveSixteenBands(rate: rate, stereo: channels == 2)
         perceptual = PerceptualAudioStage(rate: rate, stereo: channels == 2)
+        binaural = ModeledBinauralStage(rate: rate)
+        virtualBass = VirtualBassStage(rate: rate)
+        crossTalk = CalibratedCrossTalkStage(rate: rate)
+        waveformRepair = AACWaveformRepair(rate: rate, stereo: channels == 2)
         spectralReconstruction = CausalSpectralReconstruction(rate: rate, stereo: channels == 2)
         sourceLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
         candidateLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
@@ -451,6 +474,14 @@ struct AudioEnhancementProcessor {
         telemetry.limit = mode != requested ? .callbackBudget : configuration.reason
         telemetry.mode = mode
         telemetry.frames = frames
+        // Space is orthogonal to the enhancer and uses the same pre-EQ PCM.
+        // Recovery/budget policy still protects both, including audio-only space.
+        let spatialAllowed = channels == 2 && !configuration.comparisonDry
+            && min(budgetCeiling.rank, configuration.ceiling.rank) >= AudioEnhancementMode.high.rank
+        let spatialPolicy = spatialAllowed ? configuration.spatial : SpatialRenderPolicy()
+        defer {
+            processSpace(first, stride: stride, second, rightStride: rightStride, frames: frames, policy: spatialPolicy)
+        }
         if targetWet == 0 && wet == 0 {
             telemetry.active = false
             telemetry.harmonicOversampling = nil
@@ -567,9 +598,17 @@ struct AudioEnhancementProcessor {
             let perceptualResidual = v2 ? perceptual.run(left: leftBands, right: rightBands,
                 dynamics: settings.dynamics, transient: settings.transient,
                 width: settings.width, correlation: smoothedCorrelation) : .zero
-            let rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0] + adaptive[0] + spectral[0] + perceptualResidual[0]
-            let rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1] + adaptive[1] + spectral[1] + perceptualResidual[1]
-            if v2 { sourceLoudness.run(a, b); candidateLoudness.run(rawL, rawR) }
+            var rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0] + adaptive[0] + spectral[0] + perceptualResidual[0]
+            var rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1] + adaptive[1] + spectral[1] + perceptualResidual[1]
+            if v2 {
+                let bassRoom = max(0, min(1, baseBass - bassGain - bassPunch))
+                let virtual = virtualBass.run((leftBands[0] + rightBands[0]) * 0.5,
+                    amount: settings.bass, room: bassRoom)
+                rawL += virtual; rawR += virtual
+                let wave = waveformRepair.run(a, b, enabled: source.compressedLowRate, strength: settings.detail)
+                rawL += wave[0]; rawR += wave[1]
+                sourceLoudness.run(a, b); candidateLoudness.run(rawL, rawR)
+            }
             match += (desiredMatch - match) * dynamicsCoefficient
             let candidatePeak = max(abs(rawL * match), abs(rawR * match))
             let needed: Float = min(1, 0.90 / max(0.90, candidatePeak))
@@ -599,7 +638,8 @@ struct AudioEnhancementProcessor {
                             transient: settings.transient, width: settings.width, correlation: smoothedCorrelation,
                             tonal: measurement.tonalConcentration)
                         spectralReconstruction?.update(shares: measurement.bandShares,
-                            tonal: measurement.tonalConcentration, strength: settings.dynamics)
+                            tonal: measurement.tonalConcentration, strength: settings.dynamics,
+                            lowRateAAC: source.compressedLowRate)
                     }
                 }
             }
@@ -623,6 +663,16 @@ struct AudioEnhancementProcessor {
         }
         telemetry.active = wet > 0
         telemetry.adaptiveBandCount = v2 ? 16 : nil
+        telemetry.neuralMetrics = v2 && source.compressedLowRate ? spectralReconstruction?.neuralMetrics : nil
+        telemetry.neuralInferenceCount = v2 ? spectralReconstruction?.neuralInferenceCount : nil
+        telemetry.neuralEstimatedMaxCorrectionDB = v2 ? spectralReconstruction?.neuralMaxCorrectionDB : nil
+        telemetry.neuralBackendName = v2 ? spectralReconstruction?.neuralBackendName : nil
+        telemetry.neuralBackendFailures = v2 ? spectralReconstruction?.neuralBackendFailures : nil
+        telemetry.virtualBassFrames = v2 ? virtualBass.frames : nil
+        telemetry.virtualBassPeak = v2 ? virtualBass.peak : nil
+        telemetry.waveformRepairModelVersion = v2 && source.compressedLowRate && waveformRepair.supported ? AACWaveformWeights.version : nil
+        telemetry.waveformRepairFrames = v2 && waveformRepair.supported ? waveformRepair.frames : nil
+        telemetry.waveformRepairPeak = v2 && waveformRepair.supported ? waveformRepair.peak : nil
         telemetry.spectralResynthesisActive = v2 ? spectralReconstruction?.active : nil
         telemetry.sourceMomentaryLUFS = v2 ? sourceLoudness.lufs : nil
         telemetry.outputMomentaryLUFS = v2 ? outputLoudness.lufs : nil
@@ -635,10 +685,46 @@ struct AudioEnhancementProcessor {
         telemetry.widthApplied = canWiden && abs(widthGain) > 0.000_01
     }
 
+    private mutating func processSpace(_ left: UnsafeMutablePointer<Float>, stride: Int,
+                                       _ right: UnsafeMutablePointer<Float>?, rightStride: Int,
+                                       frames: Int, policy: SpatialRenderPolicy) {
+        let calibration = policy.cancellation
+        let headphones = policy.headphones
+        let yaw = headphones ? policy.freshYaw(now: DispatchTime.now().uptimeNanoseconds) : nil
+        guard let right, headphones || calibration != nil || binaural.isRendering || crossTalk.isRendering else {
+            telemetry.spatialProcessingActive = false
+            telemetry.spatialTrackingActive = false
+            return
+        }
+        binaural.setYaw(yaw)
+        for frame in 0..<frames {
+            let l = frame * stride, r = frame * rightStride
+            var stereo = SIMD2(left[l], right[r])
+            if headphones || binaural.isRendering {
+                stereo = binaural.run(stereo[0], stereo[1], enabled: headphones, strength: 0.78, room: policy.room)
+            }
+            if calibration != nil || crossTalk.isRendering {
+                stereo = crossTalk.run(stereo[0], stereo[1], calibration: calibration)
+            }
+            left[l] = stereo[0]; right[r] = stereo[1]
+        }
+        telemetry.spatialProcessingActive = binaural.isRendering || crossTalk.isRendering
+        telemetry.spatialTrackingActive = headphones && yaw != nil
+        telemetry.spatialRenderedFrames = binaural.renderedFrames
+        telemetry.crossTalkFrames = crossTalk.frames
+    }
+
     private mutating func resetV2() {
         detailedBands.reset(); spectralReconstruction?.reset(); perceptual.reset(); v2Active = false
+        virtualBass.reset(); waveformRepair.reset()
         sourceLoudness.reset(); candidateLoudness.reset(); outputLoudness.reset()
         telemetry.adaptiveBandCount = nil; telemetry.spectralResynthesisActive = nil
+        telemetry.neuralMetrics = nil
+        telemetry.neuralInferenceCount = nil; telemetry.neuralEstimatedMaxCorrectionDB = nil
+        telemetry.neuralBackendName = nil; telemetry.neuralBackendFailures = nil
+        telemetry.virtualBassFrames = nil; telemetry.virtualBassPeak = nil
+        telemetry.waveformRepairModelVersion = nil
+        telemetry.waveformRepairFrames = nil; telemetry.waveformRepairPeak = nil
         telemetry.sourceMomentaryLUFS = nil; telemetry.outputMomentaryLUFS = nil
     }
 
@@ -658,6 +744,7 @@ struct AudioEnhancementProcessor {
         left.reset(); right.reset()
         refinement.reset(); refining = false
         resetV2()
+        binaural.reset(); crossTalk.reset()
         stats = Statistics()
         wet = 0; match = 1; desiredMatch = 1; limiter = 1; fast = 0; slow = 0
         bassGain = 0; bodyGain = 0; presenceGain = 0; detailGain = 0; widthGain = 0

@@ -162,6 +162,16 @@ def verify(ipa: Path, output: Path, version: str, build: str, apple_tools: bool 
     require(len(core) == 1, "Expected one packaged ChaiMusicCore resource bundle")
     localized_file(core[0], "Localizable.strings")
     print(f"PASS: {ipa.name}; app/widget version {version} build {build}; valid executables and compiled zh-Hant resources.")
+    if tuple(map(int, version.split("."))) >= (2, 0, 0):
+        models = [model for model in app.rglob("AACBandModel.mlmodelc")
+                  if model.is_dir() and any(file.is_file() and file.stat().st_size for file in model.rglob("*"))]
+        require(len(models) == 1, "Expected one compiled AAC spectral repair model")
+        require(isinstance(main.get("NSMotionUsageDescription"), str), "Missing optional headphone motion purpose")
+        strings = plistlib.loads(localized_file(app, "Localizable.strings").read_bytes())
+        english = plistlib.loads((app / "en.lproj/Localizable.strings").read_bytes())
+        require(all(key in strings and key in english for key in
+                    ("Neural Spatial Audio Engine", "Virtual Studio", "Record Next Full Song")),
+                "Missing Neural Spatial Audio Engine translations")
     return app
 
 

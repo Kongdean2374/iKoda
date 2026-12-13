@@ -13,12 +13,14 @@ struct IntegrityReadout: View {
     var reportIdentifier = "integrity.report"
     var refresh: (() -> Void)? = nil
     var refreshing = false
+    var header: AnyView? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
 
     var body: some View {
         NavigationStack {
             List {
+                if let header { Section { header } }
                 if let refresh {
                     Section {
                         Button("Refresh Cloud Playlists", systemImage: "arrow.clockwise", action: refresh)

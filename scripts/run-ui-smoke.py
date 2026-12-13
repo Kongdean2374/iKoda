@@ -131,11 +131,13 @@ def main() -> int:
         command("xcrun", "simctl", "uninstall", uid, "cc.chaihome.ChaiMusic", check=False)
         bundle = OUTPUT / f"device-{index}.xcresult"
         log = OUTPUT / f"device-{index}.log"
+        # Keep the DEBUG fixture but measure the optimized player DSP, as in
+        # the shipped build. The background duration and assertions are unchanged.
         arguments = ["xcodebuild", "test", "-project", "ChaiMusic.xcodeproj", "-scheme", "ChaiMusic-UI-Smoke",
                      "-configuration", "Debug", "-destination", f"platform=iOS Simulator,id={uid}",
                      "-destination-timeout", "120", "-derivedDataPath", "build-ui-smoke",
                      "-resultBundlePath", str(bundle), "-parallel-testing-enabled", "NO",
-                     "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY="]
+                     "SWIFT_OPTIMIZATION_LEVEL=-O", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY="]
         tests = {"immersive": IMMERSIVE_TESTS, "background": BACKGROUND_TESTS}.get(focus, ())
         arguments.extend(f"-only-testing:ChaiMusicUITests/ChaiMusicComponentSmokeTests/{test}" for test in tests)
         print(f"Testing on {device['name']} ({device['runtime']})", flush=True)

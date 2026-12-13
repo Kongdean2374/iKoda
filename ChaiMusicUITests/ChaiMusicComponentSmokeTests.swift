@@ -1002,14 +1002,14 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
             let engine = app.buttons["sound.enhancement"]
             reveal(engine, in: app)
             engine.tap()
-            XCTAssertTrue(app.navigationBars["Audio Engine Pro"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.navigationBars["Neural Spatial Audio Engine"].waitForExistence(timeout: 10))
         }
         var app = launch(extraArguments: arguments)
         openEngine(app)
         let enabled = app.switches["enhancement.enabled"]
         reveal(enabled, in: app)
         expectValue("0", from: enabled)
-        tapSwitchThumb(enabled)
+        enabled.tap()
         expectValue("1", from: enabled)
         let style = app.buttons["enhancement.style"]
         style.tap()
@@ -1029,7 +1029,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         expectState(copy, matching: NSPredicate(format: "label == %@", "Diagnostics Copied"))
         capture(app, "audio-engine-diagnostics")
         app.buttons["integrity.done"].tap()
-        XCTAssertTrue(app.navigationBars["Audio Engine Pro"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Neural Spatial Audio Engine"].waitForExistence(timeout: 10))
 
         app = launch(extraArguments: arguments)
         openEngine(app)

@@ -48,15 +48,22 @@ struct AudioEngineProView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Enhanced Audio", isOn: Binding(
-                    get: { player.soundSettings.enhancement.isEnabled },
-                    set: { enabled in
-                        var settings = player.soundSettings.enhancement
-                        settings.setEnabled(enabled)
-                        player.setAudioEnhancement(settings)
-                    }
-                ))
-                .accessibilityIdentifier("enhancement.enabled")
+                HStack {
+                    Text("Enhanced Audio").accessibilityHidden(true)
+                    Spacer()
+                    Toggle("Enhanced Audio", isOn: Binding(
+                        get: { player.soundSettings.enhancement.isEnabled },
+                        set: { enabled in
+                            var settings = player.soundSettings.enhancement
+                            settings.setEnabled(enabled)
+                            player.setAudioEnhancement(settings)
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .accessibilityLabel(Text("Enhanced Audio"))
+                    .accessibilityIdentifier("enhancement.enabled")
+                }
                 if player.soundSettings.enhancement.isEnabled {
                     Picker("Listening Style", selection: Binding(
                         get: { player.soundSettings.enhancement.style },
@@ -81,13 +88,43 @@ struct AudioEngineProView: View {
                 Text("Enhanced Audio switches immediately during playback. Listening style changes the sound while keeping full processing.")
             }
             Section {
+                Picker("Spatial Sound", selection: Binding(get: { player.spatialAudioMode }, set: { player.configureSpatialAudio($0, confirmed: false) })) {
+                    Text("Off").tag(SpatialAudioMode.off)
+                    Text("Virtual Studio").tag(SpatialAudioMode.studio)
+                    Text("Concert Hall").tag(SpatialAudioMode.concert)
+                    Text("Calibrated Speakers").tag(SpatialAudioMode.calibratedSpeakers)
+                }
+                .accessibilityIdentifier("enhancement.spatial.mode")
+                if player.spatialAudioMode != .off {
+                    Text(player.spatialOutputCompatible ? (player.spatialRouteConfirmed ? "Output confirmed" : "Confirm this output for spatial sound") : "Spatial sound unavailable on this output")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Toggle("Confirm Compatible Output", isOn: Binding(get: { player.spatialRouteConfirmed }, set: { player.configureSpatialAudio(player.spatialAudioMode, confirmed: $0) }))
+                    .disabled(!player.spatialOutputCompatible)
+                    .accessibilityIdentifier("enhancement.spatial.confirm")
+                    if player.spatialAudioMode == .calibratedSpeakers {
+                        Slider(value: Binding(get: { player.spatialCalibration.delayMilliseconds }, set: { player.configureSpeakerCancellation(delayMilliseconds: $0, crossGain: player.spatialCalibration.crossGain) }), in: 0.1...1.0) { Text("Cross-talk Delay (ms)") }
+                        Slider(value: Binding(get: { player.spatialCalibration.crossGain }, set: { player.configureSpeakerCancellation(delayMilliseconds: player.spatialCalibration.delayMilliseconds, crossGain: $0) }), in: 0.02...0.30) { Text("Cross-talk Gain") }
+                    } else {
+                        Toggle("Head Tracking", isOn: Binding(get: { player.spatialHeadTracking }, set: { player.setSpatialHeadTracking($0) }))
+                        Button("Recenter Head Tracking") { player.recenterSpatialAudio() }
+                            .disabled(!player.spatialRouteConfirmed || !player.spatialHeadTracking)
+                        if !player.spatialTrackingAvailable {
+                            Text("Head motion unavailable. A confirmed output uses a fixed scene.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } footer: { Text("Confirm headphones or a fixed calibrated speaker setup. Spatial effects stop when the output changes.") }
+            Section {
                 Button("Audio Engine Diagnostics", systemImage: "waveform.path.ecg") { showsDiagnostics = true }
                     .accessibilityIdentifier("enhancement.diagnostics")
                 Button("Reset Audio Enhancement", role: .destructive) { confirmsReset = true }
                     .accessibilityIdentifier("enhancement.reset")
             }
         }
-        .navigationTitle("Audio Engine Pro")
+        .navigationTitle("Neural Spatial Audio Engine")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsDiagnostics) { AudioEngineDiagnostics(player: player) }
         .confirmationDialog("Reset Audio Enhancement?", isPresented: $confirmsReset, titleVisibility: .visible) {
@@ -104,9 +141,7 @@ private struct AudioEngineDiagnostics: View {
     let player: Player
 
     var body: some View {
-        VStack(spacing: 8) {
-            captureControls
-            TimelineView(.periodic(from: .now, by: 1)) { _ in
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
             let t = player.audioEnhancementTelemetry
             let modules = [(t.bassApplied, String(localized: "Adaptive Bass")),
                            (t.dynamicsApplied, String(localized: "Dynamic Equalizer")),
@@ -159,6 +194,27 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Final Tap RMS"), db(t.finalTapRMS)),
                     row(String(localized: "Final Tap Sample Peak"), db(t.finalTapSamplePeak)),
                     row(String(localized: "EQ Recovery Smoothed Gain"), db(t.eqRecoverySmoothedGain)),
+                    row(String(localized: "Neural Inference Backend"), t.neuralBackendName),
+                    row(String(localized: "Neural Backend Failures"), t.neuralBackendFailures?.formatted()),
+                    row(String(localized: "Neural Inference Count"), t.neuralInferenceCount?.formatted()),
+                    row(String(localized: "Neural Spectrum Model"), t.neuralMetrics?.modelVersion),
+                    row(String(localized: "Accepted / Completed Neural Results"), t.neuralMetrics.map {
+                        "\($0.asynchronousUsed.formatted()) / \($0.asynchronousCompleted.formatted())"
+                    }),
+                    row(String(localized: "Rejected / Expired Neural Results"), t.neuralMetrics.map {
+                        "\($0.asynchronousRejected.formatted()) / \($0.asynchronousExpired.formatted())"
+                    }),
+                    row(String(localized: "Last Neural Inference Time"), t.neuralMetrics?.latestInferenceMicroseconds.map { $0.formatted(.number.precision(.fractionLength(1))) + " µs" }),
+                    row(String(localized: "Neural Max Correction"), deltaDB(t.neuralEstimatedMaxCorrectionDB)),
+                    row(String(localized: "Spatial Rendered Frames"), t.spatialRenderedFrames?.formatted()),
+                    row(String(localized: "Spatial Sound"), t.spatialProcessingActive.map(IntegrityReadout.enabled)),
+                    row(String(localized: "Waveform Repair Model"), t.waveformRepairModelVersion),
+                    row(String(localized: "Head Tracking Active"), t.spatialTrackingActive.map { $0 ? "true" : "false" }),
+                    row(String(localized: "Virtual Bass Frames"), t.virtualBassFrames?.formatted()),
+                    row(String(localized: "Virtual Bass Peak"), db(t.virtualBassPeak)),
+                    row(String(localized: "Cross-talk Frames"), t.crossTalkFrames?.formatted()),
+                    row(String(localized: "Waveform Repair Frames"), t.waveformRepairFrames?.formatted()),
+                    row(String(localized: "Waveform Repair Peak"), db(t.waveformRepairPeak)),
                     row(String(localized: "Limiter Gain"), db(t.limiterGain)),
                     row(String(localized: "Comparison Gain"), db(t.comparisonGain)),
                     row(String(localized: "Stereo Correlation"), t.correlation?.formatted(.number.precision(.fractionLength(2)))),
@@ -178,8 +234,7 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Harmonic Oversampling"), t.harmonicOversampling.map { $0.formatted() + "×" }),
                     row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent.precision(.fractionLength(1))))
                 ])
-            ], reportIdentifier: "enhancement.report")
-            }
+            ], reportIdentifier: "enhancement.report", header: AnyView(captureControls))
         }
     }
 
@@ -188,15 +243,23 @@ private struct AudioEngineDiagnostics: View {
             Button("Copy Complete Snapshot", systemImage: "doc.on.doc") {
                 if let snapshot = player.audioDiagnosticSnapshotJSON() { UIPasteboard.general.string = snapshot }
             }
+            .accessibilityIdentifier("enhancement.capture.snapshot")
             if player.audioDiagnosticStatus == .recording || player.audioDiagnosticStatus == .armed {
                 Text(player.audioDiagnosticStatus == .armed ? String(localized: "Waiting for next song") : String(localized: "Recording audio diagnostics"))
                 Text(player.audioDiagnosticSampleCount.formatted()).font(.caption).monospacedDigit()
                 Button("Stop and Export Recording", systemImage: "stop.circle") { player.stopAudioDiagnostics() }
+            } else if player.audioDiagnosticStatus == .exporting {
+                Text("Exporting audio diagnostics").foregroundStyle(.secondary)
             } else {
                 Button("Record Current Song", systemImage: "record.circle") { player.startAudioDiagnostics() }
+                    .accessibilityIdentifier("enhancement.capture.current")
                 Button("Record Next Full Song", systemImage: "waveform") { player.startAudioDiagnostics(nextSong: true) }
+                    .accessibilityIdentifier("enhancement.capture.next")
             }
-            if player.audioDiagnosticStatus == .failed { Text("Diagnostic export failed").foregroundStyle(.red) }
+            if player.audioDiagnosticStatus == .failed {
+                Text("Diagnostic export failed").foregroundStyle(.red)
+                Button("Retry Diagnostic Export") { player.retryAudioDiagnosticExport() }
+            }
             if let csv = player.audioDiagnosticCSVFile, let json = player.audioDiagnosticJSONFile {
                 ShareLink(item: csv) { Label("Share CSV", systemImage: "tablecells") }
                 ShareLink(item: json) { Label("Share JSON", systemImage: "square.and.arrow.up") }

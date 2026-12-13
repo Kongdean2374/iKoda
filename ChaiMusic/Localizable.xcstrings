@@ -1,7 +1,7 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "Copy Complete Snapshot" : {
+    "Copy Complete Snapshot": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -11,7 +11,7 @@
         }
       }
     },
-    "Waiting for next song" : {
+    "Waiting for next song": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -21,7 +21,7 @@
         }
       }
     },
-    "Recording audio diagnostics" : {
+    "Recording audio diagnostics": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -31,7 +31,7 @@
         }
       }
     },
-    "Stop and Export Recording" : {
+    "Stop and Export Recording": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -41,7 +41,7 @@
         }
       }
     },
-    "Record Current Song" : {
+    "Record Current Song": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -51,17 +51,23 @@
         }
       }
     },
-    "Record Next Full Song" : {
+    "Record Next Full Song": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
             "value": "錄製下一首完整歌曲"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Record Next Full Song"
+          }
         }
       }
     },
-    "Diagnostic export failed" : {
+    "Diagnostic export failed": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -71,7 +77,7 @@
         }
       }
     },
-    "Share CSV" : {
+    "Share CSV": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -81,7 +87,7 @@
         }
       }
     },
-    "Share JSON" : {
+    "Share JSON": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -91,7 +97,7 @@
         }
       }
     },
-    "Samples every 0.25 seconds while the app can run. Pauses, seeks and suspension can create gaps. No raw audio is stored." : {
+    "Samples every 0.25 seconds while the app can run. Pauses, seeks and suspension can create gaps. No raw audio is stored.": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -101,7 +107,7 @@
         }
       }
     },
-    "Final Tap RMS" : {
+    "Final Tap RMS": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -111,7 +117,7 @@
         }
       }
     },
-    "Final Tap Sample Peak" : {
+    "Final Tap Sample Peak": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -121,7 +127,7 @@
         }
       }
     },
-    "EQ Recovery Smoothed Gain" : {
+    "EQ Recovery Smoothed Gain": {
       "localizations": {
         "zh-Hant": {
           "stringUnit": {
@@ -37383,6 +37389,348 @@
           "stringUnit": {
             "state": "translated",
             "value": "運作中"
+          }
+        }
+      }
+    },
+    "Neural Inference Backend": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經網路推論後端"
+          }
+        }
+      }
+    },
+    "Neural Backend Failures": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經網路後端失敗次數"
+          }
+        }
+      }
+    },
+    "Neural Inference Count": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經網路推論次數"
+          }
+        }
+      }
+    },
+    "Neural Max Correction": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經網路最大修正量"
+          }
+        }
+      }
+    },
+    "Exporting audio diagnostics": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在匯出音訊診斷"
+          }
+        }
+      }
+    },
+    "Retry Diagnostic Export": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新匯出診斷資料"
+          }
+        }
+      }
+    },
+    "Spatial Sound": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空間音訊"
+          }
+        }
+      }
+    },
+    "Virtual Studio": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "虛擬錄音室"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Virtual Studio"
+          }
+        }
+      }
+    },
+    "Concert Hall": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音樂廳"
+          }
+        }
+      }
+    },
+    "Calibrated Speakers": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "校準式揚聲器"
+          }
+        }
+      }
+    },
+    "Confirm Compatible Output": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認相容輸出裝置"
+          }
+        }
+      }
+    },
+    "Cross-talk Delay (ms)": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串音延遲（毫秒）"
+          }
+        }
+      }
+    },
+    "Cross-talk Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串音增益"
+          }
+        }
+      }
+    },
+    "Head Tracking": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "頭部追蹤"
+          }
+        }
+      }
+    },
+    "Recenter Head Tracking": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新置中頭部追蹤"
+          }
+        }
+      }
+    },
+    "Confirm headphones or a fixed calibrated speaker setup. Spatial effects stop when the output changes.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認使用耳機或固定校準的揚聲器。輸出裝置變更時將停止空間音效。"
+          }
+        }
+      }
+    },
+    "Spatial Rendered Frames": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空間音訊渲染幀數"
+          }
+        }
+      }
+    },
+    "Head Tracking Active": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "頭部追蹤生效"
+          }
+        }
+      }
+    },
+    "Virtual Bass Frames": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "虛擬低頻幀數"
+          }
+        }
+      }
+    },
+    "Virtual Bass Peak": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "虛擬低頻峰值"
+          }
+        }
+      }
+    },
+    "Cross-talk Frames": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "串音處理幀數"
+          }
+        }
+      }
+    },
+    "Waveform Repair Frames": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "波形修正幀數"
+          }
+        }
+      }
+    },
+    "Waveform Repair Peak": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "波形修正峰值"
+          }
+        }
+      }
+    },
+    "Neural Spatial Audio Engine": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經空間音訊引擎"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Neural Spatial Audio Engine"
+          }
+        }
+      }
+    },
+    "Output confirmed": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已確認輸出裝置"
+          }
+        }
+      }
+    },
+    "Confirm this output for spatial sound": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請確認此輸出裝置以啟用空間音訊"
+          }
+        }
+      }
+    },
+    "Spatial sound unavailable on this output": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此輸出裝置無法使用空間音訊"
+          }
+        }
+      }
+    },
+    "Head motion unavailable. A confirmed output uses a fixed scene.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法取得耳機頭部動作。已確認的輸出裝置會使用固定聲場。"
+          }
+        }
+      }
+    },
+    "Waveform Repair Model": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "波形修復模型"
+          }
+        }
+      }
+    },
+    "Neural Spectrum Model": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經頻譜模型"
+          }
+        }
+      }
+    },
+    "Accepted / Completed Neural Results": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已採用／已完成的神經推論結果"
+          }
+        }
+      }
+    },
+    "Rejected / Expired Neural Results": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未採用／已過期的神經推論結果"
+          }
+        }
+      }
+    },
+    "Last Neural Inference Time": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最近一次神經推論耗時"
           }
         }
       }

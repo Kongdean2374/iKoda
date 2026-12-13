@@ -29,9 +29,41 @@ final class TransitionDSP: @unchecked Sendable {
         var automation = Automation()
         var version = 0
         var meter = Meter()
+        var diagnosticInterval = DiagnosticTapInterval()
+        var diagnosticEnabled = false
+        var diagnosticGeneration: UInt64 = 0
     }
 
     private let shared = OSAllocatedUnfairLock(initialState: Shared())
+    private var pendingDiagnosticInterval = DiagnosticTapInterval()
+    private var diagnosticGeneration: UInt64?
+
+    func beginDiagnosticCapture() {
+        shared.withLock { state in
+            state.diagnosticGeneration &+= 1
+            state.diagnosticInterval = DiagnosticTapInterval()
+            state.diagnosticEnabled = true
+        }
+    }
+
+    func endDiagnosticCapture() -> DiagnosticTapInterval? {
+        shared.withLock { state in
+            state.diagnosticEnabled = false
+            let snapshot = state.diagnosticInterval
+            state.diagnosticInterval = DiagnosticTapInterval()
+            return snapshot.blocks > 0 ? snapshot : nil
+        }
+    }
+
+    /// Called only outside the render thread; drain published interval once.
+    func takeDiagnosticInterval() -> DiagnosticTapInterval? {
+        shared.withLock { state in
+            guard state.diagnosticInterval.blocks > 0 else { return nil }
+            let snapshot = state.diagnosticInterval
+            state.diagnosticInterval = DiagnosticTapInterval()
+            return snapshot
+        }
+    }
     let visualization = AudioVisualizationInput()
     let label: String
     private let enhancementControl: AudioEnhancementControl?
@@ -295,6 +327,11 @@ final class TransitionDSP: @unchecked Sendable {
     // MARK: Rendering
 
     func prepare(_ format: AudioStreamBasicDescription) {
+        pendingDiagnosticInterval = DiagnosticTapInterval()
+        diagnosticGeneration = nil
+        shared.withLock { state in
+            if !state.diagnosticEnabled { state.diagnosticInterval = DiagnosticTapInterval() }
+        }
         sampleRate = format.mSampleRate.isFinite && format.mSampleRate > 0 ? format.mSampleRate : 44_100
         isFloat = format.mFormatID == kAudioFormatLinearPCM && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
@@ -330,6 +367,12 @@ final class TransitionDSP: @unchecked Sendable {
     }
 
     func unprepare() {
+        shared.withLock { state in
+            if state.diagnosticEnabled, diagnosticGeneration == state.diagnosticGeneration {
+                state.diagnosticInterval.merge(pendingDiagnosticInterval)
+            }
+        }
+        pendingDiagnosticInterval = DiagnosticTapInterval()
         unregisterEqualizerRate()
         enhancement = nil
         peakLimiter.reset(); peakLastEnd = nil
@@ -346,10 +389,21 @@ final class TransitionDSP: @unchecked Sendable {
     private static let chunk = 32
 
     private func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange) {
-        if let fresh = shared.withLockIfAvailable({ $0.version == version ? nil : ($0.automation, $0.version) }), let fresh {
-            automation = fresh.0
-            version = fresh.1
+        // One non-blocking control read per callback; no interval math when disabled.
+        if let state = shared.withLockIfAvailable({ state in
+            (state.diagnosticEnabled ? state.diagnosticGeneration : nil,
+             state.version == version ? nil : (state.automation, state.version))
+        }) {
+            if state.0 != diagnosticGeneration {
+                pendingDiagnosticInterval = DiagnosticTapInterval()
+                diagnosticGeneration = state.0
+            }
+            if let fresh = state.1 {
+                automation = fresh.0
+                version = fresh.1
+            }
         }
+        let diagnosticCallbackStarted = diagnosticGeneration == nil ? 0 : DispatchTime.now().uptimeNanoseconds
         guard isFloat, frames > 0, range.start.isValid else { return }
         // The list's buffers sit inline after its count; read them in place (the CoreAudio
         // overlay's UnsafeMutableAudioBufferListPointer isn't in every SDK this builds with).
@@ -371,6 +425,7 @@ final class TransitionDSP: @unchecked Sendable {
         // Only the validated PCM layout can use adaptive gain or bypass the
         // old soft knee: every such sample reaches the final peak limiter.
         let supportsFinalLimiter = emergencyPCM(buffers, frames: frames) != nil
+        var diagnosticTruePeak: Float? = nil
         applyEqualizer(buffers, frames: frames)
         var peak: Float = 0
         var sumSquares: Float = 0
@@ -451,6 +506,7 @@ final class TransitionDSP: @unchecked Sendable {
                 }
                 let latency = peakLimiter.latencyFrames
                 let value: Float? = latency > 0 ? peakLimiter.measuredPeak : nil
+                diagnosticTruePeak = value
                 _ = peakReport.withLockIfAvailable { $0 = (value, latency) }
             }
         } else {
@@ -476,6 +532,21 @@ final class TransitionDSP: @unchecked Sendable {
                           eqRecoverySmoothedGain: supportsFinalLimiter ? eqHeadroom.gain : nil)
         _ = shared.withLockIfAvailable { $0.meter = meter }
         visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step, secondsPerFrame: step)
+        // Include enhancement, EQ, transition, limiter, metering, visualization;
+        // exclude only the following diagnostic accumulation/publication itself.
+        if supportsFinalLimiter, let generation = diagnosticGeneration {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - diagnosticCallbackStarted) / 1_000
+            pendingDiagnosticInterval.append(start: start, end: start + Double(frames) * step,
+                frames: frames, samples: samples, squareSum: Double(sumSquares), peak: peak,
+                truePeak: diagnosticTruePeak, eqGain: eqHeadroom.gain,
+                callbackMicroseconds: elapsed, deadlineMicroseconds: Double(frames) / sampleRate * 1_000_000)
+            if shared.withLockIfAvailable({ state in
+                if state.diagnosticEnabled, state.diagnosticGeneration == generation {
+                    state.diagnosticInterval.merge(pendingDiagnosticInterval)
+                }
+                return true
+            }) == true { pendingDiagnosticInterval = DiagnosticTapInterval() }
+        }
     }
 
     private func emergencyPCM(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int)
@@ -501,7 +572,8 @@ final class TransitionDSP: @unchecked Sendable {
         guard let enhancementControl else { return false }
         if let configuration = enhancementControl.mailbox.withLockIfAvailable({ $0 }) { enhancementConfiguration = configuration }
         guard enhancementConfiguration.settings.isEnabled || enhancement?.telemetry.active == true
-            || reportedEnhancementActive else { return false }
+            || enhancementConfiguration.spatial.headphones || enhancementConfiguration.spatial.cancellation != nil
+            || enhancement?.telemetry.spatialProcessingActive == true || reportedEnhancementActive else { return false }
         guard let channels = enhancement?.channels, (1...16_384).contains(frames), let primary = buffers.first,
               let left = primary.mData?.assumingMemoryBound(to: Float.self) else { return reportUnsupportedEnhancement() }
         let stride = Int(primary.mNumberChannels)
@@ -526,12 +598,12 @@ final class TransitionDSP: @unchecked Sendable {
                              configuration: enhancementConfiguration, budgetCeiling: budgetCeiling)
         let end = DispatchTime.now().uptimeNanoseconds
         if let report = enhancement?.telemetry {
-            enhancementTiming.record(nanoseconds: end - started, frames: frames, rate: sampleRate, now: end,
-                                     mode: report.active ? report.mode : .original)
+            let timingMode = report.active ? report.mode : report.spatialProcessingActive == true ? .high : .original
+            enhancementTiming.record(nanoseconds: end - started, frames: frames, rate: sampleRate, now: end, mode: timingMode)
             if enhancementReport.withLockIfAvailable({ $0 = (report, enhancementTiming); return true }) == true {
                 reportedEnhancementActive = report.active
             }
-            return report.active
+            return report.active || report.spatialProcessingActive == true
         }
         return false
     }
