@@ -163,17 +163,19 @@ final class CausalSpectralReconstruction {
     }
     private static let dbToNepers = Float(log(10.0) / 20)
     private var smoothed = SIMD16<Float>.zero
-    private var neural = NeuralSpectralPolicy()
-    var neuralMetrics: NeuralInferenceMetrics { neural.metrics }
+    private var neural: NeuralSpectralPolicy
+    var neuralMetrics: NeuralInferenceMetrics? { neural.metrics }
     var neuralInferenceCount: UInt64 { neural.inferenceCount }
     var neuralMaxCorrectionDB: Float { neural.maxCorrectionDB }
-    var neuralBackendName: String { neural.backendName }
-    var neuralBackendFailures: UInt64 { neural.backendFailures }
+    var neuralBackendName: String? { neural.backendName }
+    var neuralBackendFailures: UInt64? { neural.backendFailures }
     private(set) var active = false
 
-    init?(rate: Double, stereo: Bool) {
+    init?(rate: Double, stereo: Bool, neuralBackend: NeuralInferenceBackend? = nil) {
         guard rate >= 44_100, let fft = vDSP_create_fftsetup(8, FFTRadix(kFFTRadix2)) else { return nil }
         setup = fft; self.rate = rate; self.stereo = stereo
+        neural = NeuralSpectralPolicy(backend: neuralBackend)
+        neural.reset()
         let centers = AdaptiveSixteenBands.centers
         var bands = [Int](), fractions = [Float]()
         for i in 0...128 {

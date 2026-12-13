@@ -435,7 +435,8 @@ struct AudioEnhancementProcessor {
     private let wetCoefficient, dynamicsCoefficient, fastCoefficient, slowCoefficient, limiterRelease: Float
     private(set) var telemetry: AudioEnhancementTelemetry
 
-    init?(rate: Double, channels: Int, isInterleaved: Bool, source: AudioEnhancementSource = .init()) {
+    init?(rate: Double, channels: Int, isInterleaved: Bool, source: AudioEnhancementSource = .init(),
+          neuralBackend: NeuralInferenceBackend? = nil) {
         guard rate.isFinite, (16_000...192_000).contains(rate), (1...2).contains(channels) else { return nil }
         self.rate = rate
         self.channels = channels
@@ -449,7 +450,7 @@ struct AudioEnhancementProcessor {
         virtualBass = VirtualBassStage(rate: rate)
         crossTalk = CalibratedCrossTalkStage(rate: rate)
         waveformRepair = AACWaveformRepair(rate: rate, stereo: channels == 2)
-        spectralReconstruction = CausalSpectralReconstruction(rate: rate, stereo: channels == 2)
+        spectralReconstruction = CausalSpectralReconstruction(rate: rate, stereo: channels == 2, neuralBackend: neuralBackend)
         sourceLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
         candidateLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
         outputLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)

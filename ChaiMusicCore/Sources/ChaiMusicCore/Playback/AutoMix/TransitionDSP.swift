@@ -68,6 +68,7 @@ final class TransitionDSP: @unchecked Sendable {
     let label: String
     private let enhancementControl: AudioEnhancementControl?
     private let sourceMetadata: AudioStreamMetadata?
+    private let neuralBackend: NeuralInferenceBackend?
     private var enhancementConfiguration = AudioEnhancementConfiguration()
     private var enhancement: AudioEnhancementProcessor?
     private var enhancementTiming = AudioEnhancementTiming()
@@ -152,6 +153,10 @@ final class TransitionDSP: @unchecked Sendable {
         self.label = label
         self.enhancementControl = enhancementControl
         self.sourceMetadata = sourceMetadata
+        // The tap is constructed before attachment. Model setup and tensor
+        // allocation stay out of AVFoundation’s audio callback lifecycle.
+        self.neuralBackend = enhancementControl != nil && AudioEnhancementSource(metadata: sourceMetadata).compressed
+            ? NeuralInferenceBackend() : nil
     }
 
     func set(_ automation: Automation) {
@@ -345,7 +350,7 @@ final class TransitionDSP: @unchecked Sendable {
         let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
         enhancementTiming = AudioEnhancementTiming()
         enhancement = isFloat ? AudioEnhancementProcessor(rate: format.mSampleRate, channels: channels, isInterleaved: interleaved,
-            source: .init(metadata: sourceMetadata, decodedChannels: channels)) : nil
+            source: .init(metadata: sourceMetadata, decodedChannels: channels), neuralBackend: neuralBackend) : nil
         enhancementFormat = enhancement?.telemetry ?? .init(limit: .unsupportedPCM, sampleRate: format.mSampleRate,
                                                               channels: channels, isInterleaved: interleaved)
         enhancementReport.withLock { $0 = (enhancementFormat, enhancementTiming) }

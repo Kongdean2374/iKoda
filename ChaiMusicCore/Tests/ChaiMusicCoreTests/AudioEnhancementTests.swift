@@ -13,7 +13,8 @@ import Testing
         let channels = stereo ? 2 : 1
         let metadata = aacBitrate.map { AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2", bitrate: $0, channels: channels) }
         var processor = try #require(AudioEnhancementProcessor(rate: Double(rate), channels: channels,
-            isInterleaved: interleaved, source: .init(metadata: metadata)))
+            isInterleaved: interleaved, source: .init(metadata: metadata),
+            neuralBackend: metadata == nil ? nil : NeuralInferenceBackend(preferAcceleration: false)))
         var samples = original
         var config = AudioEnhancementConfiguration()
         config.settings.mode = mode

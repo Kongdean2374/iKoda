@@ -45,10 +45,10 @@ final class NeuralInferenceBackend {
                 options.useSingleThread = true
                 let context = try BNNSGraph.makeContext(options: options) { builder in
                     let input = builder.argument(name: "features", dataType: Float.self, shape: [1, 16])
-                    let w1: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandModel.w1, shape: [24, 16])
-                    let w2: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandModel.w2, shape: [16, 24])
-                    let b1: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandModel.b1, shape: [1, 24])
-                    let b2: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandModel.b2, shape: [1, 16])
+                    let w1: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.w1, shape: [24, 16])
+                    let w2: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.w2, shape: [16, 24])
+                    let b1: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.b1, shape: [1, 24])
+                    let b2: BNNSGraph.Builder.Tensor<Float> = builder.constant(values: AACBandEstimator.b2, shape: [1, 16])
                     let hidden = input.matmul(other: w1, transposeOther: true, bias: b1).tanh()
                     return [hidden.matmul(other: w2, transposeOther: true, bias: b2)]
                 }
@@ -65,7 +65,7 @@ final class NeuralInferenceBackend {
                 // Validate the complete graph, including layout, bias and activation.
                 // Do not trust a backend that merely returns finite numbers.
                 for sample in Self.parityInputs() {
-                    guard let actual = accelerated(sample), Self.matches(actual, AACBandModel.predict(sample)) else {
+                    guard let actual = accelerated(sample), Self.matches(actual, AACBandEstimator.predict(sample)) else {
                         disableGraph(); nativeFailures += 1; return
                     }
                 }
@@ -82,7 +82,7 @@ final class NeuralInferenceBackend {
     private func accelerated(_ shares: SIMD16<Float>) -> SIMD16<Float>? {
         guard let graph, let input = arguments[inputIndex].data?.assumingMemoryBound(to: Float.self),
               let output = arguments[outputIndex].data?.assumingMemoryBound(to: Float.self) else { return nil }
-        let features = AACBandModel.features(shares)
+        let features = AACBandEstimator.features(shares)
         for i in 0..<16 { input[i] = features[i] }
         do { try graph.executeFunction(arguments: &arguments) } catch { return nil }
         var result = SIMD16<Float>.zero
@@ -119,7 +119,7 @@ final class NeuralInferenceBackend {
         }
         #endif
         name = "native-swift"
-        return AACBandModel.predict(shares)
+        return AACBandEstimator.predict(shares)
     }
     static func matches(_ a: SIMD16<Float>, _ b: SIMD16<Float>) -> Bool {
         for i in 0..<16 where !a[i].isFinite || !b[i].isFinite || abs(a[i] - b[i]) > 0.0005 { return false }

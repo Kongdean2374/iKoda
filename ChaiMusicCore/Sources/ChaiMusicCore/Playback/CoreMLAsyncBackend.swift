@@ -85,7 +85,7 @@ final class CoreMLAsyncBackend: @unchecked Sendable {
     /// Called after source gating. Mailbox contention uses the immediate CPU fallback.
     func offer(shares: SIMD16<Float>, generation: UInt64, now: UInt64)
       -> (result: SIMD16<Float>?, counters: Counters)? {
-        let features = AACBandModel.features(shares)
+        let features = AACBandEstimator.features(shares)
         guard let outcome = mailbox.withLockIfAvailable({ state -> (SIMD16<Float>?, Counters, Bool) in
             guard !state.disabled else { return (nil, state.counters, false) }
             if state.latest != nil { state.counters.coalesced &+= 1 }
@@ -132,12 +132,12 @@ final class CoreMLAsyncBackend: @unchecked Sendable {
         model = try MLModel(contentsOf: compiled, configuration: configuration)
         input = try MLMultiArray(shape: [16], dataType: .float32)
         for sample in NeuralInferenceBackend.parityInputs() {
-            let raw = try predictRaw(AACBandModel.features(sample))
+            let raw = try predictRaw(AACBandEstimator.features(sample))
             var candidate = SIMD16<Float>.zero
             for i in 0..<16 { candidate[i] = sample[i] > 0.000000316 ? min(3, max(-3, raw[i])) : 0 }
             // FP16 compute paths can have slightly different rounding; reject
             // substantial differences, including a transposed matrix or bad bias.
-            let reference = AACBandModel.predict(sample)
+            let reference = AACBandEstimator.predict(sample)
             for i in 0..<16 where abs(candidate[i] - reference[i]) > 0.025 { throw BackendError.parity }
         }
         mailbox.withLock { $0.ready = true }

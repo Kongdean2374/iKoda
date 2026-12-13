@@ -6,7 +6,7 @@ import Testing
     @Test func nativeAndBNNSUseTheSameWeights() {
         let backend = NeuralInferenceBackend(preferAcceleration: true, preferCoreML: false)
         for input in NeuralInferenceBackend.parityInputs() {
-            #expect(NeuralInferenceBackend.matches(backend.predict(input), AACBandModel.predict(input)))
+            #expect(NeuralInferenceBackend.matches(backend.predict(input), AACBandEstimator.predict(input)))
         }
         #if canImport(Accelerate)
         #expect(backend.name == "bnns-graph-cpu")
@@ -28,7 +28,7 @@ import Testing
             try await Task.sleep(for: .milliseconds(40))
         }
         let actual = try #require(result, "Core ML worker must produce an actual fresh result")
-        let reference = AACBandModel.predict(shares)
+        let reference = AACBandEstimator.predict(shares)
         for i in 0..<16 { #expect(abs(actual[i] - reference[i]) <= 0.025) }
         let afterSeek = backend.offer(shares: shares, generation: 2, now: DispatchTime.now().uptimeNanoseconds)
         #expect(afterSeek?.result == nil)

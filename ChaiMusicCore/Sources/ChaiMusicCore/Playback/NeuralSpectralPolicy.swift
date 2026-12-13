@@ -6,15 +6,15 @@ struct NeuralSpectralPolicy {
     private(set) var inferenceCount: UInt64 = 0
     private(set) var maxCorrectionDB: Float = 0
     // Prewarm generated weight storage before the render callback.
-    private let backend: NeuralInferenceBackend
-    var metrics: NeuralInferenceMetrics { backend.metrics }
-    var backendName: String { backend.name }
-    var backendFailures: UInt64 { backend.failures }
-    init() { backend = NeuralInferenceBackend(); _ = AACBandModel.predict(.zero) }
-    mutating func reset() { inferenceCount = 0; maxCorrectionDB = 0; backend.reset() }
+    private let backend: NeuralInferenceBackend?
+    var metrics: NeuralInferenceMetrics? { backend?.metrics }
+    var backendName: String? { backend?.name }
+    var backendFailures: UInt64? { backend?.failures }
+    init(backend: NeuralInferenceBackend? = NeuralInferenceBackend()) { self.backend = backend }
+    mutating func reset() { inferenceCount = 0; maxCorrectionDB = 0; backend?.reset() }
     mutating func estimate(shares: SIMD16<Float>, strength: Float, lowRateAAC: Bool) -> SIMD16<Float> {
         maxCorrectionDB = 0
-        guard lowRateAAC, strength.isFinite, strength > 0 else { return .zero }
+        guard let backend, lowRateAAC, strength.isFinite, strength > 0 else { return .zero }
         var total: Float = 0
         for i in 0..<16 {
             guard shares[i].isFinite, shares[i] >= 0 else { return .zero }

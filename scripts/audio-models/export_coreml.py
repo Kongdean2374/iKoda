@@ -24,7 +24,7 @@ def string(field, value): return message(field, value.encode())
 def floats(values): return message(1, struct.pack('<' + 'f'*len(values), *values))
 
 def weights():
-    source=(CORE/'Playback/AACBandModel.swift').read_text()
+    source=(CORE/'Playback/AACBandEstimator.swift').read_text()
     result={}
     for name,count in [('w1',384),('b1',24),('w2',384),('b2',16)]:
         match=re.search(r'static let '+name+r': \[Float\] = \[([^\]]+)\]', source)
