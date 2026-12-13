@@ -15,6 +15,7 @@ struct ModeledBinauralStage {
     private var wet: Float = 0
     private var path = SIMD4<Float>.zero, pathTarget = SIMD4<Float>.zero
     private var roomMix: Float = 0
+    private var rear = SIMD2<Float>.zero, rearTarget = SIMD2<Float>.zero
     private var shadow = SIMD4<Float>.zero
     private var tailDamping = SIMD2<Float>.zero
     var isRendering: Bool { wet > 0 }
@@ -45,6 +46,8 @@ struct ModeledBinauralStage {
         path = .zero
         pathTarget = .zero
         roomMix = 0
+        rear = .zero
+        rearTarget = .zero
         shadow = .zero
         tailDamping = .zero
         renderedFrames = 0
@@ -52,13 +55,17 @@ struct ModeledBinauralStage {
 
     mutating func setYaw(_ radians: Float?) {
         let yaw = radians.flatMap { $0.isFinite ? $0 : nil } ?? 0
-        let leftAzimuth = min(Float.pi / 2, max(-Float.pi / 2, -Float.pi / 6 - yaw))
-        let rightAzimuth = min(Float.pi / 2, max(-Float.pi / 2, Float.pi / 6 - yaw))
-        // Woodworth spherical-head approximation, r/c * (theta + sin(theta)).
-        let leftSpan = (leftAzimuth + sin(leftAzimuth)) * rate * (0.0875 / 343)
-        let rightSpan = (rightAzimuth + sin(rightAzimuth)) * rate * (0.0875 / 343)
+        let leftAzimuth = -Float.pi / 6 - yaw
+        let rightAzimuth = Float.pi / 6 - yaw
+        // Woodworth lateral delay for a spherical head, with separate rear
+        // pinna cues. Trigonometric paths stay continuous at the ±π wrap.
+        let leftSide = sin(leftAzimuth)
+        let rightSide = sin(rightAzimuth)
+        let leftSpan = (asin(leftSide) + leftSide) * rate * (0.0875 / 343)
+        let rightSpan = (asin(rightSide) + rightSide) * rate * (0.0875 / 343)
         pathTarget = SIMD4(max(0, leftSpan), max(0, rightSpan), max(0, -leftSpan), max(0, -rightSpan))
-        if !isRendering { path = pathTarget }
+        rearTarget = SIMD2((1 - cos(leftAzimuth)) * 0.5, (1 - cos(rightAzimuth)) * 0.5)
+        if !isRendering { path = pathTarget; rear = rearTarget }
     }
 
     @inline(__always) private func sample(_ values: [Float], delay: Float) -> Float {
@@ -79,6 +86,7 @@ struct ModeledBinauralStage {
             return SIMD2(a, b)
         }
         path += (pathTarget - path) * slew
+        rear += (rearTarget - rear) * slew
         roomMix += ((room.isFinite ? min(1, max(0, room)) : 0) * 0.11 - roomMix) * slew
         left[cursor] = a
         right[cursor] = b
@@ -89,11 +97,11 @@ struct ModeledBinauralStage {
         shadow += (direct - shadow) * lowCoefficient
         let shadowStrength = path * (1 / max(1, rate * 0.00066))
         let air = direct + (shadow - direct) * shadowStrength * 0.72
-        let pinnaDelay = rate * 0.00009
-        let pinnaL = air[0] - sample(left, delay: path[0] + pinnaDelay)
-        let pinnaR = air[3] - sample(right, delay: path[3] + pinnaDelay)
-        let earL = air[0] * 0.79 + air[1] * 0.20 + pinnaL * 0.025
-        let earR = air[3] * 0.79 + air[2] * 0.20 + pinnaR * 0.025
+        let pinnaDelay = (SIMD2<Float>(repeating: 0.00009) + rear * 0.00005) * rate
+        let pinnaL = air[0] - sample(left, delay: path[0] + pinnaDelay[0])
+        let pinnaR = air[3] - sample(right, delay: path[3] + pinnaDelay[1])
+        let earL = air[0] * (0.79 - rear[0] * 0.06) + air[1] * 0.20 + pinnaL * (0.025 + rear[0] * 0.02)
+        let earR = air[3] * (0.79 - rear[1] * 0.06) + air[2] * 0.20 + pinnaR * (0.025 + rear[1] * 0.02)
 
         let earlyL = sample(left, delay: Float(reflection1)) * 0.65 + sample(right, delay: Float(reflection2)) * 0.35
         let earlyR = sample(right, delay: Float(reflection1)) * 0.65 + sample(left, delay: Float(reflection2)) * 0.35

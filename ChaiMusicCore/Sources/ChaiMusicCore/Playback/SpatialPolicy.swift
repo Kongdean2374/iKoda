@@ -38,7 +38,7 @@ struct SpatialRenderPolicy: Sendable {
     func freshYaw(now: UInt64) -> Float? {
         guard headphones, yawTime > 0, now >= yawTime, now - yawTime <= 500_000_000,
               let yaw, yaw.isFinite else { return nil }
-        return max(-1.2, min(1.2, yaw))
+        return atan2(sin(yaw), cos(yaw))
     }
 }
 

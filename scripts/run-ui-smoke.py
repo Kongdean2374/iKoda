@@ -28,6 +28,7 @@ IMMERSIVE_TESTS = (
 )
 BACKGROUND_TESTS = (
     "testAudioEnginePersistsModeAndCopiesDiagnostics",
+    "testAudioDiagnosticsRecordsAcrossDismissalAndExportsBothFiles",
     "testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle",
 )
 

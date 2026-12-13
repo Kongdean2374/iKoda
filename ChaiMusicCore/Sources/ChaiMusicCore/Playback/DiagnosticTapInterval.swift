@@ -23,7 +23,7 @@ struct DiagnosticTapInterval: Codable, Equatable, Sendable {
     private(set) var averageCallbackMicroseconds: Double?
 
     mutating func append(start: Double, end: Double, frames: Int, samples: Int,
-                         squareSum: Double, peak: Float, truePeak: Float?, eqGain: Float?,
+                         squareSum: Double, peak: Float, truePeak: Float?, eqGain: Float?, maxEQGain: Float? = nil,
                          callbackMicroseconds: Double, deadlineMicroseconds: Double) {
         guard start.isFinite, end.isFinite, end >= start, frames > 0, samples > 0,
               squareSum.isFinite, squareSum >= 0, peak.isFinite, peak >= 0 else { return }
@@ -32,7 +32,10 @@ struct DiagnosticTapInterval: Codable, Equatable, Sendable {
         block.firstItemSeconds = start; block.lastItemSeconds = end
         block.sampleSquareSum = squareSum; block.samplePeak = peak
         if let truePeak, truePeak.isFinite, truePeak >= 0 { block.estimatedTruePeak = truePeak }
-        if let eqGain, eqGain.isFinite, eqGain >= 0 { block.minEQRecoveryGain = eqGain; block.maxEQRecoveryGain = eqGain }
+        if let eqGain, eqGain.isFinite, eqGain >= 0 {
+            block.minEQRecoveryGain = eqGain
+            block.maxEQRecoveryGain = maxEQGain.flatMap { $0.isFinite && $0 >= eqGain ? $0 : nil } ?? eqGain
+        }
         if callbackMicroseconds.isFinite, callbackMicroseconds >= 0 {
             block.timedBlocks = 1; block.callbackMicrosecondsSum = callbackMicroseconds
             block.maximumCallbackMicroseconds = callbackMicroseconds

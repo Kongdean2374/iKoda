@@ -20,6 +20,7 @@ struct AdaptiveEQHeadroom {
     private var ceiling: Float = 1
     private var reference: Float = 1
     private(set) var gain: Float = 1
+    private(set) var appliedGain: Float = 1
 
     init(rate: Double, stereo: Bool) {
         dryMeter = MomentaryKWeighting(rate: rate, stereo: stereo)
@@ -41,17 +42,19 @@ struct AdaptiveEQHeadroom {
 
     mutating func reset() {
         dryMeter.reset(); eqMeter.reset(); position = 0; hold = 0
-        peakEnvelope = 0; loudnessTarget = 1; gain = 1
+        peakEnvelope = 0; loudnessTarget = 1; gain = 1; appliedGain = 1
     }
 
     mutating func run(dryL: Float, dryR: Float, eqL: Float, eqR: Float) -> SIMD2<Float> {
         let peak = max(abs(eqL), abs(eqR))
         // Do not conceal corrupted/excessive PCM from the independent emergency guard.
         guard dryL.isFinite, dryR.isFinite, eqL.isFinite, eqR.isFinite, peak < 1.8 else {
+            appliedGain = 1
             return SIMD2(eqL, eqR)
         }
         if ceiling <= 1, abs(gain - 1) < 0.000_01 {
             gain = 1
+            appliedGain = 1
             return SIMD2(eqL, eqR)
         }
         dryMeter.run(dryL, dryR); eqMeter.run(eqL, eqR)
@@ -83,6 +86,7 @@ struct AdaptiveEQHeadroom {
         // Reserve temporary peak room for the final linear limiter. Do not
         // soft clip before it, or apply this headroom gain after a fade.
         let safeGain = min(gain, 1.35 / max(0.000_001, peak))
+        appliedGain = safeGain
         return SIMD2(eqL * safeGain, eqR * safeGain)
     }
 }

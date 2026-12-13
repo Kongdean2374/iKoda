@@ -1044,6 +1044,50 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testAudioDiagnosticsRecordsAcrossDismissalAndExportsBothFiles() {
+        let app = launch(extraArguments: ["-ChaiMusicUITestBackgroundPlayback", "-ChaiMusicUITestCaptureAudio",
+                                          "-ChaiMusicUITestPlaybackScope=\(UUID().uuidString)"])
+        let open = app.buttons["fixture.background.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 15))
+        open.tap()
+        app.buttons["fixture.background.start"].tap()
+        expectState(app.staticTexts["fixture.background.playing"], matching: NSPredicate(format: "label == %@", "playing"),
+                    timeout: 30)
+
+        let engine = app.buttons["fixture.background.recording"]
+        func openCapture() {
+            engine.tap()
+            let diagnostics = app.buttons["enhancement.diagnostics"]
+            reveal(diagnostics, in: app)
+            diagnostics.tap()
+            XCTAssertTrue(app.navigationBars["Audio Engine Diagnostics"].waitForExistence(timeout: 10))
+        }
+        let done = app.buttons["integrity.done"]
+        let sampleCount = app.staticTexts["enhancement.capture.samples"]
+        let captureState = app.staticTexts["enhancement.capture.state"]
+        openCapture()
+        app.buttons["enhancement.capture.next"].tap()
+        expectState(captureState, matching: NSPredicate(format: "label == %@", "Waiting for next song"))
+        done.tap()
+        let back = app.navigationBars["Neural Spatial Audio Engine"].buttons.element(boundBy: 0)
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.tap()
+        let advance = app.buttons["fixture.background.advance"]
+        XCTAssertTrue(advance.waitForExistence(timeout: 10))
+        advance.tap()
+        openCapture()
+        expectState(captureState, matching: NSPredicate(format: "label == %@", "Recording audio diagnostics"))
+        expectState(sampleCount, matching: NSPredicate(format: "label != %@", "0"))
+        capture(app, "audio-engine-recording")
+        let stop = app.buttons["enhancement.capture.stop"]
+        reveal(stop, in: app)
+        stop.tap()
+        reveal(app.buttons["enhancement.capture.csv"], in: app)
+        XCTAssertTrue(app.buttons["enhancement.capture.json"].exists)
+        capture(app, "audio-engine-export")
+    }
+
+    @MainActor
     func testBackgroundAudioSurvivesNearTheEndOfA526SongSmartShuffle() async throws {
         // This scenario enables Audio Engine Pro. Keep its sound profile and
         // 526-item working queue out of the suite's other simulator processes.

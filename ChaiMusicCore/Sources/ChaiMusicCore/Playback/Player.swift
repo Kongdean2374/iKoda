@@ -233,9 +233,11 @@ public final class Player {
 
     public var spatialTrackingAvailable: Bool {
         #if os(iOS)
-        spatialOutputCompatible && spatialAudioMode != .calibratedSpeakers && headphoneMotion.isDeviceMotionAvailable
+        let permission = CMHeadphoneMotionManager.authorizationStatus()
+        return spatialOutputCompatible && spatialAudioMode != .calibratedSpeakers
+            && permission != .denied && permission != .restricted && headphoneMotion.isDeviceMotionAvailable
         #else
-        false
+        return false
         #endif
     }
 
@@ -253,6 +255,8 @@ public final class Player {
     @ObservationIgnored private var spatialYawOrigin: Double?
     @ObservationIgnored private var spatialMotionTimestamp: TimeInterval = -1
     #endif
+    private static let inProgressAudioCaptureKey = "chaimusic.audio.diagnostic.inProgress"
+    public private(set) var lastAudioDiagnosticInterrupted = false
     public private(set) var audioDiagnosticStatus: AudioDiagnosticStatus = .idle
     public private(set) var audioDiagnosticSampleCount = 0
     public private(set) var audioDiagnosticJSONFile: URL?
@@ -340,6 +344,8 @@ public final class Player {
             buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
             startedAt: Date(), songTitle: song.title,
             startedMidSong: position() > 0.5, completionReason: "recording", samples: [])
+        if let id = audioDiagnosticCapture?.captureID { preferenceDefaults.set(id.uuidString, forKey: Self.inProgressAudioCaptureKey) }
+        lastAudioDiagnosticInterrupted = false
         audioDiagnosticStatus = .recording
         pollAudioDiagnostics()
     }
@@ -370,6 +376,12 @@ public final class Player {
         sample.bassBoostDB = settings.bassBoostDB
         sample.requestedPreampDB = settings.preampDB
         sample.appOutputLimit = settings.outputLimit
+        sample.effectivePlayerVolume = avPlayer.volume
+        sample.playbackRate = avPlayer.rate
+        sample.lastPlaybackFailureCode = audioInformation.lastFailure?.rawValue
+        sample.tapReadUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
+        sample.decodedTrackSampleRate = enhancementTrackFormat?.sampleRate
+        sample.decodedTrackChannels = enhancementTrackFormat?.channels
         #if os(iOS)
         sample.systemVolume = AVAudioSession.sharedInstance().outputVolume
         #endif
@@ -452,6 +464,7 @@ public final class Player {
         }
         capture.completionReason = reason
         capture.endedAt = Date()
+        capture.finalTapPublicationMayBeIncomplete = audioDiagnosticTap != nil
         capture.finalUnpolledTapInterval = audioDiagnosticTap?.endDiagnosticCapture()
         audioDiagnosticTap = nil
         audioDiagnosticCapture = capture
@@ -460,13 +473,15 @@ public final class Player {
 
     public func retryAudioDiagnosticExport() {
         guard audioDiagnosticStatus != .exporting, let capture = audioDiagnosticCapture else { return }
+        let directory = storage
         audioDiagnosticStatus = .exporting
         Task { [weak self] in
             do {
-                let urls = try await Task.detached(priority: .utility) { try capture.export() }.value
+                let urls = try await Task.detached(priority: .utility) { try capture.export(in: directory) }.value
                 guard let self else { return }
                 self.audioDiagnosticJSONFile = urls.json; self.audioDiagnosticCSVFile = urls.csv
                 self.audioDiagnosticCapture = nil; self.audioDiagnosticStatus = .finished
+                self.preferenceDefaults.removeObject(forKey: Self.inProgressAudioCaptureKey)
             } catch {
                 self?.audioDiagnosticStatus = .failed
             }
@@ -804,11 +819,19 @@ public final class Player {
         observeNetwork()
         refreshAudioInformation()
         Task { [weak self] in
-            let latest = await Task.detached(priority: .utility) { AudioDiagnosticCapture.mostRecentExport() }.value
-            guard let self, self.audioDiagnosticStatus == .idle, let latest else { return }
-            self.audioDiagnosticJSONFile = latest.json
-            self.audioDiagnosticCSVFile = latest.csv
-            self.audioDiagnosticStatus = .finished
+            let latest = await Task.detached(priority: .utility) {
+                AudioDiagnosticCapture.mostRecentExport(in: storageDirectory)
+            }.value
+            guard let self, self.audioDiagnosticStatus == .idle else { return }
+            if let interrupted = self.preferenceDefaults.string(forKey: Self.inProgressAudioCaptureKey) {
+                self.lastAudioDiagnosticInterrupted = latest?.json.deletingPathExtension().lastPathComponent != "ChaiMusic-" + interrupted
+                self.preferenceDefaults.removeObject(forKey: Self.inProgressAudioCaptureKey)
+            }
+            if let latest {
+                self.audioDiagnosticJSONFile = latest.json
+                self.audioDiagnosticCSVFile = latest.csv
+                self.audioDiagnosticStatus = .finished
+            }
         }
     }
 
@@ -3729,6 +3752,9 @@ public final class Player {
                 if reason == .oldDeviceUnavailable { self?.pause(from: "headphones disconnecting") }
                 self?.refreshAudioOutputRoute()
             }
+        }
+        center.addObserver(forName: AVAudioSession.spatialPlaybackCapabilitiesChangedNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAudioOutputRoute() }
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {

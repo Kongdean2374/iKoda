@@ -96,7 +96,7 @@ struct AudioEngineProView: View {
                 }
                 .accessibilityIdentifier("enhancement.spatial.mode")
                 if player.spatialAudioMode != .off {
-                    Text(player.spatialOutputCompatible ? (player.spatialRouteConfirmed ? "Output confirmed" : "Confirm this output for spatial sound") : "Spatial sound unavailable on this output")
+                    Text(verbatim: spatialOutputStatus)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Toggle("Confirm Compatible Output", isOn: Binding(get: { player.spatialRouteConfirmed }, set: { player.configureSpatialAudio(player.spatialAudioMode, confirmed: $0) }))
@@ -133,6 +133,15 @@ struct AudioEngineProView: View {
                 player.comparesOriginalAudio = false
             }
         }
+    }
+
+    private var spatialOutputStatus: String {
+        guard player.spatialOutputCompatible else {
+            return String(localized: "Spatial sound unavailable on this output")
+        }
+        return player.spatialRouteConfirmed
+            ? String(localized: "Output confirmed")
+            : String(localized: "Confirm this output for spatial sound")
     }
 
 }
@@ -244,10 +253,18 @@ private struct AudioEngineDiagnostics: View {
                 if let snapshot = player.audioDiagnosticSnapshotJSON() { UIPasteboard.general.string = snapshot }
             }
             .accessibilityIdentifier("enhancement.capture.snapshot")
+            if player.lastAudioDiagnosticInterrupted {
+                Text("The previous diagnostic recording was interrupted before export.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
             if player.audioDiagnosticStatus == .recording || player.audioDiagnosticStatus == .armed {
                 Text(player.audioDiagnosticStatus == .armed ? String(localized: "Waiting for next song") : String(localized: "Recording audio diagnostics"))
+                    .accessibilityIdentifier("enhancement.capture.state")
                 Text(player.audioDiagnosticSampleCount.formatted()).font(.caption).monospacedDigit()
+                    .accessibilityIdentifier("enhancement.capture.samples")
                 Button("Stop and Export Recording", systemImage: "stop.circle") { player.stopAudioDiagnostics() }
+                    .accessibilityIdentifier("enhancement.capture.stop")
             } else if player.audioDiagnosticStatus == .exporting {
                 Text("Exporting audio diagnostics").foregroundStyle(.secondary)
             } else {
@@ -262,7 +279,9 @@ private struct AudioEngineDiagnostics: View {
             }
             if let csv = player.audioDiagnosticCSVFile, let json = player.audioDiagnosticJSONFile {
                 ShareLink(item: csv) { Label("Share CSV", systemImage: "tablecells") }
+                    .accessibilityIdentifier("enhancement.capture.csv")
                 ShareLink(item: json) { Label("Share JSON", systemImage: "square.and.arrow.up") }
+                    .accessibilityIdentifier("enhancement.capture.json")
             }
             Text("Samples every 0.25 seconds while the app can run. Pauses, seeks and suspension can create gaps. No raw audio is stored.")
                 .font(.caption).foregroundStyle(.secondary)

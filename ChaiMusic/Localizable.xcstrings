@@ -37734,6 +37734,16 @@
           }
         }
       }
+    },
+    "The previous diagnostic recording was interrupted before export.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一次診斷錄製在匯出前中斷。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

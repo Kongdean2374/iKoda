@@ -1,3 +1,4 @@
+import Accelerate
 import AudioToolbox
 import AVFoundation
 import MediaToolbox
@@ -416,7 +417,8 @@ final class TransitionDSP: @unchecked Sendable {
         let first = UnsafeMutableRawPointer(list).advanced(by: offset).assumingMemoryBound(to: AudioBuffer.self)
         let buffers = UnsafeMutableBufferPointer(start: first, count: Int(list.pointee.mNumberBuffers))
         // Prevent invalid/very large samples from contaminating recursive DSP filters.
-        if let pcm = emergencyPCM(buffers, frames: frames) {
+        let finalPCM = emergencyPCM(buffers, frames: frames)
+        if let pcm = finalPCM {
             emergencyGuard.sanitize(left: pcm.left, stride: pcm.stride, right: pcm.right, rightStride: pcm.rightStride, frames: frames)
         }
         let start = range.start.seconds
@@ -429,11 +431,9 @@ final class TransitionDSP: @unchecked Sendable {
         let enhanced = processEnhancement(buffers, frames: frames)
         // Only the validated PCM layout can use adaptive gain or bypass the
         // old soft knee: every such sample reaches the final peak limiter.
-        let supportsFinalLimiter = emergencyPCM(buffers, frames: frames) != nil
+        let supportsFinalLimiter = finalPCM != nil
         var diagnosticTruePeak: Float? = nil
-        applyEqualizer(buffers, frames: frames)
-        var peak: Float = 0
-        var sumSquares: Float = 0
+        let appliedEQ = applyEqualizer(buffers, frames: frames, pcm: finalPCM, recordRange: diagnosticGeneration != nil)
         let active = !automation.isEmpty || highPassOn || lowPassOn
 
         if active {
@@ -466,32 +466,23 @@ final class TransitionDSP: @unchecked Sendable {
                             x *= g
                             // AutoMix's gain and filters are processing too, even with EQ off.
                             // Bound the post-automation source before Player budgets the mix.
-                            if !supportsFinalLimiter && (protectsSound || active) { x = SoundSafety.limit(x, ceiling: 1) }
+                            if !supportsFinalLimiter { x = SoundSafety.limit(x, ceiling: 1) }
                             data[index] = x
-                            let m: Float = Swift.abs(x)
-                            if m > peak { peak = m }
-                            sumSquares += x * x
                         }
                     }
                 }
                 gainFrom = gainTo
                 frame += count
             }
-        } else {
+        } else if !supportsFinalLimiter && (protectsSound || enhanced) {
             for buffer in buffers {
                 guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                let n = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                for i in 0..<n {
-                    let sample = !supportsFinalLimiter && (protectsSound || enhanced) ? SoundSafety.limit(data[i], ceiling: 1) : data[i]
-                    data[i] = sample
-                    let m: Float = Swift.abs(sample)
-                    if m > peak { peak = m }
-                    sumSquares += sample * sample
-                }
+                let count = min(Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride, frames * Int(buffer.mNumberChannels))
+                for i in 0..<count { data[i] = SoundSafety.limit(data[i], ceiling: 1) }
             }
         }
         // Independent, mandatory guard after enhancement, EQ and transition automation.
-        if let pcm = emergencyPCM(buffers, frames: frames) {
+        if let pcm = finalPCM {
             emergencyGuard.process(left: pcm.left, stride: pcm.stride, right: pcm.right, rightStride: pcm.rightStride, frames: frames)
             _ = emergencyReport.withLockIfAvailable { $0 = (emergencyGuard.events, emergencyGuard.isAttenuating, true) }
             // Protect the actual post-EQ/transition PCM, without feeding the
@@ -519,14 +510,26 @@ final class TransitionDSP: @unchecked Sendable {
             _ = peakReport.withLockIfAvailable { $0 = (nil, 0) }
         }
         // Meter the protected samples, not the pre-guard signal.
-        peak = 0; sumSquares = 0
+        var peak: Float = 0
+        var sumSquares: Float = 0
         var samples = 0
         for buffer in buffers {
             guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
             let count = min(Int(buffer.mDataByteSize) / MemoryLayout<Float>.stride, frames * Int(buffer.mNumberChannels))
-            for i in 0..<count {
-                let x = data[i]
-                if x.isFinite { peak = max(peak, abs(x)); sumSquares += x * x }
+            guard count > 0 else { continue }
+            if supportsFinalLimiter {
+                // The guard guarantees finite mono/stereo PCM in this layout.
+                var bufferPeak: Float = 0
+                var bufferSquares: Float = 0
+                vDSP_maxmgv(data, 1, &bufferPeak, vDSP_Length(count))
+                vDSP_svesq(data, 1, &bufferSquares, vDSP_Length(count))
+                peak = max(peak, bufferPeak)
+                sumSquares += bufferSquares
+            } else {
+                for i in 0..<count {
+                    let x = data[i]
+                    if x.isFinite { peak = max(peak, abs(x)); sumSquares += x * x }
+                }
             }
             samples += count
         }
@@ -543,8 +546,8 @@ final class TransitionDSP: @unchecked Sendable {
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - diagnosticCallbackStarted) / 1_000
             pendingDiagnosticInterval.append(start: start, end: start + Double(frames) * step,
                 frames: frames, samples: samples, squareSum: Double(sumSquares), peak: peak,
-                truePeak: diagnosticTruePeak, eqGain: eqHeadroom.gain,
-                callbackMicroseconds: elapsed, deadlineMicroseconds: Double(frames) / sampleRate * 1_000_000)
+                truePeak: diagnosticTruePeak, eqGain: appliedEQ?.lowerBound,
+                maxEQGain: appliedEQ?.upperBound, callbackMicroseconds: elapsed, deadlineMicroseconds: Double(frames) / sampleRate * 1_000_000)
             if shared.withLockIfAvailable({ state in
                 if state.diagnosticEnabled, state.diagnosticGeneration == generation {
                     state.diagnosticInterval.merge(pendingDiagnosticInterval)
@@ -554,8 +557,7 @@ final class TransitionDSP: @unchecked Sendable {
         }
     }
 
-    private func emergencyPCM(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int)
-        -> (left: UnsafeMutablePointer<Float>, stride: Int, right: UnsafeMutablePointer<Float>?, rightStride: Int)? {
+    private func emergencyPCM(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int) -> PCM? {
         guard frames > 0, let first = buffers.first,
               let left = first.mData?.assumingMemoryBound(to: Float.self) else { return nil }
         let stride = Int(first.mNumberChannels)
@@ -633,12 +635,19 @@ final class TransitionDSP: @unchecked Sendable {
     }
 
     /// Installs precomputed coefficients without scheduling work or allocating on the tap.
-    private func applyEqualizer(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int) {
+    private typealias PCM = (left: UnsafeMutablePointer<Float>, stride: Int, right: UnsafeMutablePointer<Float>?, rightStride: Int)
+
+    private func applyEqualizer(_ buffers: UnsafeMutableBufferPointer<AudioBuffer>, frames: Int,
+                                pcm: PCM?, recordRange: Bool) -> ClosedRange<Float>? {
         if let prepared = Self.equalizerPreparation.withLockIfAvailable({ $0.prepared[sampleRate] }),
            let prepared, prepared.serial > appliedSoundSerial { applyPreparedSound(prepared) }
         // Keep the guard only through the crossfade when switching back to bypass.
-        protectsSound = soundProtectionRequested || soundProcessors.contains { $0.isTransitioning }
-        if let pcm = emergencyPCM(buffers, frames: frames), soundProcessors.count == (pcm.right == nil ? 1 : 2) {
+        protectsSound = soundProtectionRequested || abs(eqHeadroom.gain - 1) > 0.00001
+            || soundProcessors.contains { $0.isTransitioning }
+        guard protectsSound else { return recordRange && pcm != nil ? 1...1 : nil }
+        if let pcm, soundProcessors.count == (pcm.right == nil ? 1 : 2) {
+            var minimum = Float.infinity
+            var maximum = -Float.infinity
             for i in 0..<frames {
                 let l = i * pcm.stride, r = i * pcm.rightStride
                 let a = pcm.left[l], b = pcm.right?[r] ?? a
@@ -646,8 +655,12 @@ final class TransitionDSP: @unchecked Sendable {
                 let y = pcm.right == nil ? x : soundProcessors[1].run(b)
                 let recovered = eqHeadroom.run(dryL: a, dryR: b, eqL: x, eqR: y)
                 pcm.left[l] = recovered[0]; pcm.right?[r] = recovered[1]
+                if recordRange {
+                    minimum = min(minimum, eqHeadroom.appliedGain)
+                    maximum = max(maximum, eqHeadroom.appliedGain)
+                }
             }
-            return
+            return recordRange && minimum <= maximum ? minimum...maximum : nil
         }
         // Multichannel/unsupported layout retains the fixed safe preamp.
         for (c, buffer) in buffers.enumerated() {
@@ -664,6 +677,7 @@ final class TransitionDSP: @unchecked Sendable {
                 }
             }
         }
+        return nil
     }
 
     private func updateFilters(highPass: Float, lowPass: Float) {

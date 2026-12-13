@@ -459,6 +459,12 @@ struct ChaiMusicUITestFixture: View {
                 player.setRepeat(.all)
             }
             .accessibilityIdentifier("fixture.background.start")
+            if ProcessInfo.processInfo.arguments.contains("-ChaiMusicUITestCaptureAudio") {
+                NavigationLink { AudioEngineProView() } label: { Text(verbatim: "Open recording controls") }
+                    .accessibilityIdentifier("fixture.background.recording")
+                Button { player.next() } label: { Text(verbatim: "Advance offline audio") }
+                    .accessibilityIdentifier("fixture.background.advance")
+            }
             Text(verbatim: String(ProcessInfo.processInfo.processIdentifier))
                 .accessibilityIdentifier("fixture.background.process")
             Text(verbatim: player.audioInformation.state.rawValue)

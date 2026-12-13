@@ -37,6 +37,12 @@ struct AudioDiagnosticSample: Codable, Sendable {
     var requestedPreampDB: Float? = nil
     var appOutputLimit: Float? = nil
     var systemVolume: Float? = nil
+    var effectivePlayerVolume: Float? = nil
+    var playbackRate: Float? = nil
+    var tapReadUptimeNanoseconds: UInt64? = nil
+    var lastPlaybackFailureCode: String? = nil
+    var decodedTrackSampleRate: Double? = nil
+    var decodedTrackChannels: Int? = nil
     var sourceMimeType: String? = nil
     var sourceBitrateEstimated: Bool? = nil
     var sourceMetadataRecovered: Bool? = nil
@@ -70,6 +76,7 @@ struct AudioDiagnosticCapture: Codable, Sendable {
     var completionReason: String
     var samples: [AudioDiagnosticSample]
     var finalUnpolledTapInterval: DiagnosticTapInterval? = nil
+    var finalTapPublicationMayBeIncomplete: Bool? = nil
     var wholeCaptureTapInterval: DiagnosticTapInterval? = nil
 
     static func encoder() -> JSONEncoder {
@@ -126,6 +133,7 @@ struct AudioDiagnosticCapture: Codable, Sendable {
             fields["startedAt"] = iso.string(from: startedAt)
             fields["endedAt"] = endedAt.map { iso.string(from: $0) }
             fields["requestedIntervalSeconds"] = String(requestedIntervalSeconds)
+            fields["finalTapPublicationMayBeIncomplete"] = finalTapPublicationMayBeIncomplete.map(String.init)
             fields["startedMidSong"] = String(startedMidSong)
             fields["appVersion"] = appVersion
             fields["buildNumber"] = buildNumber
@@ -155,7 +163,7 @@ struct AudioDiagnosticCapture: Codable, Sendable {
         }
     }
 
-    func export() throws -> (json: URL, csv: URL) {
+    func export(in storage: URL? = nil) throws -> (json: URL, csv: URL) {
         var finished = self
         var aggregate = DiagnosticCaptureSummary()
         for sample in samples {
@@ -187,7 +195,9 @@ struct AudioDiagnosticCapture: Codable, Sendable {
         if let finalUnpolledTapInterval { wholeTap.merge(finalUnpolledTapInterval) }
         finished.wholeCaptureTapInterval = wholeTap.blocks > 0 ? wholeTap : nil
         finished.approximatelyComplete = coverage.approximatelyComplete(duration: samples.last?.durationSeconds ?? 0, startsMidSong: startedMidSong)
-        let directory = try Self.exportDirectory()
+        let directory = try Self.exportDirectory(in: storage)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        Self.excludeFromBackup(directory)
         let base = directory.appendingPathComponent("ChaiMusic-" + captureID.uuidString)
         let json = base.appendingPathExtension("json")
         let csv = base.appendingPathExtension("csv")
@@ -217,14 +227,16 @@ struct AudioDiagnosticCapture: Codable, Sendable {
         }
     }
 
-    private static func exportDirectory() throws -> URL {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        var directory = support.appendingPathComponent("ChaiMusic-Audio-Diagnostics", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    private static func exportDirectory(in storage: URL?) throws -> URL {
+        let support = try storage ?? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+        return support.appendingPathComponent("ChaiMusic-Audio-Diagnostics", isDirectory: true)
+    }
+
+    private static func excludeFromBackup(_ directory: URL) {
+        var mutableDirectory = directory
         var resource = URLResourceValues()
         resource.isExcludedFromBackup = true
-        try? directory.setResourceValues(resource)
-        return directory
+        try? mutableDirectory.setResourceValues(resource)
     }
 
     private static func completedExports(in directory: URL) -> [URL] {
@@ -240,8 +252,8 @@ struct AudioDiagnosticCapture: Codable, Sendable {
         }
     }
 
-    static func mostRecentExport() -> (json: URL, csv: URL)? {
-        guard let directory = try? exportDirectory(),
+    static func mostRecentExport(in storage: URL? = nil) -> (json: URL, csv: URL)? {
+        guard let directory = try? exportDirectory(in: storage),
               let latest = completedExports(in: directory).first else { return nil }
         return (latest, latest.deletingPathExtension().appendingPathExtension("csv"))
     }
