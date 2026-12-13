@@ -21,6 +21,8 @@ final class TransitionDSP: @unchecked Sendable {
         var gain: Float = 1
         var highPass: Float = Automation.highPassOff
         var lowPass: Float = 20_000
+        var measuredFrames: Int = 0
+        var eqRecoverySmoothedGain: Float? = nil
     }
 
     private struct Shared {
@@ -58,6 +60,14 @@ final class TransitionDSP: @unchecked Sendable {
         let peak = peakReport.withLock { $0 }
         report.estimatedTruePeak = peak.peak
         report.algorithmicLatencyFrames = report.sampleRate == nil ? nil : peak.latency
+        let final = shared.withLock { $0.meter }
+        if final.measuredFrames > 0 {
+            report.finalTapRMS = final.rms
+            report.finalTapSamplePeak = final.peak
+            report.finalTapStartSeconds = final.time
+            report.finalTapFrames = final.measuredFrames
+            report.eqRecoverySmoothedGain = final.eqRecoverySmoothedGain
+        }
         return report
     }
 
@@ -293,6 +303,7 @@ final class TransitionDSP: @unchecked Sendable {
         peakLimiter = IntersamplePeakLimiter(rate: sampleRate); peakLastEnd = nil
         eqHeadroom = AdaptiveEQHeadroom(rate: sampleRate, stereo: channels == 2)
         peakReport.withLock { $0 = (nil, 0) }
+        shared.withLock { $0.meter = Meter() }
         emergencyReport.withLock { $0 = (0, false, false) }
         let interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
         enhancementTiming = AudioEnhancementTiming()
@@ -324,6 +335,7 @@ final class TransitionDSP: @unchecked Sendable {
         peakLimiter.reset(); peakLastEnd = nil
         eqHeadroom.reset()
         peakReport.withLock { $0 = (nil, 0) }
+        shared.withLock { $0.meter = Meter() }
         emergencyReport.withLock { $0 = (0, false, false) }
         enhancementTiming = AudioEnhancementTiming()
         enhancementReport.withLock { $0 = (.init(limit: .prepared), enhancementTiming) }
@@ -460,7 +472,8 @@ final class TransitionDSP: @unchecked Sendable {
         samples = max(1, samples)
         let meter = Meter(peak: peak, rms: (sumSquares / Float(samples)).squareRoot(), time: start,
                           gain: automation.gain(at: start), highPass: highPassOn ? lastHighPass : Automation.highPassOff,
-                          lowPass: lowPassOn ? lastLowPass : 20_000)
+                          lowPass: lowPassOn ? lastLowPass : 20_000, measuredFrames: frames,
+                          eqRecoverySmoothedGain: supportsFinalLimiter ? eqHeadroom.gain : nil)
         _ = shared.withLockIfAvailable { $0.meter = meter }
         visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step, secondsPerFrame: step)
     }

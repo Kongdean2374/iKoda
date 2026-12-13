@@ -38,3 +38,8 @@ preferences, bypass, EQ recovery, peak protection and full validation.
   background acceptance, all CI and verified IPA. No disabled assertions or
   placeholder model. Physical listening, power and head tracking remain
   unverified until measured on compatible hardware.
+
+## Diagnostic capture implementation
+- Player-owned 4 Hz sampled snapshots, current or next item recording, manual/end/item-change stop, bounded to two hours or 28,800 samples. Not every callback; timestamps reveal scheduling gaps and seeks. Recording does not depend on the diagnostics sheet. OS suspension and termination can prevent complete capture; only completed exports are written to temporary local files. No PCM or account tokens recorded.
+- Complete JSON and flattened CSV exports with raw units, source/output metadata, playback flags, cumulative telemetry and final post-protection Tap RMS/peak, item-clock timestamp and EQ smoothed recovery gain. The latter is not the instantaneous safety-clamped gain; final Tap is not acoustic SPL or downstream system mix. Optional measurements remain absent, not zero. Individual telemetry mailboxes are not atomically synchronized; record timing labels accordingly.
+- Single snapshot copy and share controls, zh-Hant strings, export unit test. Remaining acceptance: Xcode build, background capture, next-song and repeat/seek tests, interval extrema/event aggregation and new 2.0.0 stage metrics as implemented.

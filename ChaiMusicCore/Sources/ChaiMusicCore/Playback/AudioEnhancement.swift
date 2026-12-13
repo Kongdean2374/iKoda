@@ -105,7 +105,7 @@ public struct AudioEnhancementSettings: Codable, Equatable, Sendable {
     }
 }
 
-public enum AudioEnhancementLimit: String, Equatable, Sendable {
+public enum AudioEnhancementLimit: String, Codable, Equatable, Sendable {
     case thermal, memoryPressure, buffering, externalOutput, callbackBudget
     case tapUnavailable, unsupportedPCM, noAudio, prepared
 }
@@ -162,12 +162,12 @@ struct AudioEnhancementSource: Sendable {
     }
 }
 
-public enum HarmonicProcessingStatus: String, Equatable, Sendable {
+public enum HarmonicProcessingStatus: String, Codable, Equatable, Sendable {
     case bypass, mode, disabled, sampleRate, waiting, quiet, phase, insufficientSeed
     case sufficientHighBand, buildingConfidence, active
 }
 
-public struct AudioBandEnergyDelta: Equatable, Sendable {
+public struct AudioBandEnergyDelta: Codable, Equatable, Sendable {
     public var bass: Float?
     public var body: Float?
     public var mid: Float?
@@ -175,7 +175,7 @@ public struct AudioBandEnergyDelta: Equatable, Sendable {
     public var upperTreble: Float?
 }
 
-public struct AudioEnhancementTelemetry: Equatable, Sendable {
+public struct AudioEnhancementTelemetry: Codable, Equatable, Sendable {
     public internal(set) var mode: AudioEnhancementMode = .original
     public internal(set) var limit: AudioEnhancementLimit?
     public internal(set) var sampleRate: Double?
@@ -198,6 +198,11 @@ public struct AudioEnhancementTelemetry: Equatable, Sendable {
     public internal(set) var outputMomentaryLUFS: Float?
     public internal(set) var estimatedTruePeak: Float?
     public internal(set) var algorithmicLatencyFrames: Int?
+    public internal(set) var finalTapRMS: Float?
+    public internal(set) var finalTapSamplePeak: Float?
+    public internal(set) var finalTapStartSeconds: Double?
+    public internal(set) var finalTapFrames: Int?
+    public internal(set) var eqRecoverySmoothedGain: Float?
     public internal(set) var adaptiveBandCount: Int?
     public internal(set) var spectralResynthesisActive: Bool?
     public internal(set) var emergencyEvents: UInt64?

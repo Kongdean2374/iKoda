@@ -1,6 +1,136 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Copy Complete Snapshot" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製完整快照"
+          }
+        }
+      }
+    },
+    "Waiting for next song" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待下一首歌曲"
+          }
+        }
+      }
+    },
+    "Recording audio diagnostics" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在錄製音訊診斷"
+          }
+        }
+      }
+    },
+    "Stop and Export Recording" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止並匯出錄製資料"
+          }
+        }
+      }
+    },
+    "Record Current Song" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "錄製目前歌曲"
+          }
+        }
+      }
+    },
+    "Record Next Full Song" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "錄製下一首完整歌曲"
+          }
+        }
+      }
+    },
+    "Diagnostic export failed" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "診斷資料匯出失敗"
+          }
+        }
+      }
+    },
+    "Share CSV" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享 CSV"
+          }
+        }
+      }
+    },
+    "Share JSON" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "分享 JSON"
+          }
+        }
+      }
+    },
+    "Samples every 0.25 seconds while the app can run. Pauses, seeks and suspension can create gaps. No raw audio is stored." : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App 可執行時每 0.25 秒取樣。暫停、跳轉與系統暫停 App 執行可能造成資料缺口。不儲存原始音訊。"
+          }
+        }
+      }
+    },
+    "Final Tap RMS" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終 Tap RMS"
+          }
+        }
+      }
+    },
+    "Final Tap Sample Peak" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終 Tap 樣本峰值"
+          }
+        }
+      }
+    },
+    "EQ Recovery Smoothed Gain" : {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "EQ 響度恢復平滑增益"
+          }
+        }
+      }
+    },
     "Smart Shuffle Preference": {
       "localizations": {
         "en": {

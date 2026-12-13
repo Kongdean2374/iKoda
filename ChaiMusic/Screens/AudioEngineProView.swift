@@ -1,5 +1,6 @@
 import ChaiMusicCore
 import SwiftUI
+import UIKit
 
 extension AudioEnhancementMode {
     var displayName: String {
@@ -103,7 +104,9 @@ private struct AudioEngineDiagnostics: View {
     let player: Player
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
+        VStack(spacing: 8) {
+            captureControls
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
             let t = player.audioEnhancementTelemetry
             let modules = [(t.bassApplied, String(localized: "Adaptive Bass")),
                            (t.dynamicsApplied, String(localized: "Dynamic Equalizer")),
@@ -153,6 +156,9 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Adaptive DSP Bands"), t.adaptiveBandCount?.formatted()),
                     row(String(localized: "Spectral Resynthesis"), t.spectralResynthesisActive.map { $0 ? String(localized: "Active") : String(localized: "Inactive") }),
                     row(String(localized: "Sample Peak"), db(t.samplePeak)),
+                    row(String(localized: "Final Tap RMS"), db(t.finalTapRMS)),
+                    row(String(localized: "Final Tap Sample Peak"), db(t.finalTapSamplePeak)),
+                    row(String(localized: "EQ Recovery Smoothed Gain"), db(t.eqRecoverySmoothedGain)),
                     row(String(localized: "Limiter Gain"), db(t.limiterGain)),
                     row(String(localized: "Comparison Gain"), db(t.comparisonGain)),
                     row(String(localized: "Stereo Correlation"), t.correlation?.formatted(.number.precision(.fractionLength(2)))),
@@ -173,7 +179,35 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Harmonic Evidence"), t.sampleRate == nil ? nil : t.confidence.formatted(.percent.precision(.fractionLength(1))))
                 ])
             ], reportIdentifier: "enhancement.report")
+            }
         }
+    }
+
+    private var captureControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button("Copy Complete Snapshot", systemImage: "doc.on.doc") {
+                if let snapshot = player.audioDiagnosticSnapshotJSON() { UIPasteboard.general.string = snapshot }
+            }
+            if player.audioDiagnosticStatus == .recording || player.audioDiagnosticStatus == .armed {
+                Text(player.audioDiagnosticStatus == .armed ? String(localized: "Waiting for next song") : String(localized: "Recording audio diagnostics"))
+                Text(player.audioDiagnosticSampleCount.formatted()).font(.caption).monospacedDigit()
+                Button("Stop and Export Recording", systemImage: "stop.circle") { player.stopAudioDiagnostics() }
+            } else {
+                Button("Record Current Song", systemImage: "record.circle") { player.startAudioDiagnostics() }
+                Button("Record Next Full Song", systemImage: "waveform") { player.startAudioDiagnostics(nextSong: true) }
+            }
+            if player.audioDiagnosticStatus == .failed { Text("Diagnostic export failed").foregroundStyle(.red) }
+            if let csv = player.audioDiagnosticCSVFile, let json = player.audioDiagnosticJSONFile {
+                ShareLink(item: csv) { Label("Share CSV", systemImage: "tablecells") }
+                ShareLink(item: json) { Label("Share JSON", systemImage: "square.and.arrow.up") }
+            }
+            Text("Samples every 0.25 seconds while the app can run. Pauses, seeks and suspension can create gaps. No raw audio is stored.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .padding(.top)
     }
 
     private func row(_ label: String, _ value: String?) -> IntegrityReadout.Row {

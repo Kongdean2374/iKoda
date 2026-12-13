@@ -220,6 +220,15 @@ public final class Player {
     @ObservationIgnored private var applyingSoundSelection = false
     @ObservationIgnored private var restoringSoundSettings = true
     @ObservationIgnored private let enhancementControl = AudioEnhancementControl()
+    public private(set) var audioDiagnosticStatus: AudioDiagnosticStatus = .idle
+    public private(set) var audioDiagnosticSampleCount = 0
+    public private(set) var audioDiagnosticJSONFile: URL?
+    public private(set) var audioDiagnosticCSVFile: URL?
+    @ObservationIgnored private var audioDiagnosticTask: Task<Void, Never>?
+    @ObservationIgnored private var audioDiagnosticCapture: AudioDiagnosticCapture?
+    @ObservationIgnored private var audioDiagnosticItem: ObjectIdentifier?
+    @ObservationIgnored private var audioDiagnosticArmedOccurrence: UUID?
+    @ObservationIgnored private var audioDiagnosticStart: UInt64 = 0
     @ObservationIgnored private var enhancementObservers: [Task<Void, Never>] = []
     @ObservationIgnored private var enhancementRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var enhancementMemoryRecoveryTask: Task<Void, Never>?
@@ -256,6 +265,122 @@ public final class Player {
         var report = tap.enhancementTelemetry
         if avPlayer.timeControlStatus != .playing { report.active = false }
         return report
+    }
+
+    /// Capture is owned by Player, not the sheet. No render callback allocates
+    /// recording arrays or writes files. Background suspension may cause gaps.
+    public func startAudioDiagnostics(nextSong: Bool = false) {
+        guard audioDiagnosticStatus != .recording, audioDiagnosticStatus != .armed else { return }
+        audioDiagnosticTask?.cancel()
+        audioDiagnosticSampleCount = 0
+        audioDiagnosticCapture = nil
+        audioDiagnosticItem = avPlayer.currentItem.map(ObjectIdentifier.init)
+        audioDiagnosticArmedOccurrence = queue.current?.id
+        audioDiagnosticStatus = .armed
+        if !nextSong { beginAudioDiagnosticCaptureIfReady() }
+        audioDiagnosticTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard let self else { return }
+                self.pollAudioDiagnostics()
+                if self.audioDiagnosticStatus != .recording && self.audioDiagnosticStatus != .armed { return }
+            }
+        }
+    }
+
+    private func beginAudioDiagnosticCaptureIfReady() {
+        guard let item = avPlayer.currentItem, item.status == .readyToPlay,
+              let song = current, occurrences[ObjectIdentifier(item)] == queue.current?.id else { return }
+        audioDiagnosticItem = ObjectIdentifier(item)
+        audioDiagnosticArmedOccurrence = queue.current?.id
+        audioDiagnosticStart = DispatchTime.now().uptimeNanoseconds
+        audioDiagnosticCapture = .init(
+            appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown",
+            buildNumber: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+            startedAt: Date(), songTitle: song.title,
+            startedMidSong: position() > 0.5, completionReason: "recording", samples: [])
+        audioDiagnosticStatus = .recording
+        pollAudioDiagnostics()
+    }
+
+    private func diagnosticSample(elapsed: Double) -> AudioDiagnosticSample {
+        let seconds = avPlayer.currentTime().seconds
+        let source = enhancementSourceFormat
+        let output = enhancementOutputFormat
+        return .init(elapsedSeconds: elapsed,
+                     positionSeconds: seconds.isFinite ? max(0, seconds) : position(),
+                     durationSeconds: duration,
+                     playing: avPlayer.timeControlStatus == .playing,
+                     buffering: isBuffering, muted: isMuted, appVolume: volume,
+                     style: soundSettings.enhancement.style.rawValue,
+                     requestedMode: soundSettings.enhancement.mode.rawValue,
+                     comparisonDry: comparesOriginalAudio,
+                     thermalState: ProcessInfo.processInfo.thermalState.rawValue,
+                     sourceCodec: source?.codec, sourceBitrate: source?.bitrate,
+                     sourceSampleRate: source?.sampleRate, sourceChannels: source?.channels,
+                     outputSampleRate: output?.sampleRate, outputChannels: output?.channels,
+                     outputRoute: audioOutputRoute.singleOutput?.kind.title,
+                     localSource: audioInformation.isLocal, telemetry: audioEnhancementTelemetry)
+    }
+
+    public func audioDiagnosticSnapshotJSON() -> String? {
+        guard let data = try? AudioDiagnosticCapture.encoder().encode(diagnosticSample(elapsed: 0)) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    private func pollAudioDiagnostics() {
+        let item = avPlayer.currentItem.map(ObjectIdentifier.init)
+        if audioDiagnosticStatus == .armed {
+            if item != audioDiagnosticItem || queue.current?.id != audioDiagnosticArmedOccurrence {
+                beginAudioDiagnosticCaptureIfReady()
+            }
+            return
+        }
+        guard audioDiagnosticStatus == .recording else { return }
+        guard item == audioDiagnosticItem, queue.current?.id == audioDiagnosticArmedOccurrence else {
+            finishAudioDiagnostics(reason: "itemChanged")
+            return
+        }
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - audioDiagnosticStart) / 1e9
+        let sample = diagnosticSample(elapsed: elapsed)
+        if let previous = audioDiagnosticCapture?.samples.last,
+           previous.durationSeconds > 0, previous.positionSeconds >= previous.durationSeconds - 2,
+           sample.positionSeconds < 1 {
+            finishAudioDiagnostics(reason: "loopOrSeekFromEnd")
+            return
+        }
+        audioDiagnosticCapture?.samples.append(sample)
+        audioDiagnosticSampleCount += 1
+        if elapsed >= 7200 || audioDiagnosticSampleCount >= 28_800 {
+            finishAudioDiagnostics(reason: "captureLimit")
+        } else if isPlaybackSessionFinished || (sample.durationSeconds > 0 &&
+                   sample.positionSeconds >= sample.durationSeconds - 0.1 && !sample.playing) {
+            finishAudioDiagnostics(reason: "playbackEnded")
+        }
+    }
+
+    public func stopAudioDiagnostics() {
+        finishAudioDiagnostics(reason: "manualStop")
+    }
+
+    private func finishAudioDiagnostics(reason: String) {
+        audioDiagnosticTask?.cancel()
+        audioDiagnosticTask = nil
+        guard var capture = audioDiagnosticCapture, !capture.samples.isEmpty else {
+            audioDiagnosticStatus = .idle
+            audioDiagnosticCapture = nil
+            return
+        }
+        capture.completionReason = reason
+        do {
+            let urls = try capture.export()
+            audioDiagnosticJSONFile = urls.json
+            audioDiagnosticCSVFile = urls.csv
+            audioDiagnosticStatus = .finished
+        } catch {
+            audioDiagnosticStatus = .failed
+        }
+        audioDiagnosticCapture = nil
     }
 
     public var smartShuffleSettings = SmartShuffleSettings() {
@@ -597,6 +722,7 @@ public final class Player {
         stallWatchdog?.cancel()
         enhancementRecoveryTask?.cancel()
         enhancementMemoryRecoveryTask?.cancel()
+        audioDiagnosticTask?.cancel()
         for observer in enhancementObservers { observer.cancel() }
         networkTask?.cancel()
         recoveryTask?.cancel()
