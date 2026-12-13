@@ -370,6 +370,7 @@ struct AudioEnhancementProcessor {
     private var refinement: AdaptiveBandRefinement
     private var refining = false
     private var detailedBands: AdaptiveSixteenBands
+    private var perceptual: PerceptualAudioStage
     private let spectralReconstruction: CausalSpectralReconstruction?
     private var v2Active = false
     private var sourceLoudness: MomentaryKWeighting
@@ -419,6 +420,7 @@ struct AudioEnhancementProcessor {
         right = Channel(rate: rate)
         refinement = AdaptiveBandRefinement(rate: rate, stereo: channels == 2)
         detailedBands = AdaptiveSixteenBands(rate: rate, stereo: channels == 2)
+        perceptual = PerceptualAudioStage(rate: rate, stereo: channels == 2)
         spectralReconstruction = CausalSpectralReconstruction(rate: rate, stereo: channels == 2)
         sourceLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
         candidateLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
@@ -557,8 +559,11 @@ struct AudioEnhancementProcessor {
                 transient: settings.transient, bassRoom: max(0, baseBass - bassGain - bassPunch)) : SIMD2<Float>.zero
             let adaptive = v2 ? detailedBands.run(a, b) : .zero
             let spectral = v2 ? spectralReconstruction?.run(a, b) ?? .zero : .zero
-            let rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0] + adaptive[0] + spectral[0]
-            let rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1] + adaptive[1] + spectral[1]
+            let perceptualResidual = v2 ? perceptual.run(left: leftBands, right: rightBands,
+                dynamics: settings.dynamics, transient: settings.transient,
+                width: settings.width, correlation: smoothedCorrelation) : .zero
+            let rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0] + adaptive[0] + spectral[0] + perceptualResidual[0]
+            let rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1] + adaptive[1] + spectral[1] + perceptualResidual[1]
             if v2 { sourceLoudness.run(a, b); candidateLoudness.run(rawL, rawR) }
             match += (desiredMatch - match) * dynamicsCoefficient
             let candidatePeak = max(abs(rawL * match), abs(rawR * match))
@@ -626,7 +631,7 @@ struct AudioEnhancementProcessor {
     }
 
     private mutating func resetV2() {
-        detailedBands.reset(); spectralReconstruction?.reset(); v2Active = false
+        detailedBands.reset(); spectralReconstruction?.reset(); perceptual.reset(); v2Active = false
         sourceLoudness.reset(); candidateLoudness.reset(); outputLoudness.reset()
         telemetry.adaptiveBandCount = nil; telemetry.spectralResynthesisActive = nil
         telemetry.sourceMomentaryLUFS = nil; telemetry.outputMomentaryLUFS = nil
