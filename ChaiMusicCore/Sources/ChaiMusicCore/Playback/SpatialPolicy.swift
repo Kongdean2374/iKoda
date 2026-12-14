@@ -20,12 +20,14 @@ struct SpatialPreferences: Codable, Equatable, Sendable {
     var mode: SpatialAudioMode
     var headTracking: Bool
     var calibration: SpeakerCancellationCalibration
+    var builtInSpeakerSpace: Bool? = nil
 }
 
 struct SpatialRenderPolicy: Sendable {
     var mode: SpatialAudioMode = .off
     var headphonesConfirmed = false
     var speakersConfirmed = false
+    var builtInSpeakerSpace = false
     var calibration: SpeakerCancellationCalibration? = nil
     var yaw: Float? = nil
     var yawTime: UInt64 = 0

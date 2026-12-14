@@ -24,6 +24,7 @@ final class TransitionDSP: @unchecked Sendable {
         var lowPass: Float = 20_000
         var measuredFrames: Int = 0
         var eqRecoverySmoothedGain: Float? = nil
+        var minimumLimiterGain: Float? = nil
     }
 
     private struct Shared {
@@ -101,6 +102,8 @@ final class TransitionDSP: @unchecked Sendable {
             report.finalTapStartSeconds = final.time
             report.finalTapFrames = final.measuredFrames
             report.eqRecoverySmoothedGain = final.eqRecoverySmoothedGain
+            report.finalTapAutomationGain = final.gain
+            report.finalTapLimiterGain = final.minimumLimiterGain
         }
         return report
     }
@@ -433,6 +436,7 @@ final class TransitionDSP: @unchecked Sendable {
         // old soft knee: every such sample reaches the final peak limiter.
         let supportsFinalLimiter = finalPCM != nil
         var diagnosticTruePeak: Float? = nil
+        var minimumLimiterGain: Float? = nil
         let appliedEQ = applyEqualizer(buffers, frames: frames, pcm: finalPCM, recordRange: diagnosticGeneration != nil)
         let active = !automation.isEmpty || highPassOn || lowPassOn
 
@@ -503,6 +507,7 @@ final class TransitionDSP: @unchecked Sendable {
                 let latency = peakLimiter.latencyFrames
                 let value: Float? = latency > 0 ? peakLimiter.measuredPeak : nil
                 diagnosticTruePeak = value
+                minimumLimiterGain = peakLimiter.minimumBlockGain
                 _ = peakReport.withLockIfAvailable { $0 = (value, latency) }
             }
         } else {
@@ -537,7 +542,8 @@ final class TransitionDSP: @unchecked Sendable {
         let meter = Meter(peak: peak, rms: (sumSquares / Float(samples)).squareRoot(), time: start,
                           gain: automation.gain(at: start), highPass: highPassOn ? lastHighPass : Automation.highPassOff,
                           lowPass: lowPassOn ? lastLowPass : 20_000, measuredFrames: frames,
-                          eqRecoverySmoothedGain: supportsFinalLimiter ? eqHeadroom.gain : nil)
+                          eqRecoverySmoothedGain: supportsFinalLimiter ? eqHeadroom.gain : nil,
+                          minimumLimiterGain: minimumLimiterGain)
         _ = shared.withLockIfAvailable { $0.meter = meter }
         visualization.capture(buffers, frames: frames, rate: sampleRate, end: start + Double(frames) * step, secondsPerFrame: step)
         // Include enhancement, EQ, transition, limiter, metering, visualization;
@@ -547,7 +553,8 @@ final class TransitionDSP: @unchecked Sendable {
             pendingDiagnosticInterval.append(start: start, end: start + Double(frames) * step,
                 frames: frames, samples: samples, squareSum: Double(sumSquares), peak: peak,
                 truePeak: diagnosticTruePeak, eqGain: appliedEQ?.lowerBound,
-                maxEQGain: appliedEQ?.upperBound, callbackMicroseconds: elapsed, deadlineMicroseconds: Double(frames) / sampleRate * 1_000_000)
+                maxEQGain: appliedEQ?.upperBound, callbackMicroseconds: elapsed,
+                deadlineMicroseconds: Double(frames) / sampleRate * 1_000_000, minimumLimiterGain: minimumLimiterGain)
             if shared.withLockIfAvailable({ state in
                 if state.diagnosticEnabled, state.diagnosticGeneration == generation {
                     state.diagnosticInterval.merge(pendingDiagnosticInterval)

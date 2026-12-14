@@ -4,16 +4,24 @@ import Foundation
 /// normalized feature vector, from the same processor generation. All decisions
 /// are in raw feature units and independent of the optional Apple runtime.
 struct NeuralResultFreshness {
+    enum Rejection { case generation, timing, features }
+
     static func accepts(request: SIMD16<Float>, result: SIMD16<Float>,
                         currentGeneration: UInt64, resultGeneration: UInt64,
                         now: UInt64, completedAt: UInt64, offeredAt: UInt64? = nil) -> Bool {
-        guard currentGeneration == resultGeneration, now >= completedAt,
-              now - completedAt <= 250_000_000 else { return false }
+        rejection(request: request, result: result, currentGeneration: currentGeneration,
+                  resultGeneration: resultGeneration, now: now, completedAt: completedAt, offeredAt: offeredAt) == nil
+    }
+
+    static func rejection(request: SIMD16<Float>, result: SIMD16<Float>, currentGeneration: UInt64,
+                          resultGeneration: UInt64, now: UInt64, completedAt: UInt64, offeredAt: UInt64?) -> Rejection? {
+        guard currentGeneration == resultGeneration else { return .generation }
+        guard now >= completedAt, now - completedAt <= 250_000_000 else { return .timing }
         if let offeredAt {
-            guard offeredAt <= completedAt, now - offeredAt <= 250_000_000 else { return false }
+            guard offeredAt <= completedAt, now - offeredAt <= 250_000_000 else { return .timing }
         }
-        for i in 0..<16 where !request[i].isFinite || !result[i].isFinite || abs(request[i] - result[i]) > 0.025 { return false }
-        return true
+        for i in 0..<16 where !request[i].isFinite || !result[i].isFinite || abs(request[i] - result[i]) > 0.025 { return .features }
+        return nil
     }
 }
 
@@ -44,6 +52,9 @@ final class CoreMLAsyncBackend: @unchecked Sendable {
         var expired: UInt64 = 0
         var accepted: UInt64 = 0
         var rejected: UInt64 = 0
+        var rejectedGeneration: UInt64 = 0
+        var rejectedTiming: UInt64 = 0
+        var rejectedFeatures: UInt64 = 0
         var failures: UInt64 = 0
         var latestPredictionMicroseconds: Double?
     }
@@ -94,10 +105,15 @@ final class CoreMLAsyncBackend: @unchecked Sendable {
             let wake = !state.workerScheduled
             state.workerScheduled = true
             guard state.ready, let p = state.prediction else { return (nil, state.counters, wake) }
-            guard NeuralResultFreshness.accepts(request: features, result: p.request.features,
+            if let rejection = NeuralResultFreshness.rejection(request: features, result: p.request.features,
                 currentGeneration: generation, resultGeneration: p.request.generation,
-                now: now, completedAt: p.completedAt, offeredAt: p.request.offeredAt) else {
+                now: now, completedAt: p.completedAt, offeredAt: p.request.offeredAt) {
                 state.counters.rejected &+= 1
+                switch rejection {
+                case .generation: state.counters.rejectedGeneration &+= 1
+                case .timing: state.counters.rejectedTiming &+= 1
+                case .features: state.counters.rejectedFeatures &+= 1
+                }
                 return (nil, state.counters, wake)
             }
             var result = SIMD16<Float>.zero

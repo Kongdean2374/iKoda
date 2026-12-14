@@ -1,6 +1,196 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Built-in Speaker Space": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "揚聲器空間感"
+          }
+        }
+      }
+    },
+    "Applies when playing through the built-in speakers.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "使用內建揚聲器播放時生效。"
+          }
+        }
+      }
+    },
+    "Gently widens stereo accompaniment and keeps the center in place.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "適度拓寬立體聲伴奏，維持中央聲像。"
+          }
+        }
+      }
+    },
+    "Playback Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "播放增益"
+          }
+        }
+      }
+    },
+    "App Gain Before Normalization": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正規化前的 App 增益"
+          }
+        }
+      }
+    },
+    "Route Output Ceiling": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "裝置輸出上限"
+          }
+        }
+      }
+    },
+    "Normalization Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音量正規化增益"
+          }
+        }
+      }
+    },
+    "Crossfade Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "淡入淡出增益"
+          }
+        }
+      }
+    },
+    "Tap Transition Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音訊轉場增益"
+          }
+        }
+      }
+    },
+    "Output Recovery Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸出恢復增益"
+          }
+        }
+      }
+    },
+    "Shared Output Limit Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "混合輸出限制增益"
+          }
+        }
+      }
+    },
+    "Final Player Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終播放器增益"
+          }
+        }
+      }
+    },
+    "Final Tap Peak Limiter Gain": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終音訊峰值限制增益"
+          }
+        }
+      }
+    },
+    "Neural Rejections by Input Difference": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經推論略過次數 · 輸入差異"
+          }
+        }
+      }
+    },
+    "Neural Rejections by Timing": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經推論略過次數 · 時效"
+          }
+        }
+      }
+    },
+    "Neural Rejections by Stream Change": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "神經推論略過次數 · 音訊世代變更"
+          }
+        }
+      }
+    },
+    "Speaker Space Rendered Frames": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "揚聲器空間處理樣本數"
+          }
+        }
+      }
+    },
+    "Speaker Bass Contour": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "揚聲器低頻補償係數"
+          }
+        }
+      }
+    },
+    "Waveform Repair Strength": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "波形修復強度"
+          }
+        }
+      }
+    },
     "Copy Complete Snapshot": {
       "localizations": {
         "zh-Hant": {

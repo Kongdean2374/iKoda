@@ -227,6 +227,8 @@ public final class Player {
     public private(set) var spatialRouteConfirmed = false
     public private(set) var spatialHeadTracking = false
     public private(set) var spatialCalibration = SpeakerCancellationCalibration()
+    public private(set) var builtInSpeakerSpaceEnabled = false
+    public private(set) var isUsingBuiltInSpeaker = false
     private var systemSpatialAudio = false
     @ObservationIgnored private var canRunSpatialTracking = false
     private static let spatialSettingsKey = "chaimusic.audio.spatial.v1"
@@ -246,9 +248,15 @@ public final class Player {
         default: false
         }
     }
+    public var builtInSpeakerSpaceAvailable: Bool { isUsingBuiltInSpeaker && !systemSpatialAudio }
+    public var showsAudioComparison: Bool {
+        soundSettings.enhancement.isEnabled || spatialRouteConfirmed ||
+            (builtInSpeakerSpaceAvailable && builtInSpeakerSpaceEnabled)
+    }
     @ObservationIgnored private var spatialRouteIdentity: [String] = []
     @ObservationIgnored private var spatialMotionTask: Task<Void, Never>?
     #if os(iOS)
+    @ObservationIgnored private var speakerVolumeObservation: NSKeyValueObservation?
     @ObservationIgnored private var headphoneMotion: CMHeadphoneMotionManager?
     private var spatialMotionSupported: Bool?
     @ObservationIgnored private var spatialYawOrigin: Double?
@@ -377,6 +385,7 @@ public final class Player {
         sample.requestedPreampDB = settings.preampDB
         sample.appOutputLimit = settings.outputLimit
         sample.effectivePlayerVolume = avPlayer.volume
+        sample.playbackOutputGains = playbackOutputGains
         sample.playbackRate = avPlayer.rate
         sample.lastPlaybackFailureCode = audioInformation.lastFailure?.rawValue
         sample.tapReadUptimeNanoseconds = DispatchTime.now().uptimeNanoseconds
@@ -391,6 +400,7 @@ public final class Player {
         sample.spatialMode = spatialAudioMode.rawValue
         sample.spatialRouteConfirmed = spatialRouteConfirmed
         sample.spatialTrackingRequested = spatialHeadTracking
+        sample.builtInSpeakerSpaceRequested = builtInSpeakerSpaceEnabled
         if drainTapInterval {
             let tap = avPlayer.currentItem.flatMap(TransitionDSP.of)
             // A replacement tap is a separate clock/counter domain. Do not
@@ -807,6 +817,7 @@ public final class Player {
            let values = try? JSONDecoder().decode(SpatialPreferences.self, from: data) {
             spatialAudioMode = values.mode
             spatialHeadTracking = values.headTracking
+            builtInSpeakerSpaceEnabled = values.builtInSpeakerSpace ?? false
             if values.calibration.valid { spatialCalibration = values.calibration }
         }
         if isPlaybackSessionFinished { releaseFinishedSessionResources(notifyApp: false) }
@@ -815,6 +826,11 @@ public final class Player {
         deviceSoundSettings = DeviceSoundStore.load(defaults: preferenceDefaults)
         restoringSoundSettings = false
         refreshAudioOutputRoute()
+        #if os(iOS)
+        speakerVolumeObservation = Self.observeSpeakerVolume { [weak self] volume in
+            Task { @MainActor in self?.publishSpeakerVolume(volume) }
+        }
+        #endif
         observeEnhancementResources()
         observeNetwork()
         refreshAudioInformation()
@@ -2156,14 +2172,16 @@ public final class Player {
             }
             return AudioOutputDevice(kind: kind, name: port.portName, identifier: port.uid)
         }
-        receiveAudioOutputRoute(AudioOutputRoute(outputs: outputs))
+        receiveAudioOutputRoute(AudioOutputRoute(outputs: outputs),
+                                builtInSpeaker: ports.count == 1 && ports.first?.portType == .builtInSpeaker)
         #endif
     }
 
     /// Test seam supplies the exact metadata that AVAudioSession reports, without touching
     /// the shared system route. Duplicate notifications cannot undo a manual override.
-    func receiveAudioOutputRoute(_ route: AudioOutputRoute) {
-        if route != audioOutputRoute {
+    func receiveAudioOutputRoute(_ route: AudioOutputRoute, builtInSpeaker: Bool = false) {
+        let speaker = builtInSpeaker && route.singleOutput?.kind == .speaker
+        if route != audioOutputRoute || isUsingBuiltInSpeaker != speaker {
             audioVisualizationInput?.reset()
             enhancementControl.mailbox.withLock { $0.resetRevision &+= 1 }
         }
@@ -2175,7 +2193,11 @@ public final class Player {
             #endif
         }
         audioOutputRoute = route
+        isUsingBuiltInSpeaker = speaker
         publishSpatialPolicy()
+        #if os(iOS)
+        publishSpeakerVolume(AVAudioSession.sharedInstance().outputVolume)
+        #endif
         refreshSpatialTracking()
         refreshEnhancementLimits()
         guard soundRoutePolicy.observe(route) != nil else { return }
@@ -2194,6 +2216,25 @@ public final class Player {
         refreshSpatialTracking()
     }
 
+    public func setBuiltInSpeakerSpace(_ enabled: Bool) {
+        builtInSpeakerSpaceEnabled = enabled
+        saveSpatialSettings()
+        publishSpatialPolicy()
+    }
+
+    #if os(iOS)
+    nonisolated private static func observeSpeakerVolume(_ change: @escaping @Sendable (Float) -> Void) -> NSKeyValueObservation {
+        AVAudioSession.sharedInstance().observe(\.outputVolume, options: [.new]) { session, _ in
+            change(session.outputVolume)
+        }
+    }
+
+    private func publishSpeakerVolume(_ volume: Float) {
+        let current = isUsingBuiltInSpeaker && volume.isFinite ? min(1, max(0, volume)) : nil
+        enhancementControl.mailbox.withLock { $0.builtInSpeakerVolume = current }
+    }
+    #endif
+
     public func configureSpeakerCancellation(delayMilliseconds: Float, crossGain: Float) {
         var value = SpeakerCancellationCalibration()
         value.delayMilliseconds = delayMilliseconds
@@ -2205,7 +2246,8 @@ public final class Player {
     }
 
     private func saveSpatialSettings() {
-        let values = SpatialPreferences(mode: spatialAudioMode, headTracking: spatialHeadTracking, calibration: spatialCalibration)
+        let values = SpatialPreferences(mode: spatialAudioMode, headTracking: spatialHeadTracking,
+                                        calibration: spatialCalibration, builtInSpeakerSpace: builtInSpeakerSpaceEnabled)
         if let data = try? JSONEncoder().encode(values) { preferenceDefaults.set(data, forKey: Self.spatialSettingsKey) }
     }
 
@@ -2213,11 +2255,13 @@ public final class Player {
         let confirmed = spatialRouteConfirmed && spatialOutputCompatible && spatialRouteIdentity == audioOutputRoute.identity
         let mode = spatialAudioMode
         let calibration = spatialCalibration
+        let speakerSpace = builtInSpeakerSpaceAvailable && builtInSpeakerSpaceEnabled
         enhancementControl.mailbox.withLock {
             $0.spatial.mode = mode
             $0.spatial.headphonesConfirmed = confirmed && mode != .calibratedSpeakers
             $0.spatial.speakersConfirmed = confirmed && mode == .calibratedSpeakers
             $0.spatial.calibration = calibration
+            $0.spatial.builtInSpeakerSpace = speakerSpace
         }
     }
 
@@ -2395,6 +2439,17 @@ public final class Player {
         min(soundSettings.outputGain(for: volume), routedOutputLimit ?? 1)
     }
 
+    @ObservationIgnored private var appGainBeforeNormalization: Float = 1
+    @ObservationIgnored private var appliedNormalizationGain: Float = 1
+    @ObservationIgnored private var sharedMixBudgetGain: Float?
+
+    public var playbackOutputGains: PlaybackOutputGains {
+        PlaybackOutputGains(appGainBeforeNormalization: appGainBeforeNormalization, routeOutputCeiling: routedOutputLimit,
+            normalizesVolume: normalizesVolume, sourceLoudnessAboveTargetDB: currentLoudnessDb,
+            normalizationGain: appliedNormalizationGain, basePlayerGain: baseVolume, crossfadeGain: fadeGain,
+            outputReleaseGain: outputReleaseGain, sharedMixBudgetGain: sharedMixBudgetGain, finalPlayerGain: avPlayer.volume)
+    }
+
     /// Bring loud masters down to YouTube's -14 LUFS target; quiet ones are left alone rather than boosted.
     private func applyLoudness(_ stream: ResolvedStream) {
         applyLoudness(stream.loudnessDb)
@@ -2402,8 +2457,9 @@ public final class Player {
 
     private func applyLoudness(_ loudnessDb: Double?) {
         currentLoudnessDb = loudnessDb
-        let gain = limitedOutputGain
-        baseVolume = gain * normalizationGain(for: loudnessDb)
+        appGainBeforeNormalization = limitedOutputGain
+        appliedNormalizationGain = normalizationGain(for: loudnessDb)
+        baseVolume = appGainBeforeNormalization * appliedNormalizationGain
         applyOutputBudget()
     }
 
@@ -2427,6 +2483,7 @@ public final class Player {
             desired.append(0) // Its budget is assigned before it becomes audible.
         }
         let target = OutputGainBudget.allocate(requested: desired, limit: limit)
+        sharedMixBudgetGain = desired[0] > 0 ? target[0] / desired[0] : nil
         for index in OutputGainBudget.updateOrder(current: players.map(\.volume), target: target) {
             players[index].volume = target[index]
         }

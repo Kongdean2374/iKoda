@@ -19,7 +19,9 @@ struct ChaiMusicUITestFixture: View {
     @State private var demoAudio: URL?
     @State private var backgroundAudio: URL?
     @State private var accountSync: UITestAccountSyncBoundary?
-    nonisolated private static let backgroundAudioDuration = 660
+    // Keep the same track playing past a ten-minute measurement even when
+    // Simulator takes a minute to activate Settings before the timer begins.
+    nonisolated private static let backgroundAudioDuration = 900
 
     private enum FixtureSheet: String, Identifiable {
         case selection, merge, cloudCreate, catcher, flow, settings
@@ -496,6 +498,14 @@ struct ChaiMusicUITestFixture: View {
                                                   seconds: Int = 180, sampleRate: Int? = nil) throws -> URL {
         let sampleRate = sampleRate ?? (tone ? 44_100 : 8_000)
         let bytes = seconds * sampleRate * 2
+        let waveform = wideband ? "wideband" : tone ? "tone" : "silence"
+        let fm = FileManager.default
+        let url = fm.temporaryDirectory.appendingPathComponent("chaimusic-ui-v2-\(waveform)-\(sampleRate)-\(seconds).wav")
+        // The offline wave is deterministic. Reuse a complete file across
+        // simulator relaunches and never publish a partially written fixture.
+        if (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == bytes + 44 { return url }
+        let staged = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? fm.removeItem(at: staged) }
         var data = Data()
         func append<T: FixedWidthInteger>(_ value: T) {
             var littleEndian = value.littleEndian
@@ -513,9 +523,6 @@ struct ChaiMusicUITestFixture: View {
         append(UInt16(16))
         data.append(contentsOf: "data".utf8)
         append(UInt32(bytes))
-        let file = seconds == backgroundAudioDuration ? "chaimusic-ui-background-tone.wav"
-            : wideband ? "chaimusic-ui-immersive-wideband.wav" : tone ? "chaimusic-ui-immersive-tone.wav" : "chaimusic-ui-lyric-silence.wav"
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(file)
         if tone {
             var seed: UInt64 = 731
             let pattern = (0..<sampleRate).map { index -> Int16 in
@@ -531,14 +538,21 @@ struct ChaiMusicUITestFixture: View {
                 return Int16(32767 * envelope * sample).littleEndian
             }
             let chunk = pattern.withUnsafeBytes { Data($0) }
-            try data.write(to: url, options: .atomic)
-            let output = try FileHandle(forWritingTo: url)
+            try data.write(to: staged)
+            let output = try FileHandle(forWritingTo: staged)
             defer { try? output.close() }
             try output.seekToEnd()
             for _ in 0..<seconds { try output.write(contentsOf: chunk) }
+            try output.close()
         } else {
             data.append(Data(count: bytes))
-            try data.write(to: url, options: .atomic)
+            try data.write(to: staged)
+        }
+        if fm.fileExists(atPath: url.path) {
+            if (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == bytes + 44 { return url }
+            _ = try fm.replaceItemAt(url, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: url)
         }
         return url
     }

@@ -52,11 +52,12 @@ import Testing
                      callbackMicroseconds: 150, deadlineMicroseconds: 10_000)
         second.append(start: 0.01, end: 0.02, frames: 480, samples: 960,
                       squareSum: 38.4, peak: 0.99, truePeak: 1.01, eqGain: 2.5,
-                      callbackMicroseconds: 12_000, deadlineMicroseconds: 10_000)
+                      callbackMicroseconds: 12_000, deadlineMicroseconds: 10_000, minimumLimiterGain: 0.68)
         first.merge(second)
         #expect(first.blocks == 2 && first.scalarSamples == 1920)
         #expect(first.samplePeak == 0.99 && first.estimatedTruePeak == 1.01)
         #expect(first.minEQRecoveryGain == 1 && first.maxEQRecoveryGain == 2.5)
+        #expect(first.minimumLimiterGain == 0.68)
         #expect(first.overDeadlineBlocks == 1 && first.maximumCallbackMicroseconds == 12_000)
         let rms = try #require(first.itemRMS)
         #expect(abs(rms - sqrt(48.0 / 1920)) < 1e-12)
@@ -69,10 +70,33 @@ import Testing
         #expect(try JSONDecoder().decode(SpatialPreferences.self, from: encoded) == saved)
         let document = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         #expect(Set(document.keys) == ["mode", "headTracking", "calibration"])
+        var speaker = saved
+        speaker.builtInSpeakerSpace = true
+        #expect(try JSONDecoder().decode(SpatialPreferences.self, from: JSONEncoder().encode(speaker)) == speaker)
         var route = SpatialRenderPolicy(mode: saved.mode, yaw: 0.7, yawTime: 1)
         #expect(!route.headphones && route.freshYaw(now: 2) == nil)
         route.headphonesConfirmed = true
         #expect(route.freshYaw(now: 500_000_002) == nil)
+    }
+
+    @Test func waveformRepairAdaptsToMeasuredTrebleWithoutBoostingBroadbandEnergy() {
+        let sparse = AACRepairDetailPolicy.strength(configured: 0.85, highBandShare: 0.001, tonalConcentration: 0.30)
+        let brightTonal = AACRepairDetailPolicy.strength(configured: 0.85, highBandShare: 0.06, tonalConcentration: 0.35)
+        let brightDiffuse = AACRepairDetailPolicy.strength(configured: 0.85, highBandShare: 0.06, tonalConcentration: 0.02)
+        #expect(sparse == 0.85)
+        #expect(brightDiffuse > 0 && brightDiffuse < brightTonal && brightTonal < sparse)
+        #expect(AACRepairDetailPolicy.strength(configured: .nan, highBandShare: 0.10, tonalConcentration: 0.05) == 0)
+    }
+
+    @Test func neuralDiagnosticsDistinguishFeatureTimingAndGenerationRejection() {
+        let input = SIMD16<Float>(repeating: 0.2)
+        let changed = SIMD16<Float>(repeating: 0.23)
+        #expect(NeuralResultFreshness.rejection(request: input, result: changed, currentGeneration: 1, resultGeneration: 1,
+            now: 100_000_000, completedAt: 50_000_000, offeredAt: 1) == .features)
+        #expect(NeuralResultFreshness.rejection(request: input, result: input, currentGeneration: 1, resultGeneration: 1,
+            now: 400_000_000, completedAt: 399_000_000, offeredAt: 1) == .timing)
+        #expect(NeuralResultFreshness.rejection(request: input, result: input, currentGeneration: 2, resultGeneration: 1,
+            now: 100_000_000, completedAt: 50_000_000, offeredAt: 1) == .generation)
     }
 
     @Test func oldInferenceCannotBeRevivedByRecentCompletion() {

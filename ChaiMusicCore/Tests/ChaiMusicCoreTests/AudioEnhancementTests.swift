@@ -9,6 +9,7 @@ import Testing
                         amount: Float = 1, frames: Int = 256, stereo: Bool = true,
                         interleaved: Bool = true, aacBitrate: Int? = 96_000,
                         spatial: SpatialRenderPolicy = .init(), comparisonDry: Bool = false,
+                        speakerVolume: Float? = nil,
                         adjust: (inout AudioEnhancementSettings) -> Void = { _ in }) throws -> ([Float], AudioEnhancementTelemetry) {
         let channels = stereo ? 2 : 1
         let metadata = aacBitrate.map { AudioStreamMetadata(mimeType: "audio/mp4; codecs=mp4a.40.2", bitrate: $0, channels: channels) }
@@ -20,6 +21,7 @@ import Testing
         config.settings.mode = mode
         config.spatial = spatial
         config.comparisonDry = comparisonDry
+        config.builtInSpeakerVolume = speakerVolume
         config.settings.amount = amount
         config.settings.width = 0.18
         adjust(&config.settings)
@@ -35,6 +37,52 @@ import Testing
             }
         }
         return (samples, processor.telemetry)
+    }
+
+    @Test(arguments: [44_100, 48_000, 96_000])
+    func speakerSpacePreservesTheStereoCenterAndDryComparison(rate: Int) throws {
+        let input = (0..<(rate / 3)).flatMap { index -> [Float] in
+            let angle = 2 * Double.pi * Double(index) / Double(rate)
+            let center = Float(0.24 * sin(420 * angle))
+            let side = Float(0.13 * sin(1_600 * angle))
+            return [center + side, center - side]
+        }
+        let space = SpatialRenderPolicy(builtInSpeakerSpace: true)
+        let (wet, report) = try render(input, rate: rate, mode: .original, spatial: space)
+        #expect(report.builtInSpeakerSpaceActive == true && (report.builtInSpeakerSpaceFrames ?? 0) > 0)
+        #expect(report.spatialTrackingActive == false)
+        var drySideEnergy: Double = 0
+        var wetSideEnergy: Double = 0
+        var maximumCenterError: Float = 0
+        for index in stride(from: 0, to: input.count, by: 2) {
+            maximumCenterError = max(maximumCenterError, abs((wet[index] + wet[index + 1]) - (input[index] + input[index + 1])))
+            drySideEnergy += pow(Double(input[index] - input[index + 1]), 2)
+            wetSideEnergy += pow(Double(wet[index] - wet[index + 1]), 2)
+        }
+        #expect(maximumCenterError < 0.000001)
+        #expect(wetSideEnergy > drySideEnergy * 1.12)
+        #expect(wet.allSatisfy { $0.isFinite && abs($0) < 0.9 })
+        #expect(try render(input, rate: rate, mode: .maximum, spatial: space, comparisonDry: true).0 == input)
+        #expect(try render(input.map { _ in 0 }, rate: rate, mode: .original, spatial: space).0.allSatisfy { $0 == 0 })
+    }
+
+    @Test func builtInSpeakerBassTracksVolumeAndPreservesLoudVocalPassages() throws {
+        let rate = 48_000
+        let source = (0..<24_000).map { index -> Float in
+            let angle = 2 * Double.pi * Double(index) / Double(rate)
+            return Float(0.07 * sin(165 * angle) + 0.12 * sin(1_000 * angle))
+        }
+        let (_, quiet) = try render(source, rate: rate, mode: .maximum, stereo: false, aacBitrate: nil, speakerVolume: 0.22)
+        let (_, loud) = try render(source, rate: rate, mode: .maximum, stereo: false, aacBitrate: nil, speakerVolume: 0.9)
+        let (_, otherRoute) = try render(source, rate: rate, mode: .maximum, stereo: false, aacBitrate: nil)
+        let quietGain = try #require(quiet.builtInSpeakerBassGain)
+        let loudGain = try #require(loud.builtInSpeakerBassGain)
+        #expect(quietGain > loudGain + 0.10)
+        #expect(otherRoute.builtInSpeakerBassGain == nil)
+        let clean = SpeakerBassContour.target(volume: 0.22, rms: 0.12, bassShare: 0.08, presenceShare: 0.15, strength: 1, sharedBudget: 0.50)
+        let dense = SpeakerBassContour.target(volume: 0.22, rms: 0.35, bassShare: 0.40, presenceShare: 0.40, strength: 1, sharedBudget: 0.50)
+        #expect(clean > 0.20 && dense < clean * 0.25)
+        #expect(SpeakerBassContour.target(volume: 0.22, rms: 0, bassShare: 0, presenceShare: 0, strength: 1, sharedBudget: 0.50) == 0)
     }
 
     @Test(arguments: [44_100, 48_000], [64, 128, 256, 512, 1024, 2048])

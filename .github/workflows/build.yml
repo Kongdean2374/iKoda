@@ -33,7 +33,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 25103 --github-output "$GITHUB_OUTPUT"
 
       - name: Show toolchain
         run: |
@@ -116,7 +116,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 25103 --github-output "$GITHUB_OUTPUT"
 
       - name: Test ChaiMusicCore
         working-directory: ChaiMusicCore
@@ -180,7 +180,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 25103 --github-output "$GITHUB_OUTPUT"
 
       # One binary for Apple silicon and Intel. Ad-hoc signed: Apple silicon refuses to run
       # unsigned code, and without a Developer ID there is nothing better to sign with.
@@ -234,7 +234,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 25103 --github-output "$GITHUB_OUTPUT"
 
       - name: Validate controls on available iPhone Simulators
         timeout-minutes: 90
@@ -279,7 +279,7 @@ jobs:
 
       - name: Compute release identity
         id: version
-        run: python3 scripts/build-version.py --after-build 23102 --github-output "$GITHUB_OUTPUT"
+        run: python3 scripts/build-version.py --after-build 25103 --github-output "$GITHUB_OUTPUT"
 
       - name: Check iPhone playback and presentation
         timeout-minutes: 60

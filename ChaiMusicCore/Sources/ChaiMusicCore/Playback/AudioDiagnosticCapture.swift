@@ -4,6 +4,21 @@ public enum AudioDiagnosticStatus: String, Equatable, Sendable {
     case idle, armed, recording, exporting, finished, failed
 }
 
+/// Linear gain factors applied by Player before the system route volume.
+/// The tap's EQ, transition automation, and peak protection are measured separately.
+public struct PlaybackOutputGains: Codable, Sendable {
+    public let appGainBeforeNormalization: Float
+    public let routeOutputCeiling: Float?
+    public let normalizesVolume: Bool
+    public let sourceLoudnessAboveTargetDB: Double?
+    public let normalizationGain: Float
+    public let basePlayerGain: Float
+    public let crossfadeGain: Float
+    public let outputReleaseGain: Float
+    public let sharedMixBudgetGain: Float?
+    public let finalPlayerGain: Float
+}
+
 /// A sampled observation, not a render-thread trace. Tap meters are independently
 /// published snapshots; finalTapStartSeconds identifies the final PCM block.
 struct AudioDiagnosticSample: Codable, Sendable {
@@ -38,6 +53,7 @@ struct AudioDiagnosticSample: Codable, Sendable {
     var appOutputLimit: Float? = nil
     var systemVolume: Float? = nil
     var effectivePlayerVolume: Float? = nil
+    var playbackOutputGains: PlaybackOutputGains? = nil
     var playbackRate: Float? = nil
     var tapReadUptimeNanoseconds: UInt64? = nil
     var lastPlaybackFailureCode: String? = nil
@@ -49,6 +65,7 @@ struct AudioDiagnosticSample: Codable, Sendable {
     var spatialMode: String? = nil
     var spatialRouteConfirmed: Bool? = nil
     var spatialTrackingRequested: Bool? = nil
+    var builtInSpeakerSpaceRequested: Bool? = nil
 }
 
 struct AudioDiagnosticSnapshot: Codable, Sendable {

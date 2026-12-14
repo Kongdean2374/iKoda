@@ -358,6 +358,7 @@ struct IntersamplePeakLimiter {
     private var filled = 0
     private var mix: Float = 0
     private(set) var measuredPeak: Float = 0
+    private(set) var minimumBlockGain: Float = 1
     var latencyFrames: Int { mix > 0 ? Self.latency : 0 }
     init(rate: Double) {
         release = Float(1 - exp(-1 / (max(8000, rate) * 0.085)))
@@ -383,9 +384,12 @@ struct IntersamplePeakLimiter {
     }
     mutating func reset() {
         input = History(); output = History(); gain = 1; hold = 0
-        filled = 0; mix = 0; measuredPeak = 0
+        filled = 0; mix = 0; beginBlock()
     }
-    mutating func beginBlock() { measuredPeak = 0 }
+    mutating func beginBlock() {
+        measuredPeak = 0
+        minimumBlockGain = 1
+    }
     mutating func run(_ a: Float, _ b: Float, enabled: Bool) -> SIMD2<Float> {
         input.push(a, b)
         filled = min(Self.latency + 1, filled + 1)
@@ -397,6 +401,7 @@ struct IntersamplePeakLimiter {
             // conservative FIR absolute-sum bound before any hot EQ escapes.
             let amplitude = max(abs(a), abs(b))
             let safe = enabled ? min(1, transitionCeiling / max(0.000_001, amplitude)) : 1
+            minimumBlockGain = min(minimumBlockGain, safe)
             let result = SIMD2(a,b) * safe
             output.push(result[0], result[1])
             measuredPeak = max(measuredPeak, output.peak(coefficients))
@@ -411,13 +416,17 @@ struct IntersamplePeakLimiter {
         let dry = SIMD2(a,b)
         let delayed = input.at(Self.latency)
         let wet = dry + (delayed - dry) * mix
-        var result = wet * (enabled ? gain : 1 - mix * (1 - gain))
+        var applied = enabled ? gain : 1 - mix * (1 - gain)
+        var result = wet * applied
         // The changing phase during the latency crossfade invalidates the
         // input-only peak estimate. Bound the linked output conservatively.
         if mix < 1 && mix > 0 {
             let amplitude = max(abs(result[0]), abs(result[1]))
-            result *= min(1, transitionCeiling / max(0.000_001, amplitude))
+            let protection = min(1, transitionCeiling / max(0.000_001, amplitude))
+            result *= protection
+            applied *= protection
         }
+        minimumBlockGain = min(minimumBlockGain, applied)
         output.push(result[0], result[1])
         measuredPeak = max(measuredPeak, output.peak(coefficients))
         return result

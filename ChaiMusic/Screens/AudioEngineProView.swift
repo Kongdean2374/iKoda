@@ -75,7 +75,7 @@ struct AudioEngineProView: View {
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("enhancement.style")
                 }
-                if player.soundSettings.enhancement.isEnabled || player.spatialRouteConfirmed {
+                if player.showsAudioComparison {
                     Button {
                         player.comparesOriginalAudio.toggle()
                     } label: {
@@ -96,6 +96,19 @@ struct AudioEngineProView: View {
                 }
             } footer: {
                 Text("Enhanced Audio switches immediately during playback. Listening style changes the sound while keeping full processing.")
+            }
+            if player.builtInSpeakerSpaceAvailable || player.builtInSpeakerSpaceEnabled {
+                Section {
+                    Toggle("Built-in Speaker Space", isOn: Binding(get: { player.builtInSpeakerSpaceEnabled },
+                                                                    set: { player.setBuiltInSpeakerSpace($0) }))
+                        .accessibilityIdentifier("enhancement.speakerSpace")
+                    if !player.builtInSpeakerSpaceAvailable {
+                        Text("Applies when playing through the built-in speakers.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    Text("Gently widens stereo accompaniment and keeps the center in place.")
+                }
             }
             Section {
                 Picker("Spatial Sound", selection: Binding(get: { player.spatialAudioMode }, set: { player.configureSpatialAudio($0, confirmed: false) })) {
@@ -140,6 +153,7 @@ struct AudioEngineProView: View {
         .confirmationDialog("Reset Audio Enhancement?", isPresented: $confirmsReset, titleVisibility: .visible) {
             Button("Reset", role: .destructive) {
                 player.setAudioEnhancement(.init())
+                player.setBuiltInSpeakerSpace(false)
                 player.comparesOriginalAudio = false
             }
         }
@@ -162,6 +176,7 @@ private struct AudioEngineDiagnostics: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let t = player.audioEnhancementTelemetry
+            let gains = player.playbackOutputGains
             let modules = [(t.bassApplied, String(localized: "Adaptive Bass")),
                            (t.dynamicsApplied, String(localized: "Dynamic Equalizer")),
                            (t.transientApplied, String(localized: "Transient Detail")),
@@ -195,6 +210,18 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Audio Meter Position"), String(localized: "Enhancement output, before EQ and transitions")),
                     row(String(localized: "Last playback error"), player.audioInformation.lastFailure?.message)
                 ]),
+                ("Playback Gain", [
+                    row(String(localized: "App Gain Before Normalization"), db(gains.appGainBeforeNormalization)),
+                    row(String(localized: "Route Output Ceiling"), db(gains.routeOutputCeiling)),
+                    row(String(localized: "Volume Normalization"), IntegrityReadout.enabled(gains.normalizesVolume)),
+                    row(String(localized: "Normalization Gain"), db(gains.normalizationGain)),
+                    row(String(localized: "Crossfade Gain"), db(gains.crossfadeGain)),
+                    row(String(localized: "Tap Transition Gain"), db(t.finalTapAutomationGain)),
+                    row(String(localized: "Output Recovery Gain"), db(gains.outputReleaseGain)),
+                    row(String(localized: "Shared Output Limit Gain"), db(gains.sharedMixBudgetGain)),
+                    row(String(localized: "Final Player Gain"), db(gains.finalPlayerGain)),
+                    row(String(localized: "Final Tap Peak Limiter Gain"), db(t.finalTapLimiterGain))
+                ]),
                 ("Measurement", [
                     row(String(localized: "Block Frames"), t.frames?.formatted()),
                     row(String(localized: "Measured Blocks"), t.measuredBlocks.formatted()),
@@ -223,16 +250,23 @@ private struct AudioEngineDiagnostics: View {
                     row(String(localized: "Rejected / Expired Neural Results"), t.neuralMetrics.map {
                         "\($0.asynchronousRejected.formatted()) / \($0.asynchronousExpired.formatted())"
                     }),
+                    row(String(localized: "Neural Rejections by Input Difference"), t.neuralMetrics?.rejectedFeatures?.formatted()),
+                    row(String(localized: "Neural Rejections by Timing"), t.neuralMetrics?.rejectedTiming?.formatted()),
+                    row(String(localized: "Neural Rejections by Stream Change"), t.neuralMetrics?.rejectedGeneration?.formatted()),
                     row(String(localized: "Last Neural Inference Time"), t.neuralMetrics?.latestInferenceMicroseconds.map { $0.formatted(.number.precision(.fractionLength(1))) + " µs" }),
                     row(String(localized: "Neural Max Correction"), deltaDB(t.neuralEstimatedMaxCorrectionDB)),
                     row(String(localized: "Spatial Rendered Frames"), t.spatialRenderedFrames?.formatted()),
                     row(String(localized: "Spatial Sound"), t.spatialProcessingActive.map(IntegrityReadout.enabled)),
+                    row(String(localized: "Built-in Speaker Space"), t.builtInSpeakerSpaceActive.map(IntegrityReadout.enabled)),
+                    row(String(localized: "Speaker Space Rendered Frames"), t.builtInSpeakerSpaceFrames?.formatted()),
+                    row(String(localized: "Speaker Bass Contour"), t.builtInSpeakerBassGain?.formatted(.percent.precision(.fractionLength(0)))),
                     row(String(localized: "Waveform Repair Model"), t.waveformRepairModelVersion),
                     row(String(localized: "Head Tracking Active"), t.spatialTrackingActive.map { $0 ? "true" : "false" }),
                     row(String(localized: "Virtual Bass Frames"), t.virtualBassFrames?.formatted()),
                     row(String(localized: "Virtual Bass Peak"), db(t.virtualBassPeak)),
                     row(String(localized: "Cross-talk Frames"), t.crossTalkFrames?.formatted()),
                     row(String(localized: "Waveform Repair Frames"), t.waveformRepairFrames?.formatted()),
+                    row(String(localized: "Waveform Repair Strength"), t.waveformRepairStrength?.formatted(.percent.precision(.fractionLength(0)))),
                     row(String(localized: "Waveform Repair Peak"), db(t.waveformRepairPeak)),
                     row(String(localized: "Limiter Gain"), db(t.limiterGain)),
                     row(String(localized: "Comparison Gain"), db(t.comparisonGain)),

@@ -9,6 +9,9 @@ public struct NeuralInferenceMetrics: Codable, Equatable, Sendable {
     public internal(set) var asynchronousCompleted: UInt64 = 0
     public internal(set) var asynchronousUsed: UInt64 = 0
     public internal(set) var asynchronousRejected: UInt64 = 0
+    public internal(set) var rejectedGeneration: UInt64?
+    public internal(set) var rejectedTiming: UInt64?
+    public internal(set) var rejectedFeatures: UInt64?
     public internal(set) var asynchronousExpired: UInt64 = 0
     public internal(set) var asynchronousCoalesced: UInt64 = 0
     public internal(set) var fallbackCount: UInt64 = 0
@@ -127,6 +130,9 @@ final class NeuralInferenceBackend {
             metrics.asynchronousCompleted = count.completed
             metrics.asynchronousUsed = count.accepted
             metrics.asynchronousRejected = count.rejected
+            metrics.rejectedGeneration = count.rejectedGeneration
+            metrics.rejectedTiming = count.rejectedTiming
+            metrics.rejectedFeatures = count.rejectedFeatures
             metrics.asynchronousExpired = count.expired
             metrics.asynchronousCoalesced = count.coalesced
             metrics.latestInferenceMicroseconds = count.latestPredictionMicroseconds

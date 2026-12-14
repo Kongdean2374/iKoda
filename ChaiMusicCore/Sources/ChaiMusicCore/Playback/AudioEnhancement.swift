@@ -136,6 +136,7 @@ struct AudioEnhancementConfiguration: Sendable {
     var ceiling: AudioEnhancementMode = .maximum
     var reason: AudioEnhancementLimit?
     var legacyBassDB: Float = 0
+    var builtInSpeakerVolume: Float?
     var resetRevision: UInt64 = 0
     var spatial = SpatialRenderPolicy()
 
@@ -204,6 +205,8 @@ public struct AudioEnhancementTelemetry: Codable, Equatable, Sendable {
     public internal(set) var finalTapStartSeconds: Double?
     public internal(set) var finalTapFrames: Int?
     public internal(set) var eqRecoverySmoothedGain: Float?
+    public internal(set) var finalTapAutomationGain: Float?
+    public internal(set) var finalTapLimiterGain: Float?
     public internal(set) var neuralMetrics: NeuralInferenceMetrics?
     public internal(set) var neuralInferenceCount: UInt64?
     public internal(set) var neuralEstimatedMaxCorrectionDB: Float?
@@ -214,6 +217,10 @@ public struct AudioEnhancementTelemetry: Codable, Equatable, Sendable {
     public internal(set) var virtualBassFrames: UInt64?
     public internal(set) var virtualBassPeak: Float?
     public internal(set) var crossTalkFrames: UInt64?
+    public internal(set) var builtInSpeakerSpaceActive: Bool?
+    public internal(set) var builtInSpeakerSpaceFrames: UInt64?
+    public internal(set) var builtInSpeakerBassGain: Float?
+    public internal(set) var waveformRepairStrength: Float?
     public internal(set) var waveformRepairModelVersion: String?
     public internal(set) var spatialProcessingActive: Bool?
     public internal(set) var waveformRepairFrames: UInt64?
@@ -394,7 +401,11 @@ struct AudioEnhancementProcessor {
     private var binaural: ModeledBinauralStage
     private var virtualBass: VirtualBassStage
     private var crossTalk: CalibratedCrossTalkStage
+    private var speakerSpace: SpeakerSpaceStage
+    private var speakerBass: SpeakerBassContour
+    private var speakerBassTarget: Float = 0
     private var waveformRepair: AACWaveformRepair
+    private var repairTonalConcentration: Float?
     private let spectralReconstruction: CausalSpectralReconstruction?
     private var v2Active = false
     private var sourceLoudness: MomentaryKWeighting
@@ -449,6 +460,8 @@ struct AudioEnhancementProcessor {
         binaural = ModeledBinauralStage(rate: rate)
         virtualBass = VirtualBassStage(rate: rate)
         crossTalk = CalibratedCrossTalkStage(rate: rate)
+        speakerSpace = SpeakerSpaceStage(rate: rate)
+        speakerBass = SpeakerBassContour(rate: rate)
         waveformRepair = AACWaveformRepair(rate: rate, stereo: channels == 2)
         spectralReconstruction = CausalSpectralReconstruction(rate: rate, stereo: channels == 2, neuralBackend: neuralBackend)
         sourceLoudness = MomentaryKWeighting(rate: rate, stereo: channels == 2)
@@ -485,6 +498,7 @@ struct AudioEnhancementProcessor {
         }
         if targetWet == 0 && wet == 0 {
             telemetry.active = false
+            telemetry.builtInSpeakerBassGain = nil
             telemetry.harmonicOversampling = nil
             telemetry.harmonicStatus = .bypass
             telemetry.detailApplied = false
@@ -523,6 +537,12 @@ struct AudioEnhancementProcessor {
         let analysisInterval = max(1, Int(rate / max(1, workingMode.analysisHz)))
         let bassCeiling = max(0, 6 - configuration.legacyBassDB)
         let baseBass = (pow(Float(10), bassCeiling / 20) - 1) * settings.bass
+        let speakerVolume = configuration.builtInSpeakerVolume
+        let addsSpeakerBass = speakerVolume != nil && advanced
+        let adaptWaveform = source.compressedLowRate && v2
+        var waveformStrength = adaptWaveform ? AACRepairDetailPolicy.strength(
+            configured: settings.detail, highBandShare: telemetry.sourceHighBandShare,
+            tonalConcentration: repairTonalConcentration) : 0
         let width = canWiden && settings.width > 0 ? settings.width * max(0, smoothedCorrelation + 0.15) / 1.15
             : canWiden ? settings.width : 0
 
@@ -543,7 +563,9 @@ struct AudioEnhancementProcessor {
             let bassTarget = advanced && desiredBass > 0 ? min(1, desiredBass * 1.45 + 0.10) : desiredBass
             let bodyTarget = advanced ? max(-0.29, desiredBody * 1.8) : desiredBody
             let presenceTarget = advanced ? max(-0.17, min(0.25, desiredPresence * 1.85)) : desiredPresence
-            bassGain += (bassTarget * baseBass - bassGain) * dynamicsCoefficient
+            let speakerBudget = addsSpeakerBass ? speakerBassTarget : 0
+            let shelfBudget = max(0, baseBass - speakerBudget)
+            bassGain += (bassTarget * shelfBudget - bassGain) * dynamicsCoefficient
             bodyGain += ((dynamic ? bodyTarget * settings.dynamics : 0) - bodyGain) * dynamicsCoefficient
             presenceGain += ((dynamic ? presenceTarget * settings.dynamics : 0) - presenceGain) * dynamicsCoefficient
             detailGain += ((canDetail ? desiredDetail * settings.detail : 0) - detailGain) * dynamicsCoefficient
@@ -580,7 +602,7 @@ struct AudioEnhancementProcessor {
                     let bassAttack = max(0, bassFast - 1.4 * bassSlow) / max(0.06, bassSlow)
                     let presenceAttack = max(0, presenceFast - 1.4 * presenceSlow) / max(0.06, presenceSlow)
                     // Respect the original EQ bass budget, even on strong attacks.
-                    bassPunch = min(maxPunch, bassAttack * 0.14, max(0, baseBass - bassGain))
+                    bassPunch = min(maxPunch, bassAttack * 0.14, max(0, shelfBudget - bassGain))
                         * settings.transient * room
                     presencePunch = min(maxPunch, presenceAttack * 0.18) * settings.transient * room
                 }
@@ -593,7 +615,7 @@ struct AudioEnhancementProcessor {
             // unconditional gain or playback delay. The extra bands operate on
             // residuals, so the base signal and crossover phase stay intact.
             let correction = refine ? refinement.run(a, b, dynamics: v2 ? settings.dynamics * 0.35 : settings.dynamics,
-                transient: settings.transient, bassRoom: max(0, baseBass - bassGain - bassPunch)) : SIMD2<Float>.zero
+                transient: settings.transient, bassRoom: max(0, shelfBudget - bassGain - bassPunch)) : SIMD2<Float>.zero
             let adaptive = v2 ? detailedBands.run(a, b) : .zero
             let spectral = v2 ? spectralReconstruction?.run(a, b) ?? .zero : .zero
             let perceptualResidual = v2 ? perceptual.run(left: leftBands, right: rightBands,
@@ -601,12 +623,18 @@ struct AudioEnhancementProcessor {
                 width: settings.width, correlation: smoothedCorrelation) : .zero
             var rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0] + adaptive[0] + spectral[0] + perceptualResidual[0]
             var rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1] + adaptive[1] + spectral[1] + perceptualResidual[1]
+            if addsSpeakerBass {
+                let room = max(0, 0.87 - max(abs(rawL), abs(rawR)))
+                let contour = speakerBass.run((a + b) * 0.5, target: speakerBudget, headroom: room)
+                rawL += contour
+                rawR += contour
+            }
             if v2 {
-                let bassRoom = max(0, min(1, baseBass - bassGain - bassPunch))
+                let bassRoom = max(0, min(1, shelfBudget - bassGain - bassPunch))
                 let virtual = virtualBass.run((leftBands[0] + rightBands[0]) * 0.5,
                     amount: settings.bass, room: bassRoom)
                 rawL += virtual; rawR += virtual
-                let wave = waveformRepair.run(a, b, enabled: source.compressedLowRate, strength: settings.detail)
+                let wave = waveformRepair.run(a, b, enabled: source.compressedLowRate, strength: waveformStrength)
                 rawL += wave[0]; rawR += wave[1]
                 sourceLoudness.run(a, b); candidateLoudness.run(rawL, rawR)
             }
@@ -633,6 +661,11 @@ struct AudioEnhancementProcessor {
                     telemetry.spectralWindowFrames = spectrum.length
                     telemetry.spectralAnalysisMicroseconds = measurement.elapsedMicroseconds
                     spectralGuide = measurement.repairWeight
+                    repairTonalConcentration = measurement.tonalConcentration
+                    if adaptWaveform {
+                        waveformStrength = AACRepairDetailPolicy.strength(configured: settings.detail,
+                            highBandShare: measurement.sourceHighShare, tonalConcentration: measurement.tonalConcentration)
+                    }
                     spectralCubicTarget = measurement.cubicMix
                     if v2 {
                         detailedBands.update(shares: measurement.bandShares, dynamics: settings.dynamics,
@@ -657,7 +690,7 @@ struct AudioEnhancementProcessor {
             // Update on the sample clock, independent of AVFoundation's callback size.
             if stats.frames >= analysisInterval {
                 let started = DispatchTime.now().uptimeNanoseconds
-                updateAnalysis(allowDetail: canDetail)
+                updateAnalysis(allowDetail: canDetail, speakerVolume: speakerVolume, bassBudget: baseBass)
                 analysisElapsed += Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000
                 telemetry.analysisMicroseconds = analysisElapsed / Double(telemetry.analysisUpdates)
             }
@@ -674,6 +707,8 @@ struct AudioEnhancementProcessor {
         telemetry.waveformRepairModelVersion = v2 && source.compressedLowRate && waveformRepair.supported ? AACWaveformWeights.version : nil
         telemetry.waveformRepairFrames = v2 && waveformRepair.supported ? waveformRepair.frames : nil
         telemetry.waveformRepairPeak = v2 && waveformRepair.supported ? waveformRepair.peak : nil
+        telemetry.waveformRepairStrength = v2 && source.compressedLowRate && waveformRepair.supported ? waveformStrength : nil
+        telemetry.builtInSpeakerBassGain = addsSpeakerBass ? speakerBass.appliedGain : nil
         telemetry.spectralResynthesisActive = v2 ? spectralReconstruction?.active : nil
         telemetry.sourceMomentaryLUFS = v2 ? sourceLoudness.lufs : nil
         telemetry.outputMomentaryLUFS = v2 ? outputLoudness.lufs : nil
@@ -691,10 +726,13 @@ struct AudioEnhancementProcessor {
                                        frames: Int, policy: SpatialRenderPolicy) {
         let calibration = policy.cancellation
         let headphones = policy.headphones
+        let speaker = policy.builtInSpeakerSpace
         let yaw = headphones ? policy.freshYaw(now: DispatchTime.now().uptimeNanoseconds) : nil
-        guard let right, headphones || calibration != nil || binaural.isRendering || crossTalk.isRendering else {
+        guard let right, headphones || calibration != nil || speaker
+                || binaural.isRendering || crossTalk.isRendering || speakerSpace.isRendering else {
             telemetry.spatialProcessingActive = false
             telemetry.spatialTrackingActive = false
+            telemetry.builtInSpeakerSpaceActive = false
             return
         }
         binaural.setYaw(yaw)
@@ -707,10 +745,15 @@ struct AudioEnhancementProcessor {
             if calibration != nil || crossTalk.isRendering {
                 stereo = crossTalk.run(stereo[0], stereo[1], calibration: calibration)
             }
+            if speaker || speakerSpace.isRendering {
+                stereo = speakerSpace.run(stereo[0], stereo[1], enabled: speaker)
+            }
             left[l] = stereo[0]; right[r] = stereo[1]
         }
-        telemetry.spatialProcessingActive = binaural.isRendering || crossTalk.isRendering
+        telemetry.spatialProcessingActive = binaural.isRendering || crossTalk.isRendering || speakerSpace.isRendering
         telemetry.spatialTrackingActive = headphones && yaw != nil
+        telemetry.builtInSpeakerSpaceActive = speakerSpace.isRendering
+        telemetry.builtInSpeakerSpaceFrames = speakerSpace.renderedFrames
         telemetry.spatialRenderedFrames = binaural.renderedFrames
         telemetry.crossTalkFrames = crossTalk.frames
     }
@@ -726,12 +769,14 @@ struct AudioEnhancementProcessor {
         telemetry.virtualBassFrames = nil; telemetry.virtualBassPeak = nil
         telemetry.waveformRepairModelVersion = nil
         telemetry.waveformRepairFrames = nil; telemetry.waveformRepairPeak = nil
+        telemetry.waveformRepairStrength = nil
         telemetry.sourceMomentaryLUFS = nil; telemetry.outputMomentaryLUFS = nil
     }
 
     private mutating func clearSpectrum() {
         spectrum?.reset(); spectrumActive = false
         spectralGuide = 0; spectralCubicTarget = 0; spectralCubicMix = 0
+        repairTonalConcentration = nil
         telemetry.bandwidthHz = nil; telemetry.enhancedBandwidthHz = nil
         telemetry.sourceHighBandShare = nil; telemetry.enhancedHighBandShare = nil
         telemetry.spectralRepairWeight = nil; telemetry.spectralWindowFrames = nil
@@ -746,6 +791,9 @@ struct AudioEnhancementProcessor {
         refinement.reset(); refining = false
         resetV2()
         binaural.reset(); crossTalk.reset()
+        speakerSpace.reset()
+        speakerBass.reset()
+        speakerBassTarget = 0
         stats = Statistics()
         wet = 0; match = 1; desiredMatch = 1; limiter = 1; fast = 0; slow = 0
         bassGain = 0; bodyGain = 0; presenceGain = 0; detailGain = 0; widthGain = 0
@@ -756,7 +804,7 @@ struct AudioEnhancementProcessor {
         lastReset = revision
     }
 
-    private mutating func updateAnalysis(allowDetail: Bool) {
+    private mutating func updateAnalysis(allowDetail: Bool, speakerVolume: Float?, bassBudget: Float) {
         let count = Float(stats.frames)
         // Match the original 4096/44100-window time constants, rather than changing
         // the sound simply because analysis runs more often or callback sizes differ.
@@ -769,6 +817,10 @@ struct AudioEnhancementProcessor {
         let bands = stats.bands / count
         let highRatio = bands[3] / max(sourceEnergy, 0.000_001)
         let presenceRatio = bands[2] / max(sourceEnergy, 0.000_001)
+        speakerBassTarget = speakerVolume.map { volume in
+            SpeakerBassContour.target(volume: volume, rms: rms, bassShare: bands[0] / max(sourceEnergy, 0.000_001),
+                presenceShare: presenceRatio, strength: lastSettings.bass, sharedBudget: bassBudget * 0.65)
+        } ?? 0
         let correlation = stats.cross / max(sqrt(stats.source * stats.right), 0.000_001)
         // The first valid stereo observation must not spend several windows
         // converging from a fabricated zero. Reject instantaneous phase opposition too.

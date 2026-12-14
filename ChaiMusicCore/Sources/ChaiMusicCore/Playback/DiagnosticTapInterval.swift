@@ -13,6 +13,7 @@ struct DiagnosticTapInterval: Codable, Equatable, Sendable {
     private(set) var estimatedTruePeak: Float?
     private(set) var minEQRecoveryGain: Float?
     private(set) var maxEQRecoveryGain: Float?
+    private(set) var minimumLimiterGain: Float?
     private(set) var maximumCallbackMicroseconds: Double?
     private(set) var overDeadlineBlocks: UInt64 = 0
     private(set) var clockDiscontinuities: UInt64 = 0
@@ -24,7 +25,7 @@ struct DiagnosticTapInterval: Codable, Equatable, Sendable {
 
     mutating func append(start: Double, end: Double, frames: Int, samples: Int,
                          squareSum: Double, peak: Float, truePeak: Float?, eqGain: Float?, maxEQGain: Float? = nil,
-                         callbackMicroseconds: Double, deadlineMicroseconds: Double) {
+                         callbackMicroseconds: Double, deadlineMicroseconds: Double, minimumLimiterGain: Float? = nil) {
         guard start.isFinite, end.isFinite, end >= start, frames > 0, samples > 0,
               squareSum.isFinite, squareSum >= 0, peak.isFinite, peak >= 0 else { return }
         var block = Self()
@@ -35,6 +36,9 @@ struct DiagnosticTapInterval: Codable, Equatable, Sendable {
         if let eqGain, eqGain.isFinite, eqGain >= 0 {
             block.minEQRecoveryGain = eqGain
             block.maxEQRecoveryGain = maxEQGain.flatMap { $0.isFinite && $0 >= eqGain ? $0 : nil } ?? eqGain
+        }
+        if let minimumLimiterGain, (0...1).contains(minimumLimiterGain) {
+            block.minimumLimiterGain = minimumLimiterGain
         }
         if callbackMicroseconds.isFinite, callbackMicroseconds >= 0 {
             block.timedBlocks = 1; block.callbackMicrosecondsSum = callbackMicroseconds
@@ -61,6 +65,7 @@ struct DiagnosticTapInterval: Codable, Equatable, Sendable {
         if let v = newer.estimatedTruePeak { estimatedTruePeak = max(estimatedTruePeak ?? v, v) }
         if let v = newer.minEQRecoveryGain { minEQRecoveryGain = min(minEQRecoveryGain ?? v, v) }
         if let v = newer.maxEQRecoveryGain { maxEQRecoveryGain = max(maxEQRecoveryGain ?? v, v) }
+        if let v = newer.minimumLimiterGain { minimumLimiterGain = min(minimumLimiterGain ?? v, v) }
         if let v = newer.maximumCallbackMicroseconds { maximumCallbackMicroseconds = max(maximumCallbackMicroseconds ?? v, v) }
         itemRMS = scalarSamples > 0 ? sqrt(sampleSquareSum / Double(scalarSamples)) : nil
         averageCallbackMicroseconds = timedBlocks > 0 ? callbackMicrosecondsSum / Double(timedBlocks) : nil

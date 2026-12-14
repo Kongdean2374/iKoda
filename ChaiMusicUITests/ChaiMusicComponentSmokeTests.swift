@@ -1063,6 +1063,16 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
                     timeout: 30)
 
         let engine = app.buttons["fixture.background.recording"]
+        engine.tap()
+        let speakerSpace = app.switches["enhancement.speakerSpace"]
+        reveal(speakerSpace, in: app)
+        XCTAssertTrue(speakerSpace.waitForExistence(timeout: 10))
+        expectState(speakerSpace, matching: NSPredicate(format: "value == %@", "0"))
+        speakerSpace.tap()
+        expectState(speakerSpace, matching: NSPredicate(format: "value == %@", "1"))
+        capture(app, "audio-engine-speaker-space")
+        app.navigationBars["Neural Spatial Audio Engine"].buttons.element(boundBy: 0).tap()
+
         func openCapture() {
             engine.tap()
             let diagnostics = app.buttons["enhancement.diagnostics"]

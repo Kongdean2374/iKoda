@@ -1,5 +1,21 @@
 import Foundation
 
+enum AACRepairDetailPolicy {
+    static func strength(configured: Float, highBandShare: Float?, tonalConcentration: Float?) -> Float {
+        guard configured.isFinite, configured > 0 else { return 0 }
+        let strength = min(1, configured)
+        guard let highBandShare, highBandShare.isFinite, let tonalConcentration, tonalConcentration.isFinite else {
+            return strength * 0.70
+        }
+        // Broadband high-frequency material already has energy in the
+        // target band. Use less synthesized detail there and keep the full
+        // correction for spectrally sparse passages.
+        let treble = min(1, max(0, (highBandShare - 0.008) / 0.052))
+        let diffuse = 1 - min(1, max(0, (tonalConcentration - 0.055) / 0.24))
+        return strength * (1 - treble * (0.25 + 0.40 * diffuse))
+    }
+}
+
 /// The output of a trained causal temporal network is a bounded residual. It
 /// has no lookahead and runs on decoded PCM without creating per-frame storage.
 struct AACWaveformRepair {
