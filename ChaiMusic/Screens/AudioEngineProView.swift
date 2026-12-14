@@ -153,7 +153,6 @@ struct AudioEngineProView: View {
         .confirmationDialog("Reset Audio Enhancement?", isPresented: $confirmsReset, titleVisibility: .visible) {
             Button("Reset", role: .destructive) {
                 player.setAudioEnhancement(.init())
-                player.setBuiltInSpeakerSpace(false)
                 player.comparesOriginalAudio = false
             }
         }

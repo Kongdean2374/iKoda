@@ -250,7 +250,7 @@ public final class Player {
     }
     public var builtInSpeakerSpaceAvailable: Bool { isUsingBuiltInSpeaker && !systemSpatialAudio }
     public var showsAudioComparison: Bool {
-        soundSettings.enhancement.isEnabled || spatialRouteConfirmed ||
+        comparesOriginalAudio || soundSettings.enhancement.isEnabled || spatialRouteConfirmed ||
             (builtInSpeakerSpaceAvailable && builtInSpeakerSpaceEnabled)
     }
     @ObservationIgnored private var spatialRouteIdentity: [String] = []

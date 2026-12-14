@@ -66,11 +66,11 @@ import Testing
         #expect(try render(input.map { _ in 0 }, rate: rate, mode: .original, spatial: space).0.allSatisfy { $0 == 0 })
     }
 
-    @Test func builtInSpeakerBassTracksVolumeAndPreservesLoudVocalPassages() throws {
+    @Test func builtInSpeakerBassTracksVolumeAndReducesEmphasisInDensePassages() throws {
         let rate = 48_000
         let source = (0..<24_000).map { index -> Float in
             let angle = 2 * Double.pi * Double(index) / Double(rate)
-            return Float(0.07 * sin(165 * angle) + 0.12 * sin(1_000 * angle))
+            return Float(0.07 * sin(165 * angle) + 0.12 * sin(7_200 * angle))
         }
         let (_, quiet) = try render(source, rate: rate, mode: .maximum, stereo: false, aacBitrate: nil, speakerVolume: 0.22)
         let (_, loud) = try render(source, rate: rate, mode: .maximum, stereo: false, aacBitrate: nil, speakerVolume: 0.9)

@@ -3,7 +3,7 @@ import Foundation
 /// The speaker contour follows the existing level and band measurements. Its
 /// extra energy sits in the audible upper-bass range and stays in the center.
 struct SpeakerBassContour {
-    private var upper, lower: Float
+    private let upper, lower: Float
     private var upperState: Float = 0
     private var lowerState: Float = 0
     private var gain: Float = 0
