@@ -102,6 +102,7 @@ struct DeviceSoundSettingsView: View {
                 }
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Device Sound Settings")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { player.refreshAudioOutputRoute() }
@@ -160,6 +161,7 @@ private struct DeviceSoundBindingEditor: View {
                 if !player.deviceSoundSettings.enabled { Text("Turn on automatic switching to apply saved assignments when outputs change.") }
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Assign Sound")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

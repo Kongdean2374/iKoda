@@ -90,9 +90,16 @@ struct AudioEngineProView: View {
                 }
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     let report = player.audioEnhancementTelemetry
-                    LabeledContent("Active Mode", value: report.active ? report.mode.displayName : String(localized: "Original Audio"))
-                        .accessibilityIdentifier("enhancement.activeMode")
-                    if let limit = report.limit { Text(limit.label).font(.footnote).foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        LabeledContent("Active Mode", value: report.active ? report.mode.displayName : String(localized: "Original Audio"))
+                            .accessibilityIdentifier("enhancement.activeMode")
+                        if let limit = report.limit {
+                            Text(limit.label)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
             } footer: {
                 Text("Enhanced Audio switches immediately during playback. Listening style changes the sound while keeping full processing.")
@@ -149,10 +156,13 @@ struct AudioEngineProView: View {
             Section {
                 Button("Audio Engine Diagnostics", systemImage: "waveform.path.ecg") { showsDiagnostics = true }
                     .accessibilityIdentifier("enhancement.diagnostics")
+            }
+            Section {
                 Button("Reset Audio Enhancement", role: .destructive) { confirmsReset = true }
                     .accessibilityIdentifier("enhancement.reset")
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Neural Spatial Audio Engine")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showsDiagnostics) { AudioEngineDiagnostics(player: player) }

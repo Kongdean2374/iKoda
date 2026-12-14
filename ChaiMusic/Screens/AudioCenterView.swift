@@ -56,14 +56,15 @@ struct AudioCenterView: View {
                     Text("Sound adjusted manually for this output").font(.footnote).foregroundStyle(.secondary)
                 }
             }
+            gainSection
             equalizerSection
                 .disabled(!player.soundSettings.enabled)
-            gainSection
             profilesSection
             Section {
                 Button("Reset Sound Settings", role: .destructive) { confirmsReset = true }
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Sound Center")
         .navigationBarTitleDisplayMode(.inline)
         .alert(editingProfile == nil ? String(localized: "Save Sound Profile") : String(localized: "Rename Sound Profile"), isPresented: $namingProfile) {
@@ -104,12 +105,14 @@ struct AudioCenterView: View {
                 .padding(.vertical, 6)
             ForEach(0..<10, id: \.self) { index in
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(verbatim: Self.frequencyNames[index])
-                        Spacer()
-                        Text(baseCurve[index], format: .number.precision(.fractionLength(1)))
-                            .monospacedDigit()
-                        Text(verbatim: "dB").foregroundStyle(.secondary)
+                    LabeledContent {
+                        HStack(spacing: 4) {
+                            Text(baseCurve[index], format: .number.precision(.fractionLength(1)))
+                                .monospacedDigit()
+                            Text(verbatim: "dB")
+                        }
+                    } label: {
+                        Text(verbatim: Self.frequencyNames[index]).monospacedDigit()
                     }
                     Slider(value: bandBinding(index), in: -12...12, step: 0.5)
                         .accessibilityLabel(String(localized: "\(Self.frequencyNames[index]) band"))
@@ -151,10 +154,8 @@ struct AudioCenterView: View {
                 Text(String(localized: "\(player.soundSettings.effectivePreampDB(preset: player.equalizer).formatted(.number.precision(.fractionLength(1)))) dB"))
                     .monospacedDigit()
             }
-            VStack(alignment: .leading) {
-                HStack {
-                    Text("ChaiMusic Output Limit")
-                    Spacer()
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent("ChaiMusic Output Limit") {
                     Text(player.soundSettings.outputLimit, format: .percent.precision(.fractionLength(0))).monospacedDigit()
                 }
                 Slider(value: $player.soundSettings.outputLimit, in: 0...1, step: 0.01)
@@ -168,10 +169,8 @@ struct AudioCenterView: View {
     }
 
     private func gainSlider(_ title: LocalizedStringKey, value: Binding<Float>, range: ClosedRange<Float>) -> some View {
-        VStack(alignment: .leading) {
-            HStack {
-                Text(title)
-                Spacer()
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent(title) {
                 Text(String(localized: "\(value.wrappedValue.formatted(.number.precision(.fractionLength(1)))) dB")).monospacedDigit()
             }
             Slider(value: value, in: range, step: 0.5).accessibilityLabel(title)

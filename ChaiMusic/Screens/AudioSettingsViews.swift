@@ -68,6 +68,7 @@ struct AudioQualitySettingsView: View {
                 Text("Data Saver streams use about a third of the data. In Low Data Mode, ChaiMusic always uses Data Saver. Downloads and songs kept as you play them are always High Quality, so a Data Saver stream isn't kept.")
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Audio Quality")
         .navigationBarTitleDisplayMode(.inline)
     }

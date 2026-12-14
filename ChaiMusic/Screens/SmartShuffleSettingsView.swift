@@ -15,14 +15,6 @@ struct SmartShuffleSettingsView: View {
             } footer: {
                 Text("Smart Shuffle balances recent plays, repeated songs, artists, likes and skips using only local information. Ordinary Shuffle remains available from the queue.")
             }
-            Section {
-                Toggle("Resume Playback on Launch", isOn: Binding(
-                    get: { player.resumePlaybackOnLaunch },
-                    set: { player.resumePlaybackOnLaunch = $0 }
-                ))
-            } footer: {
-                Text("When enabled, ChaiMusic resumes a previously playing queue after reopening if audio is available.")
-            }
             Section("Repeat Avoidance") {
                 Stepper(value: setting(\.recentWindow), in: 10...50, step: 5) {
                     Text("Avoid the last \(player.smartShuffleSettings.recentWindow) songs")
@@ -39,10 +31,8 @@ struct SmartShuffleSettingsView: View {
                 }
             }
             Section {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Liked Song Weight")
-                        Spacer()
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Liked Song Weight") {
                         Text(player.smartShuffleSettings.likedWeight, format: .number.precision(.fractionLength(1)))
                             .monospacedDigit()
                     }
@@ -56,6 +46,14 @@ struct SmartShuffleSettingsView: View {
                 Text("A higher weight makes liked songs more likely to play earlier. Small queues relax repeat avoidance when necessary.")
             }
             Section {
+                Toggle("Resume Playback on Launch", isOn: Binding(
+                    get: { player.resumePlaybackOnLaunch },
+                    set: { player.resumePlaybackOnLaunch = $0 }
+                ))
+            } footer: {
+                Text("When enabled, ChaiMusic resumes a previously playing queue after reopening if audio is available.")
+            }
+            Section {
                 Button("Reset Smart Shuffle Settings") {
                     let enabled = player.smartShuffleSettings.enabled
                     player.smartShuffleSettings = SmartShuffleSettings(enabled: enabled)
@@ -64,6 +62,7 @@ struct SmartShuffleSettingsView: View {
                 Text("Preference changes apply to the next smart shuffle. Manually added or rearranged upcoming songs keep their positions. Your saved playlists are never changed.")
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Smart Shuffle")
         .navigationBarTitleDisplayMode(.inline)
     }

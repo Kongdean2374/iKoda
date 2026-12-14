@@ -36,6 +36,7 @@ struct LastFMSettingsView: View {
                 }
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Last.fm")
         .navigationBarTitleDisplayMode(.inline)
         .animation(.smooth, value: lastFM.isConnected)

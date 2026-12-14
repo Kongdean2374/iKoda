@@ -2,6 +2,10 @@ import ChaiMusicCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum SettingsLayout {
+    static let sectionSpacing: CGFloat = 18
+}
+
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
     @Environment(Player.self) private var player
@@ -20,8 +24,35 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    NavigationLink {
+                        AudioCenterView()
+                    } label: {
+                        LabeledContent {
+                            Text(player.soundSettings.customEnabled ? String(localized: "Custom EQ") : player.equalizer.title)
+                        } label: {
+                            SettingLabel("Sound Center", systemImage: "slider.vertical.3", tint: .blue)
+                        }
+                    }
+                    NavigationLink {
+                        AudioQualitySettingsView()
+                    } label: {
+                        SettingLabel("Audio Quality", systemImage: "waveform", tint: .green)
+                    }
+                    NavigationLink {
+                        AudioInformationView()
+                    } label: {
+                        SettingLabel("Audio Information", systemImage: "waveform.path", tint: .teal)
+                    }
+                }
+
+                Section {
                     Toggle(isOn: $player.autoplay) {
                         SettingLabel("Autoplay", systemImage: "infinity", tint: .indigo)
+                    }
+                    NavigationLink {
+                        SmartShuffleSettingsView()
+                    } label: {
+                        SettingLabel("Smart Shuffle", systemImage: "shuffle", tint: .purple)
                     }
                     Toggle(isOn: $player.normalizesVolume) {
                         SettingLabel("Normalize Volume", systemImage: "speaker.wave.2.fill", tint: .pink)
@@ -47,30 +78,6 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                         }
                     }
-                    NavigationLink {
-                        AudioCenterView()
-                    } label: {
-                        LabeledContent {
-                            Text(player.soundSettings.customEnabled ? String(localized: "Custom EQ") : player.equalizer.title)
-                        } label: {
-                            SettingLabel("Sound Center", systemImage: "slider.vertical.3", tint: .blue)
-                        }
-                    }
-                    NavigationLink {
-                        AudioQualitySettingsView()
-                    } label: {
-                        SettingLabel("Audio Quality", systemImage: "waveform", tint: .green)
-                    }
-                    NavigationLink {
-                        SmartShuffleSettingsView()
-                    } label: {
-                        SettingLabel("Smart Shuffle", systemImage: "shuffle", tint: .purple)
-                    }
-                    NavigationLink {
-                        AudioInformationView()
-                    } label: {
-                        SettingLabel("Audio Information", systemImage: "waveform.path", tint: .teal)
-                    }
                     Toggle(isOn: $settings.showsSkipButtons) {
                         SettingLabel("Skip Buttons", systemImage: settings.skipInterval.forwardSymbol, tint: .orange)
                     }
@@ -85,6 +92,48 @@ struct SettingsView: View {
                     Text("Playback")
                 } footer: {
                     Text("Autoplay keeps the music going with songs like the last one when the queue ends. Normalize Volume plays loud masters at a similar level to everything else. AutoMix blends songs like a DJ, lining up beats and skipping silence; Crossfade overlaps the end of one song with the start of the next. Both give skips a short fade. Skip Buttons jump back or ahead within the song from Now Playing.")
+                }
+
+                Section {
+                    NavigationLink {
+                        LyricsSettingsView()
+                    } label: {
+                        SettingLabel("Lyrics", systemImage: "quote.bubble.fill", tint: .purple)
+                    }
+                    NavigationLink {
+                        ChaiAppearanceView()
+                    } label: {
+                        SettingLabel("Appearance & Themes", systemImage: "circle.lefthalf.filled", tint: .accentColor)
+                    }
+                    .accessibilityIdentifier("settings.appearance")
+                    Toggle(isOn: $settings.animatesPlayerBackground) {
+                        SettingLabel("Moving Player Colours", systemImage: "wand.and.stars", tint: .orange)
+                    }
+                    Picker(selection: $settings.animatedArt) {
+                        ForEach(AppSettings.AnimatedArt.allCases) { Text($0.title).tag($0) }
+                    } label: {
+                        SettingLabel("Animated Art", systemImage: "sparkles.rectangle.stack.fill", tint: .pink)
+                    }
+                } header: {
+                    Text("Look and Feel")
+                } footer: {
+                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art plays album covers that move, in Now Playing and on the Lock Screen. ChaiMusic finds them by looking up the playing song's title and artist in Apple Music's catalogue. Covers already downloaded play on any network.")
+                }
+
+                Section {
+                    Button {
+                        sheet = .taste
+                    } label: {
+                        SettingLabel("Your Taste", systemImage: "sparkles", tint: .pink)
+                    }
+                    .foregroundStyle(.primary)
+                    Toggle(isOn: $settings.showsChartsOnHome) {
+                        SettingLabel("Charts on Home", systemImage: "chart.line.uptrend.xyaxis", tint: .red)
+                    }
+                } header: {
+                    Text("Home")
+                } footer: {
+                    Text("Your Taste is the artists, genres and songs Home starts from. Charts on Home adds YouTube Music's global and local charts to Home.")
                 }
 
                 Section {
@@ -118,32 +167,6 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    NavigationLink {
-                        LyricsSettingsView()
-                    } label: {
-                        SettingLabel("Lyrics", systemImage: "quote.bubble.fill", tint: .purple)
-                    }
-                    NavigationLink {
-                        ChaiAppearanceView()
-                    } label: {
-                        SettingLabel("Appearance & Themes", systemImage: "circle.lefthalf.filled", tint: .accentColor)
-                    }
-                    .accessibilityIdentifier("settings.appearance")
-                    Toggle(isOn: $settings.animatesPlayerBackground) {
-                        SettingLabel("Moving Player Colours", systemImage: "wand.and.stars", tint: .orange)
-                    }
-                    Picker(selection: $settings.animatedArt) {
-                        ForEach(AppSettings.AnimatedArt.allCases) { Text($0.title).tag($0) }
-                    } label: {
-                        SettingLabel("Animated Art", systemImage: "sparkles.rectangle.stack.fill", tint: .pink)
-                    }
-                } header: {
-                    Text("Look and Feel")
-                } footer: {
-                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art plays album covers that move, in Now Playing and on the Lock Screen. ChaiMusic finds them by looking up the playing song's title and artist in Apple Music's catalogue. Covers already downloaded play on any network.")
-                }
-
-                Section {
                     if Platform.isMac {
                         Button {
                             app.isProfilePresented = false
@@ -172,22 +195,6 @@ struct SettingsView: View {
                     Text("Scrobbling")
                 } footer: {
                     Text("Keep a record of what you play on your Last.fm profile.")
-                }
-
-                Section {
-                    Button {
-                        sheet = .taste
-                    } label: {
-                        SettingLabel("Your Taste", systemImage: "sparkles", tint: .pink)
-                    }
-                    .foregroundStyle(.primary)
-                    Toggle(isOn: $settings.showsChartsOnHome) {
-                        SettingLabel("Charts on Home", systemImage: "chart.line.uptrend.xyaxis", tint: .red)
-                    }
-                } header: {
-                    Text("Home")
-                } footer: {
-                    Text("Your Taste is the artists, genres and songs Home starts from. Charts on Home adds YouTube Music's global and local charts to Home.")
                 }
 
                 Section {
@@ -230,6 +237,7 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.about")
                 }
             }
+            .listSectionSpacing(SettingsLayout.sectionSpacing)
             .navigationTitle("Settings")
             // Its own sheet: Settings is itself a sheet, which one from the root can't cover.
             .sheet(item: $sheet) { sheet in
@@ -301,23 +309,6 @@ struct LyricsSettingsView: View {
                 }
             }
             Section {
-                ForEach(settings.lyricsSourceOrder) { source in
-                    Toggle(isOn: Binding(get: { settings.isEnabled(source) }, set: { settings.setEnabled(source, $0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(source.title)
-                            Text(source.detail).font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(settings.isEnabled(source) && settings.enabledLyricsSourceCount == 1)
-                }
-                .onMove { settings.lyricsSourceOrder.move(fromOffsets: $0, toOffset: $1) }
-            } header: {
-                Text("Sources")
-            } footer: {
-                Text("ChaiMusic checks song identity, text agreement, and timing across sources. Drag to change source priority. At least one source stays on.")
-            }
-
-            Section {
                 Picker("Text Size", selection: $settings.lyricsSize) {
                     ForEach(AppSettings.LyricsSize.allCases) { Text($0.title).tag($0) }
                 }
@@ -332,6 +323,24 @@ struct LyricsSettingsView: View {
             }
 
             Section {
+                ForEach(settings.lyricsSourceOrder) { source in
+                    Toggle(isOn: Binding(get: { settings.isEnabled(source) }, set: { settings.setEnabled(source, $0) })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(source.title)
+                            Text(source.detail).font(.footnote).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .disabled(settings.isEnabled(source) && settings.enabledLyricsSourceCount == 1)
+                }
+                .onMove { settings.lyricsSourceOrder.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                Text("Sources")
+            } footer: {
+                Text("ChaiMusic checks song identity, text agreement, and timing across sources. Drag to change source priority. At least one source stays on.")
+            }
+
+            Section {
                 Button("Look Up Lyrics Again") {
                     Task { await app.lyricsTranslation.clearLyricsCache() }
                 }
@@ -339,6 +348,7 @@ struct LyricsSettingsView: View {
                 Text("Clear the automatic lyrics cache to search again the next time you open a song. Imported lyrics and saved marks are kept.")
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Lyrics")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { EditButton() }
@@ -386,6 +396,7 @@ struct PrivacySettingsView: View {
                     .disabled(library.songStats.isEmpty)
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("History and Privacy")
         .confirmationDialog(title, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible,
                             presenting: confirm) { item in
@@ -503,6 +514,7 @@ struct StorageSettingsView: View {
                 Text("Covers are kept so pages open quickly and work with a weak connection. Cleared, they download again as you browse. ChaiMusic never keeps more than 300 MB.")
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Storage")
         .sensoryFeedback(.success, trigger: cleared)
         .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveAll, titleVisibility: .visible) {
@@ -634,6 +646,7 @@ struct BackupSettingsView: View {
                 Text(AndroidImportSummary.explanation)
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Back Up and Restore")
         .fileExporter(isPresented: Binding(get: { exportDocument != nil }, set: { if !$0 { exportDocument = nil } }),
                       document: exportDocument, contentType: .json,

@@ -35,6 +35,8 @@ struct LyricsTranslationSettingsView: View {
                 Toggle("Use Imported Translations", isOn: $settings.importedLyricsEnabled)
                 Toggle("Prefetch Translations", isOn: $settings.prefetchTranslations)
                 Toggle("Compact Player for Bilingual Lyrics", isOn: $settings.compactBilingualPlayer)
+            }
+            Section {
                 NavigationLink("Translation Language Packs") { LyricsTranslationLanguagesView() }
                 NavigationLink("Translation Diagnostics") {
                     LyricsTranslationDiagnosticsView(lines: versions.current.map { value in
@@ -54,23 +56,6 @@ struct LyricsTranslationSettingsView: View {
                 }
             } footer: {
                 Text("Pronunciation appears when translation is off, for lyrics in supported scripts.")
-            }
-            Section("Lyrics Work and Storage") {
-                Stepper(value: $settings.lyricsPrefetchLimit, in: 0...5) {
-                    Text("Prefetch \(settings.lyricsPrefetchLimit) Upcoming Songs")
-                }
-                LabeledContent("Automatic Lyrics Cache", value: ByteCountFormatter.string(fromByteCount: Int64(storageBytes), countStyle: .file))
-                Picker("Cache Limit", selection: $settings.lyricsCacheMegabytes) {
-                    ForEach([25, 50, 100, 150, 250], id: \.self) { limit in
-                        Text("\(limit) MB").tag(limit)
-                    }
-                }
-                Button("Translate This Version Again") { Task { await app.lyricsTranslation.regenerate(clear: false) } }
-                    .disabled(versions.current == nil || isWorking || !settings.automaticLyricsTranslation)
-                    .accessibilityIdentifier("lyrics.translation.retry")
-                Button("Clear Cached Translation", role: .destructive) { confirmsClear = true }
-                    .disabled(versions.current == nil)
-                Button("Remove Retired Translation Data", role: .destructive) { confirmsRetiredClear = true }
             }
             Section("Translation Appearance") {
                 valueSlider("Translation Text Size", value: $settings.translationFontSize, range: 12...32, step: 1,
@@ -137,6 +122,23 @@ struct LyricsTranslationSettingsView: View {
                     .font(.footnote.monospaced())
                     .textSelection(.enabled)
             }
+            Section("Lyrics Work and Storage") {
+                Stepper(value: $settings.lyricsPrefetchLimit, in: 0...5) {
+                    Text("Prefetch \(settings.lyricsPrefetchLimit) Upcoming Songs")
+                }
+                LabeledContent("Automatic Lyrics Cache", value: ByteCountFormatter.string(fromByteCount: Int64(storageBytes), countStyle: .file))
+                Picker("Cache Limit", selection: $settings.lyricsCacheMegabytes) {
+                    ForEach([25, 50, 100, 150, 250], id: \.self) { limit in
+                        Text("\(limit) MB").tag(limit)
+                    }
+                }
+                Button("Translate This Version Again") { Task { await app.lyricsTranslation.regenerate(clear: false) } }
+                    .disabled(versions.current == nil || isWorking || !settings.automaticLyricsTranslation)
+                    .accessibilityIdentifier("lyrics.translation.retry")
+                Button("Clear Cached Translation", role: .destructive) { confirmsClear = true }
+                    .disabled(versions.current == nil)
+                Button("Remove Retired Translation Data", role: .destructive) { confirmsRetiredClear = true }
+            }
         }
         .confirmationDialog("Remove Retired Translation Data?", isPresented: $confirmsRetiredClear) {
             Button("Remove Retired Translation Data", role: .destructive) {
@@ -147,6 +149,7 @@ struct LyricsTranslationSettingsView: View {
                 }
             }
         }
+        .listSectionSpacing(SettingsLayout.sectionSpacing)
         .navigationTitle("Chinese Lyrics")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: versions.current?.id) {
@@ -205,8 +208,8 @@ struct LyricsTranslationSettingsView: View {
     }
 
     private func valueSlider(_ title: LocalizedStringKey, value: Binding<Double>, range: ClosedRange<Double>, step: Double, valueText: String) -> some View {
-        VStack(alignment: .leading) {
-            HStack { Text(title); Spacer(); Text(valueText).monospacedDigit().foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 4) {
+            LabeledContent(title) { Text(valueText).monospacedDigit() }
             Slider(value: value, in: range, step: step) { Text(title) }
         }
     }
