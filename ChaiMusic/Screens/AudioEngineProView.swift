@@ -99,13 +99,19 @@ struct AudioEngineProView: View {
             }
             if player.builtInSpeakerSpaceAvailable || player.builtInSpeakerSpaceEnabled {
                 Section {
-                    Toggle("Built-in Speaker Space", isOn: Binding(get: { player.builtInSpeakerSpaceEnabled },
-                                                                    set: { player.setBuiltInSpeakerSpace($0) }))
-                        .accessibilityIdentifier("enhancement.speakerSpace")
+                    Picker("Built-in Speaker Space", selection: Binding(get: { player.builtInSpeakerSpaceEnabled },
+                                                                       set: { player.setBuiltInSpeakerSpace($0) })) {
+                        Text("Off").tag(false)
+                        Text("On").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("enhancement.speakerSpace")
                     if !player.builtInSpeakerSpaceAvailable {
                         Text("Applies when playing through the built-in speakers.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                } header: {
+                    Text("Built-in Speaker Space")
                 } footer: {
                     Text("Gently widens stereo accompaniment and keeps the center in place.")
                 }

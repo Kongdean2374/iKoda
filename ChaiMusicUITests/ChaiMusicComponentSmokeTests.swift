@@ -1063,18 +1063,18 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
                     timeout: 30)
 
         let engine = app.buttons["fixture.background.recording"]
-        engine.tap()
-        let speakerSpace = app.switches["enhancement.speakerSpace"]
-        reveal(speakerSpace, in: app)
-        XCTAssertTrue(speakerSpace.waitForExistence(timeout: 10))
-        expectState(speakerSpace, matching: NSPredicate(format: "value == %@", "0"))
-        speakerSpace.tap()
-        expectState(speakerSpace, matching: NSPredicate(format: "value == %@", "1"))
-        capture(app, "audio-engine-speaker-space")
-        app.navigationBars["Neural Spatial Audio Engine"].buttons.element(boundBy: 0).tap()
-
-        func openCapture() {
+        func openCapture(enableSpeakerSpace: Bool = false) {
             engine.tap()
+            let speakerSpace = app.segmentedControls["enhancement.speakerSpace"]
+            reveal(speakerSpace, in: app)
+            XCTAssertTrue(speakerSpace.waitForExistence(timeout: 10))
+            let selected = NSPredicate(format: "selected == true")
+            if enableSpeakerSpace {
+                expectState(speakerSpace.buttons["Off"], matching: selected)
+                speakerSpace.buttons["On"].tap()
+            }
+            expectState(speakerSpace.buttons["On"], matching: selected)
+            if enableSpeakerSpace { capture(app, "audio-engine-speaker-space") }
             let diagnostics = app.buttons["enhancement.diagnostics"]
             reveal(diagnostics, in: app)
             diagnostics.tap()
@@ -1083,7 +1083,7 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
         let done = app.buttons["integrity.done"]
         let sampleCount = app.staticTexts["enhancement.capture.samples"]
         let captureState = app.staticTexts["enhancement.capture.state"]
-        openCapture()
+        openCapture(enableSpeakerSpace: true)
         app.buttons["enhancement.capture.next"].tap()
         expectState(captureState, matching: NSPredicate(format: "label == %@", "Waiting for next song"))
         done.tap()
