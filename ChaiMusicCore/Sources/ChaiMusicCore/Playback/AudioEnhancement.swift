@@ -543,6 +543,8 @@ struct AudioEnhancementProcessor {
         var waveformStrength = adaptWaveform ? AACRepairDetailPolicy.strength(
             configured: settings.detail, highBandShare: telemetry.sourceHighBandShare,
             tonalConcentration: repairTonalConcentration) : 0
+        let attackReserve = v2 && transients
+        let lowRateAAC = source.compressedLowRate
         let width = canWiden && settings.width > 0 ? settings.width * max(0, smoothedCorrelation + 0.15) / 1.15
             : canWiden ? settings.width : 0
 
@@ -565,7 +567,8 @@ struct AudioEnhancementProcessor {
             let presenceTarget = advanced ? max(-0.17, min(0.25, desiredPresence * 1.85)) : desiredPresence
             let speakerBudget = addsSpeakerBass ? speakerBassTarget : 0
             let shelfBudget = max(0, baseBass - speakerBudget)
-            bassGain += (bassTarget * shelfBudget - bassGain) * dynamicsCoefficient
+            let sustain = attackReserve ? BassAttackBudget.sustained(bassTarget, transient: settings.transient) : bassTarget
+            bassGain += (sustain * shelfBudget - bassGain) * dynamicsCoefficient
             bodyGain += ((dynamic ? bodyTarget * settings.dynamics : 0) - bodyGain) * dynamicsCoefficient
             presenceGain += ((dynamic ? presenceTarget * settings.dynamics : 0) - presenceGain) * dynamicsCoefficient
             detailGain += ((canDetail ? desiredDetail * settings.detail : 0) - detailGain) * dynamicsCoefficient
@@ -602,7 +605,10 @@ struct AudioEnhancementProcessor {
                     let bassAttack = max(0, bassFast - 1.4 * bassSlow) / max(0.06, bassSlow)
                     let presenceAttack = max(0, presenceFast - 1.4 * presenceSlow) / max(0.06, presenceSlow)
                     // Respect the original EQ bass budget, even on strong attacks.
-                    bassPunch = min(maxPunch, bassAttack * 0.14, max(0, shelfBudget - bassGain))
+                    let available = max(0, shelfBudget - bassGain)
+                    let punch = attackReserve ? BassAttackBudget.punch(attack: bassAttack, available: available)
+                        : min(maxPunch, bassAttack * 0.14, available)
+                    bassPunch = punch
                         * settings.transient * room
                     presencePunch = min(maxPunch, presenceAttack * 0.18) * settings.transient * room
                 }
@@ -620,7 +626,7 @@ struct AudioEnhancementProcessor {
             let spectral = v2 ? spectralReconstruction?.run(a, b) ?? .zero : .zero
             let perceptualResidual = v2 ? perceptual.run(left: leftBands, right: rightBands,
                 dynamics: settings.dynamics, transient: settings.transient,
-                width: settings.width, correlation: smoothedCorrelation) : .zero
+                width: settings.width, correlation: smoothedCorrelation, lowRateAAC: lowRateAAC) : .zero
             var rawL = a + l[0] + l[1] + l[2] + detailLeft + (onset + presencePunch) * leftBands[2] + side + correction[0] + adaptive[0] + spectral[0] + perceptualResidual[0]
             var rawR = b + r[0] + r[1] + r[2] + detailRight + (onset + presencePunch) * rightBands[2] - side + correction[1] + adaptive[1] + spectral[1] + perceptualResidual[1]
             if addsSpeakerBass {

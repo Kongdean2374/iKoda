@@ -52,3 +52,50 @@ import Testing
         #expect(stage.run(left: mono, right: mono, dynamics: 0, transient: 0, width: 0.2, correlation: 1) == .zero)
     }
 }
+
+extension PerceptualAudioStageTests {
+    @Test(arguments: [44_100.0, 48_000.0, 96_000.0])
+    func clarityFollowsCenterAndCodec(rate: Double) {
+        func render(_ signal: SIMD4<Float>, inverted: Bool = false, compressed: Bool = false) -> Float {
+            var stage = PerceptualAudioStage(rate: rate, stereo: true)
+            var right = signal
+            if inverted { right[2] = -signal[2] }
+            var result: Float = 0
+            for _ in 0..<Int(rate / 3) {
+                result = stage.run(left: signal, right: right, dynamics: 1, transient: 1,
+                    width: 0, correlation: 0, lowRateAAC: compressed)[0]
+            }
+            return result
+        }
+        let masked = SIMD4<Float>(0.1, 0.4, 0.16, 0)
+        #expect(render(masked) - render(masked, inverted: true) > 0.012)
+        #expect(render(masked) == render(masked, compressed: true))
+        let bright = SIMD4<Float>(0, 0, 0.2, 0.22)
+        #expect(render(bright, compressed: true) < render(bright) - 0.018)
+    }
+
+    @Test func kickReserveRespectsBudget() {
+        for budget: Float in [0, 0.08, 0.5, 1] {
+            let sustain = BassAttackBudget.sustained(1, transient: 1) * budget
+            let kick = BassAttackBudget.punch(attack: 2, available: budget - sustain)
+            #expect(sustain + kick <= budget + 0.000001)
+            #expect(kick >= 0.17 * budget)
+            #expect(BassAttackBudget.punch(attack: 0, available: budget) == 0)
+        }
+        #expect(BassAttackBudget.sustained(1, transient: 0) == 1)
+    }
+
+    @Test func adaptiveWidthAvoidsFurtherExpansionOfWideMixes() {
+        var space = SpeakerSpaceStage(rate: 48_000)
+        var wideError: Float = 0
+        for i in 0..<24_000 {
+            let side = Float(sin(Double(i) * 0.21)) * 0.3
+            let mid = Float(sin(Double(i) * 0.08)) * 0.03
+            let result = space.run(mid + side, mid - side, enabled: true)
+            if i > 20_000 { wideError = max(wideError, abs(result[0] - (mid + side))) }
+        }
+        #expect(wideError < 0.00001)
+        space.reset()
+        #expect(space.run(0, 0, enabled: true) == .zero)
+    }
+}

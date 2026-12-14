@@ -51,6 +51,10 @@ struct SpeakerSpaceStage {
     private let upper, lower, slew: Float
     private var upperState: Float = 0
     private var lowerState: Float = 0
+    private var centerPower: Float = 0
+    private var sidePower: Float = 0
+    private var widthTarget: Float = 0
+    private var countdown = 0
     private var wet: Float = 0
     private(set) var renderedFrames: UInt64 = 0
     var isRendering: Bool { wet > 0 }
@@ -64,27 +68,44 @@ struct SpeakerSpaceStage {
     mutating func reset() {
         upperState = 0
         lowerState = 0
+        centerPower = 0
+        sidePower = 0
+        widthTarget = 0
+        countdown = 0
         wet = 0
         renderedFrames = 0
     }
 
     mutating func run(_ left: Float, _ right: Float, enabled: Bool) -> SIMD2<Float> {
-        wet += ((enabled ? 0.27 : 0) - wet) * slew
+        let mid = (left + right) * 0.5
+        let side = (left - right) * 0.5
+        // Estimate width over 25 ms instead of modulating gain at each
+        // waveform zero crossing. Never synthesize side information.
+        centerPower += (mid * mid - centerPower) * slew
+        sidePower += (side * side - sidePower) * slew
+        if countdown == 0 {
+            let fraction = sidePower / max(0.000_001, centerPower + sidePower)
+            widthTarget = 0.32 * min(1, max(0, (0.60 - fraction) / 0.42))
+            countdown = 32
+        }
+        countdown -= 1
+        wet += ((enabled ? widthTarget : 0) - wet) * slew
         if !enabled && wet < 0.00001 {
+            centerPower = 0
+            sidePower = 0
+            widthTarget = 0
+            countdown = 0
             wet = 0
             upperState = 0
             lowerState = 0
             return SIMD2(left, right)
         }
-        let mid = (left + right) * 0.5
-        let side = (left - right) * 0.5
         upperState += (side - upperState) * upper
         lowerState += (side - lowerState) * lower
         // Keep the widening small in very wide or phase-opposed material,
         // and reserve the existing final limiter for true signal peaks.
-        let phaseRoom = min(1, (abs(mid) + 0.015) / (abs(side) + 0.015))
         let peakRoom = max(0, 0.90 - max(abs(left), abs(right)))
-        let residual = min(peakRoom, max(-peakRoom, (upperState - lowerState) * wet * phaseRoom))
+        let residual = min(peakRoom, max(-peakRoom, (upperState - lowerState) * wet))
         if enabled && abs(residual) > 0.000001 { renderedFrames &+= 1 }
         return SIMD2(left + residual, right - residual)
     }
