@@ -12,6 +12,58 @@ struct SettingsView: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var sheet: Sheet?
+    @State private var query = ""
+
+    private enum Category: CaseIterable {
+        case audio, playback, appearance, home, videos, tracking, data, diagnostics, about
+        case canvas, engine, devices, translation, sources, instruments
+
+        var terms: [String] {
+            switch self {
+            case .audio: ["Sound Center", "Audio Quality", "Audio Information", "Equalizer", "Bass Boost", "Preamp", "Sound Effects", "Headphone Profiles", "ChaiMusic Output Limit", "EQ", "音效", "音質", "音量", "音訊", "低音", "等化器"]
+            case .playback: ["Playback", "Smart Shuffle", "Repeat Avoidance", "Liked Song Weight", "Resume Playback on Launch", "Autoplay", "Normalize Volume", "Song Transitions", "AutoMix", "Crossfade", "Skip Buttons", "Skip By", "隨機", "混音", "淡入淡出"]
+            case .appearance: ["Look and Feel", "Appearance & Themes", "Moving Player Colours", "Animated Art", "Lyrics", "Word Motion", "Backing Vocals", "Duet Sides", "Text Size", "主題", "歌詞"]
+            case .home: ["Home", "Your Taste", "Charts on Home"]
+            case .videos: ["Videos", "Video Mode", "Default Quality", "Autoplay Next Video", "Hold to Speed Up", "Swipe for Brightness", "MV"]
+            case .tracking: ["Scrobbling", "Last.fm"]
+            case .data: ["Your Data", "History and Privacy", "Storage", "Back Up and Restore", "Cache", "Downloads", "下載", "快取"]
+            case .diagnostics: ["Diagnostic Tools", "Cloud Playlist Diagnostics", "同步"]
+            case .about: ["About ChaiMusic", "Version", "版本"]
+            case .canvas: ["Tone Canvas", "調音", "人聲", "低頻", "EQ"]
+            case .engine: ["Audio Engine Pro", "Listening Style", "Spatial Sound", "Built-in Speaker Space", "Head Tracking", "Audio Engine Diagnostics", "Enhanced Audio", "空間", "增強"]
+            case .devices: ["Device Sound Settings", "Headphones", "Bluetooth", "耳機", "藍牙"]
+            case .translation: ["Chinese Lyrics", "Translation Language Packs", "Translation Diagnostics", "Translation Appearance", "翻譯"]
+            case .sources: ["Custom Lyrics Sources", "歌詞來源"]
+            case .instruments: ["Instrumental Tracks", "純音樂"]
+            }
+        }
+    }
+
+    private var matches: Set<Category> {
+        let words = query.split(whereSeparator: { $0.isWhitespace })
+        if words.isEmpty { return [.audio, .playback, .appearance, .home, .videos, .tracking, .data, .diagnostics, .about] }
+        return Set(Category.allCases.filter { category in
+            let index = category.terms.flatMap { [$0, NSLocalizedString($0, comment: "")] }.joined(separator: " ")
+            return words.allSatisfy { index.localizedStandardContains(String($0)) }
+        })
+    }
+
+    @ViewBuilder private func shortcuts(_ visible: Set<Category>) -> some View {
+        if !visible.isDisjoint(with: [.canvas, .engine, .devices, .translation, .sources, .instruments]) {
+            Section {
+                if visible.contains(.canvas) {
+                    NavigationLink("Tone Canvas") { ToneCanvasView() }
+                        .disabled(!player.soundSettings.enabled)
+                        .accessibilityIdentifier("settings.canvas")
+                }
+                if visible.contains(.engine) { NavigationLink("Audio Engine Pro") { AudioEngineProView() } }
+                if visible.contains(.devices) { NavigationLink("Device Sound Settings") { DeviceSoundSettingsView() } }
+                if visible.contains(.translation) { NavigationLink("Chinese Lyrics") { LyricsTranslationSettingsView() } }
+                if visible.contains(.sources) { NavigationLink("Custom Lyrics Sources") { CustomLyricsSourcesView() } }
+                if visible.contains(.instruments) { NavigationLink("Instrumental Tracks") { InstrumentalTracksView() } }
+            }
+        }
+    }
 
     private enum Sheet: String, Identifiable {
         case taste, cloudDiagnostics
@@ -21,224 +73,238 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var player = player
         @Bindable var settings = app.settings
+        let visible = matches
         NavigationStack {
             Form {
-                Section {
-                    NavigationLink {
-                        AudioCenterView()
-                    } label: {
-                        LabeledContent {
-                            Text(player.soundSettings.customEnabled ? String(localized: "Custom EQ") : player.equalizer.title)
-                        } label: {
-                            SettingLabel("Sound Center", systemImage: "slider.vertical.3", tint: .blue)
-                        }
-                    }
-                    NavigationLink {
-                        AudioQualitySettingsView()
-                    } label: {
-                        SettingLabel("Audio Quality", systemImage: "waveform", tint: .green)
-                    }
-                    NavigationLink {
-                        AudioInformationView()
-                    } label: {
-                        SettingLabel("Audio Information", systemImage: "waveform.path", tint: .teal)
-                    }
-                }
-
-                Section {
-                    Toggle(isOn: $player.autoplay) {
-                        SettingLabel("Autoplay", systemImage: "infinity", tint: .indigo)
-                    }
-                    NavigationLink {
-                        SmartShuffleSettingsView()
-                    } label: {
-                        SettingLabel("Smart Shuffle", systemImage: "shuffle", tint: .purple)
-                    }
-                    Toggle(isOn: $player.normalizesVolume) {
-                        SettingLabel("Normalize Volume", systemImage: "speaker.wave.2.fill", tint: .pink)
-                    }
-                    Picker(selection: $player.transitions) {
-                        Text("AutoMix").tag(Player.Transitions.autoMix)
-                        Text("Crossfade").tag(Player.Transitions.crossfade)
-                        Text("Off").tag(Player.Transitions.off)
-                    } label: {
-                        SettingLabel("Song Transitions", systemImage: "wave.3.right", tint: .teal)
-                    }
-                    if player.transitions == .crossfade {
-                        VStack(alignment: .leading, spacing: 4) {
-                            LabeledContent(String(localized: "Overlap"), value: String(localized: "\(Int(player.crossfadeDuration)) s"))
-                            Slider(value: $player.crossfadeDuration, in: 1...12, step: 1) {
-                                Text("Overlap")
-                            } minimumValueLabel: {
-                                Text("1 s")
-                            } maximumValueLabel: {
-                                Text("12 s")
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle(isOn: $settings.showsSkipButtons) {
-                        SettingLabel("Skip Buttons", systemImage: settings.skipInterval.forwardSymbol, tint: .orange)
-                    }
-                    if settings.showsSkipButtons {
-                        Picker(selection: $settings.skipInterval) {
-                            ForEach(AppSettings.SkipInterval.allCases) { Text($0.title).tag($0) }
-                        } label: {
-                            SettingLabel("Skip By", systemImage: "timer", tint: .gray)
-                        }
-                    }
-                } header: {
-                    Text("Playback")
-                } footer: {
-                    Text("Autoplay keeps the music going with songs like the last one when the queue ends. Normalize Volume plays loud masters at a similar level to everything else. AutoMix blends songs like a DJ, lining up beats and skipping silence; Crossfade overlaps the end of one song with the start of the next. Both give skips a short fade. Skip Buttons jump back or ahead within the song from Now Playing.")
-                }
-
-                Section {
-                    NavigationLink {
-                        LyricsSettingsView()
-                    } label: {
-                        SettingLabel("Lyrics", systemImage: "quote.bubble.fill", tint: .purple)
-                    }
-                    NavigationLink {
-                        ChaiAppearanceView()
-                    } label: {
-                        SettingLabel("Appearance & Themes", systemImage: "circle.lefthalf.filled", tint: .accentColor)
-                    }
-                    .accessibilityIdentifier("settings.appearance")
-                    Toggle(isOn: $settings.animatesPlayerBackground) {
-                        SettingLabel("Moving Player Colours", systemImage: "wand.and.stars", tint: .orange)
-                    }
-                    Picker(selection: $settings.animatedArt) {
-                        ForEach(AppSettings.AnimatedArt.allCases) { Text($0.title).tag($0) }
-                    } label: {
-                        SettingLabel("Animated Art", systemImage: "sparkles.rectangle.stack.fill", tint: .pink)
-                    }
-                } header: {
-                    Text("Look and Feel")
-                } footer: {
-                    Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art plays album covers that move, in Now Playing and on the Lock Screen. ChaiMusic finds them by looking up the playing song's title and artist in Apple Music's catalogue. Covers already downloaded play on any network.")
-                }
-
-                Section {
-                    Button {
-                        sheet = .taste
-                    } label: {
-                        SettingLabel("Your Taste", systemImage: "sparkles", tint: .pink)
-                    }
-                    .foregroundStyle(.primary)
-                    Toggle(isOn: $settings.showsChartsOnHome) {
-                        SettingLabel("Charts on Home", systemImage: "chart.line.uptrend.xyaxis", tint: .red)
-                    }
-                } header: {
-                    Text("Home")
-                } footer: {
-                    Text("Your Taste is the artists, genres and songs Home starts from. Charts on Home adds YouTube Music's global and local charts to Home.")
-                }
-
-                Section {
-                    Toggle(isOn: $settings.videoModeEnabled) {
-                        SettingLabel("Video Mode", systemImage: "play.rectangle.fill", tint: .red)
-                    }
-                    if settings.videoModeEnabled {
-                        Picker(selection: $settings.videoQuality) {
-                            ForEach(AppSettings.videoQualities, id: \.self) { Text(VideoQualityName.long($0)).tag($0) }
-                        } label: {
-                            SettingLabel("Default Quality", systemImage: "sparkles.tv.fill", tint: .purple)
-                        }
-                        Toggle(isOn: $settings.autoplaysVideos) {
-                            SettingLabel("Autoplay Next Video", systemImage: "play.square.stack.fill", tint: .red)
-                        }
-                        Toggle(isOn: $settings.holdsToSpeedUp) {
-                            SettingLabel("Hold to Speed Up", systemImage: "forward.fill", tint: .blue)
-                        }
-                        Toggle(isOn: $settings.swipesForBrightness) {
-                            SettingLabel("Swipe for Brightness", systemImage: "sun.max.fill", tint: .yellow)
-                        }
-                    }
-                } header: {
-                    Text("Videos")
-                } footer: {
-                    if !settings.videoModeEnabled {
-                        Text("Video Mode adds YouTube itself beside your music: a Music and Video switch on Home, with videos, subscriptions and the video player.")
-                    } else {
-                        Text("Video Mode adds a Music and Video switch on Home. Each video starts at the Default Quality, or the best it has below it; Auto follows the connection. The player's menu changes the quality of the video playing. Double-tap either side of a video to skip 10 seconds, and keep tapping to skip further. Hold to Speed Up plays at 2× while you hold, and sliding sideways changes the speed. Swipe up on a video for full screen and down to leave it; in full screen, Swipe for Brightness sets the screen from the left half, and pinching fills the screen.")
-                    }
-                }
-
-                Section {
-                    if Platform.isMac {
-                        Button {
-                            app.isProfilePresented = false
-                            app.requestedMacSection = .lastFM
-                        } label: {
-                            HStack {
-                                SettingLabel("Last.fm", systemImage: "dot.radiowaves.left.and.right", tint: .red)
-                                Spacer()
-                                Text(app.lastFM.isConnected ? (app.lastFM.isEnabled ? String(localized: "On") : String(localized: "Off")) : String(localized: "Not Connected"))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    } else {
+                if visible.isEmpty { ContentUnavailableView.search(text: query) }
+                shortcuts(visible)
+                if visible.contains(.audio) {
+                    Section {
                         NavigationLink {
-                            LastFMSettingsView()
+                            AudioCenterView()
                         } label: {
                             LabeledContent {
-                                Text(app.lastFM.isConnected ? (app.lastFM.isEnabled ? String(localized: "On") : String(localized: "Off")) : String(localized: "Not Connected"))
+                                Text(player.soundSettings.customEnabled ? String(localized: "Custom EQ") : player.equalizer.title)
                             } label: {
-                                SettingLabel("Last.fm", systemImage: "dot.radiowaves.left.and.right", tint: .red)
+                                SettingLabel("Sound Center", systemImage: "slider.vertical.3", tint: .blue)
                             }
                         }
+                        NavigationLink {
+                            AudioQualitySettingsView()
+                        } label: {
+                            SettingLabel("Audio Quality", systemImage: "waveform", tint: .green)
+                        }
+                        NavigationLink {
+                            AudioInformationView()
+                        } label: {
+                            SettingLabel("Audio Information", systemImage: "waveform.path", tint: .teal)
+                        }
                     }
-                } header: {
-                    Text("Scrobbling")
-                } footer: {
-                    Text("Keep a record of what you play on your Last.fm profile.")
                 }
-
-                Section {
-                    NavigationLink {
-                        PrivacySettingsView()
-                    } label: {
-                        SettingLabel("History and Privacy", systemImage: "hand.raised.fill", tint: .teal)
+                if visible.contains(.playback) {
+                    Section {
+                        Toggle(isOn: $player.autoplay) {
+                            SettingLabel("Autoplay", systemImage: "infinity", tint: .indigo)
+                        }
+                        NavigationLink {
+                            SmartShuffleSettingsView()
+                        } label: {
+                            SettingLabel("Smart Shuffle", systemImage: "shuffle", tint: .purple)
+                        }
+                        Toggle(isOn: $player.normalizesVolume) {
+                            SettingLabel("Normalize Volume", systemImage: "speaker.wave.2.fill", tint: .pink)
+                        }
+                        Picker(selection: $player.transitions) {
+                            Text("AutoMix").tag(Player.Transitions.autoMix)
+                            Text("Crossfade").tag(Player.Transitions.crossfade)
+                            Text("Off").tag(Player.Transitions.off)
+                        } label: {
+                            SettingLabel("Song Transitions", systemImage: "wave.3.right", tint: .teal)
+                        }
+                        if player.transitions == .crossfade {
+                            VStack(alignment: .leading, spacing: 4) {
+                                LabeledContent(String(localized: "Overlap"), value: String(localized: "\(Int(player.crossfadeDuration)) s"))
+                                Slider(value: $player.crossfadeDuration, in: 1...12, step: 1) {
+                                    Text("Overlap")
+                                } minimumValueLabel: {
+                                    Text("1 s")
+                                } maximumValueLabel: {
+                                    Text("12 s")
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+                        Toggle(isOn: $settings.showsSkipButtons) {
+                            SettingLabel("Skip Buttons", systemImage: settings.skipInterval.forwardSymbol, tint: .orange)
+                        }
+                        if settings.showsSkipButtons {
+                            Picker(selection: $settings.skipInterval) {
+                                ForEach(AppSettings.SkipInterval.allCases) { Text($0.title).tag($0) }
+                            } label: {
+                                SettingLabel("Skip By", systemImage: "timer", tint: .gray)
+                            }
+                        }
+                    } header: {
+                        Text("Playback")
+                    } footer: {
+                        Text("Autoplay keeps the music going with songs like the last one when the queue ends. Normalize Volume plays loud masters at a similar level to everything else. AutoMix blends songs like a DJ, lining up beats and skipping silence; Crossfade overlaps the end of one song with the start of the next. Both give skips a short fade. Skip Buttons jump back or ahead within the song from Now Playing.")
                     }
-                    NavigationLink {
-                        StorageSettingsView()
-                    } label: {
-                        SettingLabel("Storage", systemImage: "internaldrive.fill", tint: .gray)
-                    }
-                    NavigationLink {
-                        BackupSettingsView()
-                    } label: {
-                        SettingLabel("Back Up and Restore", systemImage: "arrow.up.doc.fill", tint: .green)
-                    }
-                } header: {
-                    Text("Your Data")
-                } footer: {
-                    Text("Your library, history and stats stay on this iPhone.")
                 }
-
-                Section {
-                    Button { sheet = .cloudDiagnostics } label: {
-                        SettingLabel("Cloud Playlist Diagnostics", systemImage: "list.bullet.clipboard", tint: .indigo)
+                if visible.contains(.appearance) {
+                    Section {
+                        NavigationLink {
+                            LyricsSettingsView()
+                        } label: {
+                            SettingLabel("Lyrics", systemImage: "quote.bubble.fill", tint: .purple)
+                        }
+                        NavigationLink {
+                            ChaiAppearanceView()
+                        } label: {
+                            SettingLabel("Appearance & Themes", systemImage: "circle.lefthalf.filled", tint: .accentColor)
+                        }
+                        .accessibilityIdentifier("settings.appearance")
+                        Toggle(isOn: $settings.animatesPlayerBackground) {
+                            SettingLabel("Moving Player Colours", systemImage: "wand.and.stars", tint: .orange)
+                        }
+                        Picker(selection: $settings.animatedArt) {
+                            ForEach(AppSettings.AnimatedArt.allCases) { Text($0.title).tag($0) }
+                        } label: {
+                            SettingLabel("Animated Art", systemImage: "sparkles.rectangle.stack.fill", tint: .pink)
+                        }
+                    } header: {
+                        Text("Look and Feel")
+                    } footer: {
+                        Text("The colours of the playing song's cover drift behind Now Playing. Turned off, they hold still. They always hold still with Reduce Motion on.\n\nAnimated Art plays album covers that move, in Now Playing and on the Lock Screen. ChaiMusic finds them by looking up the playing song's title and artist in Apple Music's catalogue. Covers already downloaded play on any network.")
                     }
-                    .accessibilityIdentifier("settings.cloud.diagnostics")
-                } header: {
-                    Text("Diagnostic Tools")
                 }
-
-                Section {
-                    NavigationLink {
-                        ChaiAboutView()
-                    } label: {
-                        SettingLabel("About ChaiMusic", systemImage: "info.circle", tint: .accentColor)
+                if visible.contains(.home) {
+                    Section {
+                        Button {
+                            sheet = .taste
+                        } label: {
+                            SettingLabel("Your Taste", systemImage: "sparkles", tint: .pink)
+                        }
+                        .foregroundStyle(.primary)
+                        Toggle(isOn: $settings.showsChartsOnHome) {
+                            SettingLabel("Charts on Home", systemImage: "chart.line.uptrend.xyaxis", tint: .red)
+                        }
+                    } header: {
+                        Text("Home")
+                    } footer: {
+                        Text("Your Taste is the artists, genres and songs Home starts from. Charts on Home adds YouTube Music's global and local charts to Home.")
                     }
-                    .accessibilityIdentifier("settings.about")
+                }
+                if visible.contains(.videos) {
+                    Section {
+                        Toggle(isOn: $settings.videoModeEnabled) {
+                            SettingLabel("Video Mode", systemImage: "play.rectangle.fill", tint: .red)
+                        }
+                        if settings.videoModeEnabled {
+                            Picker(selection: $settings.videoQuality) {
+                                ForEach(AppSettings.videoQualities, id: \.self) { Text(VideoQualityName.long($0)).tag($0) }
+                            } label: {
+                                SettingLabel("Default Quality", systemImage: "sparkles.tv.fill", tint: .purple)
+                            }
+                            Toggle(isOn: $settings.autoplaysVideos) {
+                                SettingLabel("Autoplay Next Video", systemImage: "play.square.stack.fill", tint: .red)
+                            }
+                            Toggle(isOn: $settings.holdsToSpeedUp) {
+                                SettingLabel("Hold to Speed Up", systemImage: "forward.fill", tint: .blue)
+                            }
+                            Toggle(isOn: $settings.swipesForBrightness) {
+                                SettingLabel("Swipe for Brightness", systemImage: "sun.max.fill", tint: .yellow)
+                            }
+                        }
+                    } header: {
+                        Text("Videos")
+                    } footer: {
+                        if !settings.videoModeEnabled {
+                            Text("Video Mode adds YouTube itself beside your music: a Music and Video switch on Home, with videos, subscriptions and the video player.")
+                        } else {
+                            Text("Video Mode adds a Music and Video switch on Home. Each video starts at the Default Quality, or the best it has below it; Auto follows the connection. The player's menu changes the quality of the video playing. Double-tap either side of a video to skip 10 seconds, and keep tapping to skip further. Hold to Speed Up plays at 2× while you hold, and sliding sideways changes the speed. Swipe up on a video for full screen and down to leave it; in full screen, Swipe for Brightness sets the screen from the left half, and pinching fills the screen.")
+                        }
+                    }
+                }
+                if visible.contains(.tracking) {
+                    Section {
+                        if Platform.isMac {
+                            Button {
+                                app.isProfilePresented = false
+                                app.requestedMacSection = .lastFM
+                            } label: {
+                                HStack {
+                                    SettingLabel("Last.fm", systemImage: "dot.radiowaves.left.and.right", tint: .red)
+                                    Spacer()
+                                    Text(app.lastFM.isConnected ? (app.lastFM.isEnabled ? String(localized: "On") : String(localized: "Off")) : String(localized: "Not Connected"))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            NavigationLink {
+                                LastFMSettingsView()
+                            } label: {
+                                LabeledContent {
+                                    Text(app.lastFM.isConnected ? (app.lastFM.isEnabled ? String(localized: "On") : String(localized: "Off")) : String(localized: "Not Connected"))
+                                } label: {
+                                    SettingLabel("Last.fm", systemImage: "dot.radiowaves.left.and.right", tint: .red)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text("Scrobbling")
+                    } footer: {
+                        Text("Keep a record of what you play on your Last.fm profile.")
+                    }
+                }
+                if visible.contains(.data) {
+                    Section {
+                        NavigationLink {
+                            PrivacySettingsView()
+                        } label: {
+                            SettingLabel("History and Privacy", systemImage: "hand.raised.fill", tint: .teal)
+                        }
+                        NavigationLink {
+                            StorageSettingsView()
+                        } label: {
+                            SettingLabel("Storage", systemImage: "internaldrive.fill", tint: .gray)
+                        }
+                        NavigationLink {
+                            BackupSettingsView()
+                        } label: {
+                            SettingLabel("Back Up and Restore", systemImage: "arrow.up.doc.fill", tint: .green)
+                        }
+                    } header: {
+                        Text("Your Data")
+                    } footer: {
+                        Text("Your library, history and stats stay on this iPhone.")
+                    }
+                }
+                if visible.contains(.diagnostics) {
+                    Section {
+                        Button { sheet = .cloudDiagnostics } label: {
+                            SettingLabel("Cloud Playlist Diagnostics", systemImage: "list.bullet.clipboard", tint: .indigo)
+                        }
+                        .accessibilityIdentifier("settings.cloud.diagnostics")
+                    } header: {
+                        Text("Diagnostic Tools")
+                    }
+                }
+                if visible.contains(.about) {
+                    Section {
+                        NavigationLink {
+                            ChaiAboutView()
+                        } label: {
+                            SettingLabel("About ChaiMusic", systemImage: "info.circle", tint: .accentColor)
+                        }
+                        .accessibilityIdentifier("settings.about")
+                    }
                 }
             }
             .listSectionSpacing(SettingsLayout.sectionSpacing)
             .navigationTitle("Settings")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
             // Its own sheet: Settings is itself a sheet, which one from the root can't cover.
             .sheet(item: $sheet) { sheet in
                 switch sheet {

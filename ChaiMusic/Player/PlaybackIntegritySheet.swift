@@ -37,10 +37,18 @@ struct IntegrityReadout: View {
                     Section(sections[section].0) {
                         let rows = sections[section].1
                         ForEach(rows.indices, id: \.self) { index in
-                            LabeledContent {
-                                Text(verbatim: rows[index].value).monospacedDigit()
-                            } label: {
-                                Text(verbatim: rows[index].label)
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                                    Text(verbatim: rows[index].label).fixedSize()
+                                    Spacer(minLength: 0)
+                                    Text(verbatim: rows[index].value).monospacedDigit()
+                                        .foregroundStyle(.secondary).fixedSize()
+                                }
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(verbatim: rows[index].label).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(verbatim: rows[index].value).monospacedDigit()
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
                             }
                             .accessibilityElement(children: .ignore)
                             .accessibilityLabel(Text(verbatim: rows[index].label))

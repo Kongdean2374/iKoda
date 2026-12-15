@@ -376,7 +376,7 @@ public final class Player {
                      outputSampleRate: output?.sampleRate, outputChannels: output?.channels,
                      outputRoute: audioOutputRoute.singleOutput?.kind.title,
                      localSource: audioInformation.isLocal, telemetry: audioEnhancementTelemetry)
-        let settings = soundSettings.normalized
+        let settings = activeEqualizerSettings.normalized
         sample.equalizerPreset = equalizer.rawValue
         sample.equalizerEnabled = settings.enabled
         sample.customEQEnabled = settings.customEnabled
@@ -2068,7 +2068,31 @@ public final class Player {
         return item
     }
 
+    // A preview only changes the existing tap. It must not touch route bindings,
+    // persisted preferences, output limits or the queue. Ignore late dismissals.
+    @ObservationIgnored private var tonePreview: (owner: UUID, settings: SoundSettings)?
+
+    var activeEqualizerSettings: SoundSettings { tonePreview?.settings ?? soundSettings }
+
+    public func previewTone(_ point: TonePoint, owner: UUID) {
+        guard soundSettings.enabled, point != TonePoint() else {
+            endTonePreview(owner: owner)
+            return
+        }
+        let candidate = point.applying(to: soundSettings, preset: equalizer)
+        if tonePreview?.owner == owner && tonePreview?.settings == candidate { return }
+        tonePreview = (owner, candidate)
+        TransitionDSP.setSoundSettings(candidate, preset: equalizer)
+    }
+
+    public func endTonePreview(owner: UUID) {
+        guard tonePreview?.owner == owner else { return }
+        tonePreview = nil
+        TransitionDSP.setSoundSettings(soundSettings, preset: equalizer)
+    }
+
     private func applySoundSettings() {
+        tonePreview = nil
         TransitionDSP.setSoundSettings(soundSettings, preset: equalizer)
         publishEnhancementConfiguration()
         if usesChannels { giveLoadedSongsChannels() }
@@ -2186,6 +2210,7 @@ public final class Player {
             enhancementControl.mailbox.withLock { $0.resetRevision &+= 1 }
         }
         if route.identity != audioOutputRoute.identity {
+            if let owner = tonePreview?.owner { endTonePreview(owner: owner) }
             spatialRouteConfirmed = false
             stopSpatialTracking()
             #if os(iOS)

@@ -595,6 +595,34 @@ final class ChaiMusicComponentSmokeTests: XCTestCase {
     }
 
     @MainActor
+    func testSettingsSearchOpensToneCanvasAndAppliesCurve() {
+        let app = launch(extraArguments: ["-ChaiMusicUITestAppearance"])
+        let settings = app.buttons["fixture.settings"]
+        reveal(settings, in: app)
+        settings.tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("Tone Canvas")
+        let shortcut = app.buttons["settings.canvas"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 5))
+        shortcut.tap()
+        let surface = app.descendants(matching: .any)["tone.surface"]
+        XCTAssertTrue(surface.waitForExistence(timeout: 10))
+        let apply = app.buttons["tone.apply"]
+        XCTAssertFalse(apply.isEnabled)
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.25)).tap()
+        let compare = app.segmentedControls["tone.compare"]
+        compare.buttons["Current EQ"].tap()
+        XCTAssertFalse(apply.isEnabled)
+        compare.buttons["Preview EQ"].tap()
+        XCTAssertTrue(apply.isEnabled)
+        capture(app, "tone-canvas")
+        apply.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
+    }
+
+    @MainActor
     func testDeviceSoundSettingsCanBeOpenedAndDisabled() {
         let app = launch()
         app.buttons["fixture.sound"].tap()

@@ -1,6 +1,116 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Tone Canvas": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "調音畫布"
+          }
+        }
+      }
+    },
+    "Current EQ": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前等化器"
+          }
+        }
+      }
+    },
+    "Preview EQ": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "試聽調音"
+          }
+        }
+      }
+    },
+    "Apply": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "套用"
+          }
+        }
+      }
+    },
+    "Drag to listen. Apply saves the curve as your custom EQ. Going back keeps your previous settings.": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖曳圓點即可試聽。點「套用」會儲存為自訂等化器，直接返回則保留原設定。"
+          }
+        }
+      }
+    },
+    "Warm to Bright": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "溫暖到明亮"
+          }
+        }
+      }
+    },
+    "Bass to Vocals": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低頻到人聲"
+          }
+        }
+      }
+    },
+    "Warm": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "溫暖"
+          }
+        }
+      }
+    },
+    "Bright": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "明亮"
+          }
+        }
+      }
+    },
+    "Vocals": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "人聲"
+          }
+        }
+      }
+    },
+    "Bass": {
+      "localizations": {
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "低頻"
+          }
+        }
+      }
+    },
     "Built-in Speaker Space": {
       "localizations": {
         "zh-Hant": {

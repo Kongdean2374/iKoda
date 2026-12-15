@@ -26,6 +26,11 @@ struct AudioCenterView: View {
                     LabeledContent("Audio Engine Pro", value: player.soundSettings.enhancement.mode.displayName)
                 }
                 .accessibilityIdentifier("sound.enhancement")
+                NavigationLink { ToneCanvasView() } label: {
+                    Label("Tone Canvas", systemImage: "circle.hexagongrid.fill")
+                }
+                .accessibilityIdentifier("sound.canvas")
+                .disabled(!player.soundSettings.enabled)
             }
             Section {
                 Toggle("Sound Effects", isOn: $player.soundSettings.enabled)
@@ -243,7 +248,7 @@ struct AudioCenterView: View {
     private static let frequencyNames = ["32 Hz", "64 Hz", "125 Hz", "250 Hz", "500 Hz", "1 kHz", "2 kHz", "4 kHz", "8 kHz", "16 kHz"]
 }
 
-private struct EQCurve: View {
+struct EQCurve: View {
     let values: [Float]
     var body: some View {
         Canvas { context, size in
