@@ -10,7 +10,7 @@ ChaiMusic is a personal-use SwiftUI music and video player for iOS 26 or later a
 
 ## Installation
 
-Download the designated iOS IPA from the current release record on [PR #22](https://github.com/Kongdean2374/iKoda/pull/22). The iOS artifact is unsigned and requires an installer and your own Apple signing identity. When updating an existing ChaiMusic installation, keep its signing identity and bundle identifier. Legacy Koda can coexist when the installer uses distinct identifiers. Widget theme sharing requires the same authorized group for the app and extension. Playback controls have a fallback when group access is unavailable. [Signing details](Signing/README.md)
+Download the ChaiMusic 2.1.0 (Build 25701) unsigned iOS IPA from the release record on [PR #28](https://github.com/Kongdean2374/iKoda/pull/28). The iOS artifact is unsigned and requires an installer and your own Apple signing identity. When updating an existing ChaiMusic installation, keep its signing identity and bundle identifier. Legacy Koda can coexist when the installer uses distinct identifiers. Widget theme sharing requires the same authorized group for the app and extension. Playback controls have a fallback when group access is unavailable. [Signing details](Signing/README.md)
 
 The repository is public and retains the historical path [Kongdean2374/iKoda](https://github.com/Kongdean2374/iKoda). Source, CI logs and artifacts can be accessible to others. ChaiMusic uses Actions artifacts for this personal-use build.
 
@@ -19,7 +19,7 @@ The repository is public and retains the historical path [Kongdean2374/iKoda](ht
 - Xcode project and scheme are both `ChaiMusic`. The reusable Swift package is `ChaiMusicCore`.
 - Run `swift test --package-path ChaiMusicCore` with the Apple SDK, and `python3 -m unittest discover -s scripts/tests` for the packaging tools.
 - The [GitHub Actions workflow](.github/workflows/build.yml) builds the unsigned arm64 IPA and universal Mac Catalyst app and verifies the bundled resources. The App Store is outside the distribution scope.
-- See the [1.0.6 release notes](docs/RELEASE-1.0.6.md), [1.0.5 continuous lyrics notes](docs/RELEASE-1.0.5.md) and [1.0.0 Audio Engine Pro notes](docs/RELEASE-1.0.0.md). The vector icon masters are in [docs/brand](docs/brand).
+- See the [2.1.0 release notes](docs/RELEASE-2.1.0.md), [2.0.2 release notes](docs/RELEASE-2.0.2.md) and [2.0.0 release notes](docs/RELEASE-2.0.0.md). The vector icon masters are in [docs/brand](docs/brand).
 
 ## License and attribution
 
