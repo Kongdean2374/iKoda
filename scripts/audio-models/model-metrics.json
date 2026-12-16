@@ -1,0 +1,9 @@
+{
+  "training_clips": 20,
+  "test_clips": 8,
+  "train_windows": 1700,
+  "test_windows": 680,
+  "baseline_mae_db": 0.9340227246284485,
+  "model_mae_db": 0.6654464602470398,
+  "scope": "held-out synthetic mono AAC relative band-power correction; no real-music or waveform-restoration validation"
+}

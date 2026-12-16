@@ -1,6 +1,6 @@
 import AppIntents
 #if !WIDGET_EXTENSION
-import KodaCore
+import ChaiMusicCore
 #endif
 
 // Intents the widgets and Control Center use, compiled into the app and the widget extension
@@ -10,7 +10,7 @@ import KodaCore
 /// Liked songs, shuffled by default. From Siri, Shortcuts, widgets and Control Center.
 struct PlayLikedSongsIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play Liked Songs"
-    static let description = IntentDescription("Plays the songs you liked in Koda.", categoryName: "Playback")
+    static let description = IntentDescription("Plays the songs you liked in ChaiMusic.", categoryName: "Playback")
 
     @Parameter(title: "Shuffle", default: true)
     var shuffle: Bool
@@ -33,17 +33,17 @@ struct PlayLikedSongsIntent: AudioPlaybackIntent {
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let songs = app.library.liked
-        guard !songs.isEmpty else { return .result(dialog: "You haven't liked any songs in Koda yet.") }
+        guard !songs.isEmpty else { return .result(dialog: "You haven't liked any songs in ChaiMusic yet.") }
         app.player.play(songs, startAt: shuffle ? Int.random(in: 0..<songs.count) : 0, shuffled: shuffle)
         return .result(dialog: "Playing your liked songs.")
     }
     #endif
 }
 
-/// Play or pause what Koda has queued; with nothing queued, liked songs shuffled.
+/// Play or pause what ChaiMusic has queued; with nothing queued, liked songs shuffled.
 struct TogglePlaybackIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play or Pause"
-    static let description = IntentDescription("Plays or pauses Koda.", categoryName: "Playback")
+    static let description = IntentDescription("Plays or pauses ChaiMusic.", categoryName: "Playback")
 
     init() {}
 
@@ -54,14 +54,26 @@ struct TogglePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let player = app.player
-        if player.current != nil {
-            player.togglePlayPause(from: "a shortcut or widget")
-        } else if !app.library.liked.isEmpty {
-            let songs = app.library.liked
-            player.play(songs, startAt: Int.random(in: 0..<songs.count), shuffled: true)
-        }
+        WidgetPlayback.toggle(in: app)
         return .result()
     }
     #endif
 }
+
+#if !WIDGET_EXTENSION
+@MainActor
+enum WidgetPlayback {
+    @discardableResult
+    static func toggle(in app: AppModel) -> Bool {
+        let player = app.player
+        if player.current != nil {
+            player.togglePlayPause(from: "a shortcut or widget")
+            return true
+        }
+        let songs = app.library.liked
+        guard !songs.isEmpty else { return false }
+        player.play(songs, startAt: Int.random(in: 0..<songs.count), shuffled: true)
+        return true
+    }
+}
+#endif

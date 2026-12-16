@@ -1,0 +1,98 @@
+{
+  "images": [
+    {
+      "platform": "ios",
+      "idiom": "universal",
+      "size": "1024x1024",
+      "filename": "ChaiMusic-standard.png"
+    },
+    {
+      "platform": "ios",
+      "idiom": "universal",
+      "size": "1024x1024",
+      "filename": "ChaiMusic-dark.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ]
+    },
+    {
+      "platform": "ios",
+      "idiom": "universal",
+      "size": "1024x1024",
+      "filename": "ChaiMusic-tinted.png",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "tinted"
+        }
+      ]
+    },
+    {
+      "idiom": "mac",
+      "size": "16x16",
+      "scale": "1x",
+      "filename": "ChaiMusic-mac-16@1x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "16x16",
+      "scale": "2x",
+      "filename": "ChaiMusic-mac-16@2x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "32x32",
+      "scale": "1x",
+      "filename": "ChaiMusic-mac-32@1x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "32x32",
+      "scale": "2x",
+      "filename": "ChaiMusic-mac-32@2x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "128x128",
+      "scale": "1x",
+      "filename": "ChaiMusic-mac-128@1x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "128x128",
+      "scale": "2x",
+      "filename": "ChaiMusic-mac-128@2x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "256x256",
+      "scale": "1x",
+      "filename": "ChaiMusic-mac-256@1x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "256x256",
+      "scale": "2x",
+      "filename": "ChaiMusic-mac-256@2x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "512x512",
+      "scale": "1x",
+      "filename": "ChaiMusic-mac-512@1x.png"
+    },
+    {
+      "idiom": "mac",
+      "size": "512x512",
+      "scale": "2x",
+      "filename": "ChaiMusic-mac-512@2x.png"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}
