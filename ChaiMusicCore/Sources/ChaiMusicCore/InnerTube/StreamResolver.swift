@@ -37,7 +37,9 @@ public enum StreamQuality: String, CaseIterable, Sendable {
 /// `/player` saying LOGIN_REQUIRED, and googlevideo serving the opening of the
 /// file then 403 past it, which a single last-byte request catches before the
 /// player is handed a URL that would stall a minute in. A replacement that is
-/// refused too means the verdict is on the network, so it is not repeated.
+/// refused too gets one attempt as Android VR, because a refusal can be tied
+/// to the client identity; only a refusal there as well means the verdict is
+/// on the network, so it is not repeated.
 actor StreamResolver {
     private let session: URLSession
     private let identity: VisitorIdentity
@@ -183,7 +185,13 @@ actor StreamResolver {
             try Task.checkCancellation()
             switch try await attempt(videoId, token: fresh) {
             case .stream(let stream): return stream
-            case .refused: throw MusicError.botCheck
+            case .refused:
+                // The refusal can be tied to the visionOS identity itself, so the
+                // last attempt speaks as Android VR before the network is blamed.
+                switch try await attempt(videoId, token: fresh, client: .androidVR) {
+                case .stream(let stream): return stream
+                case .refused: throw MusicError.botCheck
+                }
             }
         }
     }
@@ -193,9 +201,9 @@ actor StreamResolver {
         case refused
     }
 
-    private func attempt(_ videoId: String, token: String) async throws -> Attempt {
+    private func attempt(_ videoId: String, token: String, client: Client = .visionOS) async throws -> Attempt {
         try Task.checkCancellation()
-        let root = try await player(videoId, token: token)
+        let root = try await player(videoId, token: token, client: client)
         try Task.checkCancellation()
         let status = root["playabilityStatus"]["status"].string ?? ""
         if status == "LOGIN_REQUIRED" { return .refused }
@@ -204,10 +212,10 @@ actor StreamResolver {
         }
         // OK without streamingData is the bot check's other signature.
         guard root["streamingData"].exists else { return .refused }
-        guard let stream = Self.pickAudio(root, videoId: videoId) else {
+        guard let stream = Self.pickAudio(root, videoId: videoId, userAgent: client.userAgent) else {
             throw MusicError.unplayable(NSLocalizedString("No playable audio", bundle: ChaiMusicLocalization.bundle, comment: ""))
         }
-        let choices = Choices(best: stream, light: Self.pickAudio(root, videoId: videoId, quality: .dataSaver) ?? stream)
+        let choices = Choices(best: stream, light: Self.pickAudio(root, videoId: videoId, quality: .dataSaver, userAgent: client.userAgent) ?? stream)
         if await identity.isVetted(token) { return .stream(choices) }
         let probe = await servesLastByte(stream)
         try Task.checkCancellation()
@@ -219,12 +227,34 @@ actor StreamResolver {
         return .stream(choices)
     }
 
-    private func player(_ videoId: String, token: String) async throws -> JSON {
+    /// The identities `player` speaks with: visionOS first, Android VR as the
+    /// fallback. The resolved stream carries the speaking client's User-Agent,
+    /// because googlevideo binds a URL to the client that asked for it.
+    private enum Client {
+        case visionOS, androidVR
+
+        var name: String { self == .visionOS ? Clients.VisionOS.name : Clients.AndroidVR.name }
+        var version: String { self == .visionOS ? Clients.VisionOS.version : Clients.AndroidVR.version }
+        var id: String { self == .visionOS ? Clients.VisionOS.id : Clients.AndroidVR.id }
+        var userAgent: String { self == .visionOS ? Clients.VisionOS.userAgent : Clients.AndroidVR.userAgent }
+
+        func addFields(to client: inout [String: Any]) {
+            switch self {
+            case .visionOS:
+                for (k, v) in Clients.VisionOS.fields { client[k] = v }
+            case .androidVR:
+                for (k, v) in Clients.AndroidVR.fields { client[k] = v }
+                client["androidSdkVersion"] = Clients.AndroidVR.sdkVersion
+            }
+        }
+    }
+
+    private func player(_ videoId: String, token: String, client identity: Client = .visionOS) async throws -> JSON {
         var client: [String: Any] = [
-            "clientName": Clients.VisionOS.name, "clientVersion": Clients.VisionOS.version,
+            "clientName": identity.name, "clientVersion": identity.version,
             "hl": "en", "gl": "US", "utcOffsetMinutes": 0, "visitorData": token,
         ]
-        for (k, v) in Clients.VisionOS.fields { client[k] = v }
+        identity.addFields(to: &client)
         let body: [String: Any] = [
             "videoId": videoId,
             "context": ["client": client],
@@ -238,10 +268,10 @@ actor StreamResolver {
         request.timeoutInterval = 10
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(Clients.VisionOS.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(identity.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("2", forHTTPHeaderField: "X-Goog-Api-Format-Version")
-        request.setValue(Clients.VisionOS.id, forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(Clients.VisionOS.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        request.setValue(identity.id, forHTTPHeaderField: "X-YouTube-Client-Name")
+        request.setValue(identity.version, forHTTPHeaderField: "X-YouTube-Client-Version")
         request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue(token, forHTTPHeaderField: "X-Goog-Visitor-Id")
         let data: Data, response: URLResponse
@@ -275,7 +305,7 @@ actor StreamResolver {
 
     /// The best AAC/M4A audio-only format of the original soundtrack, or with Data Saver the
     /// lightest. AVPlayer cannot play the Opus/WebM formats, so they are never candidates.
-    static func pickAudio(_ root: JSON, videoId: String, quality: StreamQuality = .high) -> ResolvedStream? {
+    static func pickAudio(_ root: JSON, videoId: String, quality: StreamQuality = .high, userAgent: String = Clients.VisionOS.userAgent) -> ResolvedStream? {
         let formats = root["streamingData"]["adaptiveFormats"].array.filter {
             let mime = $0["mimeType"].string ?? ""
             return mime.hasPrefix("audio/mp4") && $0["url"].nonEmpty != nil
@@ -293,7 +323,7 @@ actor StreamResolver {
         return ResolvedStream(
             videoId: videoId,
             url: url,
-            userAgent: Clients.VisionOS.userAgent,
+            userAgent: userAgent,
             itag: best["itag"].int ?? 0,
             contentLength: best["contentLength"].string.flatMap { Int64($0) },
             duration: durationMs.map { $0 / 1000 } ?? root["videoDetails"]["lengthSeconds"].double,
