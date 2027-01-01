@@ -376,7 +376,7 @@ struct IntersamplePeakLimiter {
             }
             return c / Float(sum)
         }
-        transitionCeiling = 0.86 / coefficients.reduce(Float(1)) { maximum, c in
+        transitionCeiling = 0.95 / coefficients.reduce(Float(1)) { maximum, c in
             var sum: Float = 0
             for k in 0..<12 { sum += abs(c[k]) }
             return max(maximum, sum)
@@ -409,7 +409,7 @@ struct IntersamplePeakLimiter {
         }
         mix = enabled ? min(1, mix + 1/64) : max(0, mix - 1/64)
         let peak = input.peak(coefficients)
-        let needed: Float = min(1, 0.86 / max(0.86, peak))
+        let needed: Float = min(1, 0.95 / max(0.95, peak))
         if needed < 1 { gain = min(gain, needed); hold = 32 }
         else if hold > 0 { hold -= 1 }
         else { gain += (1 - gain) * release }

@@ -31,4 +31,22 @@ enum Clients {
             "osVersion": "25.6.0.23O471",
         ]
     }
+
+    /// The fallback stream client, spoken only after the visionOS identity has
+    /// been refused under both visitor tokens: a refusal can be tied to the
+    /// identity itself, and this one answers with the same plain AAC URLs.
+    /// [verified January 2027: AAC itags 139/140 with URLs, no cipher]
+    enum AndroidVR {
+        static let name = "ANDROID_VR"
+        static let version = "1.65.10"
+        static let id = "28"
+        static let userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        static let fields: [String: String] = [
+            "deviceMake": "Oculus",
+            "deviceModel": "Quest 3",
+            "osName": "Android",
+            "osVersion": "12L",
+        ]
+        static let sdkVersion = 32
+    }
 }
