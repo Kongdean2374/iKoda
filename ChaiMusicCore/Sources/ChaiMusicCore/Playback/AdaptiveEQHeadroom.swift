@@ -80,7 +80,7 @@ struct AdaptiveEQHeadroom {
         }
         // Long peak memory and slower upward gain avoid following every kick.
         // Isolated transients are handled by the existing final lookahead limiter.
-        let available = 0.90 / max(0.000_001, peakEnvelope)
+        let available = 0.95 / max(0.000_001, peakEnvelope)
         let target = min(ceiling, loudnessTarget, max(1, available))
         gain += (target - gain) * (target < gain ? gainAttack : gainRelease)
         // Reserve temporary peak room for the final linear limiter. Do not
